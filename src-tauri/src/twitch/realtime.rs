@@ -14,8 +14,14 @@ use crate::twitch::constants::HERMES_WS_URL;
 
 #[derive(Debug, Clone)]
 pub enum RealtimeCommand {
-    /// Synchronize the set of channel IDs to monitor for stream-up/down, raids, and moments.
-    SyncChannels(HashSet<String>),
+    /// Synchronize the sets of channel IDs to monitor:
+    /// - `enabled_channels`: subscribed to `video-playback-by-id.<id>` for real-time stream-up/down.
+    /// - `live_channels`: enabled live channels subscribed to `raid.<id>` and
+    ///   `community-moments-channel-v1.<id>` (unsubscribed automatically when offline/disabled/paused).
+    SyncChannels {
+        enabled_channels: HashSet<String>,
+        live_channels: HashSet<String>,
+    },
     /// Update active OAuth session (triggers clean reconnect if user changed).
     UpdateSession(Option<StoredSession>),
     /// Gracefully shut down the Hermes worker task.
@@ -74,7 +80,8 @@ pub fn spawn_hermes_client(
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut session: Option<StoredSession> = None;
-        let mut desired_channels: HashSet<String> = HashSet::new();
+        let mut desired_enabled: HashSet<String> = HashSet::new();
+        let mut desired_live: HashSet<String> = HashSet::new();
         let mut reconnect_url: Option<String> = None;
         let mut backoff_attempt: u32 = 0;
 
@@ -83,7 +90,13 @@ pub fn spawn_hermes_client(
             while session.is_none() {
                 match cmd_rx.recv().await {
                     Some(RealtimeCommand::UpdateSession(s)) => session = s,
-                    Some(RealtimeCommand::SyncChannels(chs)) => desired_channels = chs,
+                    Some(RealtimeCommand::SyncChannels {
+                        enabled_channels,
+                        live_channels,
+                    }) => {
+                        desired_enabled = enabled_channels;
+                        desired_live = live_channels;
+                    }
                     Some(RealtimeCommand::Shutdown) | None => return,
                 }
             }
@@ -116,13 +129,18 @@ pub fn spawn_hermes_client(
                             }
                             cmd = cmd_rx.recv() => {
                                 match cmd {
-                                    Some(RealtimeCommand::SyncChannels(chs)) => {
-                                        desired_channels = chs;
+                                    Some(RealtimeCommand::SyncChannels {
+                                        enabled_channels,
+                                        live_channels,
+                                    }) => {
+                                        desired_enabled = enabled_channels;
+                                        desired_live = live_channels;
                                         if welcomed {
                                             if sync_hermes_topics(
                                                 &mut write,
                                                 &active_session,
-                                                &desired_channels,
+                                                &desired_enabled,
+                                                &desired_live,
                                                 &mut subscribed_topics,
                                             ).await.is_err() {
                                                 break;
@@ -175,7 +193,8 @@ pub fn spawn_hermes_client(
                                                 if sync_hermes_topics(
                                                     &mut write,
                                                     &active_session,
-                                                    &desired_channels,
+                                                    &desired_enabled,
+                                                    &desired_live,
                                                     &mut subscribed_topics,
                                                 ).await.is_err() {
                                                     break;
@@ -251,7 +270,13 @@ pub fn spawn_hermes_client(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(RealtimeCommand::UpdateSession(s)) => session = s,
-                        Some(RealtimeCommand::SyncChannels(chs)) => desired_channels = chs,
+                        Some(RealtimeCommand::SyncChannels {
+                            enabled_channels,
+                            live_channels,
+                        }) => {
+                            desired_enabled = enabled_channels;
+                            desired_live = live_channels;
+                        }
                         Some(RealtimeCommand::Shutdown) | None => return,
                     }
                 }
@@ -260,12 +285,18 @@ pub fn spawn_hermes_client(
     })
 }
 
-fn desired_topics_for(session: &StoredSession, channels: &HashSet<String>) -> HashSet<String> {
-    let mut topics = HashSet::with_capacity(2 + channels.len() * 3);
+fn desired_topics_for(
+    session: &StoredSession,
+    enabled_channels: &HashSet<String>,
+    live_channels: &HashSet<String>,
+) -> HashSet<String> {
+    let mut topics = HashSet::with_capacity(2 + enabled_channels.len() + live_channels.len() * 2);
     topics.insert(format!("community-points-user-v1.{}", session.user_id));
     topics.insert(format!("user-drop-events.{}", session.user_id));
-    for ch_id in channels {
+    for ch_id in enabled_channels {
         topics.insert(format!("video-playback-by-id.{ch_id}"));
+    }
+    for ch_id in live_channels {
         topics.insert(format!("raid.{ch_id}"));
         topics.insert(format!("community-moments-channel-v1.{ch_id}"));
     }
@@ -275,13 +306,14 @@ fn desired_topics_for(session: &StoredSession, channels: &HashSet<String>) -> Ha
 async fn sync_hermes_topics<S>(
     write: &mut S,
     session: &StoredSession,
-    desired_channels: &HashSet<String>,
+    desired_enabled: &HashSet<String>,
+    desired_live: &HashSet<String>,
     subscribed: &mut HashMap<String, String>,
 ) -> Result<(), ()>
 where
     S: SinkExt<Message> + Unpin,
 {
-    let desired = desired_topics_for(session, desired_channels);
+    let desired = desired_topics_for(session, desired_enabled, desired_live);
 
     // Unsubscribe removed topics
     let to_remove: Vec<(String, String)> = subscribed
@@ -420,20 +452,32 @@ pub fn parse_hermes_notification(frame: &Value) -> Option<Vec<RealtimeEvent>> {
             if let Some(raid) = inner.get("raid") {
                 let channel_id = raid
                     .get("source_id")
-                    .and_then(Value::as_str)
-                    .map(String::from)
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .or_else(|| v.as_u64().map(|n| n.to_string()))
+                    })
                     .or_else(|| extract_channel_id_from_topic(frame));
                 let raid_id = raid.get("id").and_then(Value::as_str);
                 let target_login = raid
                     .get("target_login")
                     .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        raid.get("target_display_name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| raid.get("target_id").and_then(Value::as_str))
                     .unwrap_or_default();
                 if let (Some(channel_id), Some(raid_id)) = (channel_id, raid_id) {
-                    out.push(RealtimeEvent::RaidUpdate {
-                        channel_id,
-                        raid_id: raid_id.to_string(),
-                        target_login: target_login.to_string(),
-                    });
+                    if !raid_id.is_empty() {
+                        out.push(RealtimeEvent::RaidUpdate {
+                            channel_id,
+                            raid_id: raid_id.to_string(),
+                            target_login: target_login.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -533,5 +577,67 @@ mod tests {
             }
             _ => panic!("Expected DropProgress"),
         }
+    }
+
+    #[test]
+    fn parses_hermes_raid_update_v2() {
+        let frame = json!({
+            "type": "notification",
+            "notification": {
+                "pubsub": serde_json::to_string(&json!({
+                    "type": "raid_update_v2",
+                    "raid": {
+                        "id": "raid-uuid-123",
+                        "source_id": "111",
+                        "target_login": "targetstreamer",
+                        "viewer_count": 250
+                    }
+                })).unwrap()
+            }
+        });
+        let events = parse_hermes_notification(&frame).unwrap();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            RealtimeEvent::RaidUpdate {
+                channel_id,
+                raid_id,
+                target_login,
+            } => {
+                assert_eq!(channel_id, "111");
+                assert_eq!(raid_id, "raid-uuid-123");
+                assert_eq!(target_login, "targetstreamer");
+            }
+            _ => panic!("Expected RaidUpdate"),
+        }
+    }
+
+    #[test]
+    fn desired_topics_subscribes_raid_only_for_live_channels_and_unsubscribes_offline() {
+        let session = StoredSession {
+            access_token: "tok".to_string(),
+            refresh_token: None,
+            client_id: "cid".to_string(),
+            user_id: "user42".to_string(),
+            login: "me".to_string(),
+            scopes: vec![],
+            expires_at: None,
+            source: "test".to_string(),
+        };
+        let enabled: HashSet<String> = ["100", "200"].into_iter().map(String::from).collect();
+        let live: HashSet<String> = ["100"].into_iter().map(String::from).collect();
+
+        let topics = desired_topics_for(&session, &enabled, &live);
+        assert!(topics.contains("video-playback-by-id.100"));
+        assert!(topics.contains("video-playback-by-id.200"));
+        assert!(topics.contains("raid.100"));
+        assert!(!topics.contains("raid.200"));
+        assert!(topics.contains("community-moments-channel-v1.100"));
+        assert!(!topics.contains("community-moments-channel-v1.200"));
+
+        // When channel 100 goes offline, raid.100 is dropped from desired topics
+        let live_after_offline: HashSet<String> = HashSet::new();
+        let topics_after = desired_topics_for(&session, &enabled, &live_after_offline);
+        assert!(!topics_after.contains("raid.100"));
+        assert!(topics_after.contains("video-playback-by-id.100"));
     }
 }

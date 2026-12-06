@@ -608,9 +608,17 @@ impl TwitchGqlClient {
         Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED")
     }
 
-    /// Participates in an active channel raid.
+    /// Participates in an active channel raid via `JoinRaid`.
+    /// Tries the persisted query hash first, then falls back to an inline GraphQL mutation
+    /// if the persisted query fails (`PersistedQueryNotFound` / `PersistedQueryNotSupported`
+    /// or empty `data`), and surfaces any GraphQL error cleanly.
     pub async fn join_raid(&self, session: &StoredSession, raid_id: &str) -> AppResult<()> {
-        let payload = json!({
+        let raid_id = raid_id.trim();
+        if raid_id.is_empty() {
+            return Err(AppError::Twitch("JoinRaid: missing raidID".to_string()));
+        }
+
+        let persisted_payload = json!({
             "operationName": "JoinRaid",
             "variables": {
                 "input": {
@@ -624,7 +632,73 @@ impl TwitchGqlClient {
                 }
             }
         });
-        let _ = self.post_single(session, &payload).await?;
+
+        let mut data = self.post_single(session, &persisted_payload).await?;
+
+        let persisted_failed = data
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|errs| {
+                errs.iter().any(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .map(|m| {
+                            m.contains("PersistedQueryNotFound")
+                                || m.contains("PersistedQueryNotSupported")
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+
+        let empty_data_no_errors = data.get("errors").is_none()
+            && data
+                .pointer("/data/joinRaid")
+                .is_none();
+
+        if persisted_failed || empty_data_no_errors {
+            tracing::warn!(
+                "JoinRaid persisted query rejected or returned empty data; falling back to inline GraphQL mutation."
+            );
+            let inline_payload = json!({
+                "operationName": "JoinRaid",
+                "query": r#"mutation JoinRaid($input: JoinRaidInput!) {
+                    joinRaid(input: $input) {
+                        __typename
+                    }
+                }"#,
+                "variables": {
+                    "input": {
+                        "raidID": raid_id
+                    }
+                }
+            });
+            data = self.post_single(session, &inline_payload).await?;
+        }
+
+        if let Some(errors) = data.get("errors").and_then(Value::as_array) {
+            if !errors.is_empty() {
+                let messages: Vec<&str> = errors
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect();
+                let summary = if messages.is_empty() {
+                    format!("{errors:?}")
+                } else {
+                    messages.join("; ")
+                };
+                return Err(AppError::Twitch(format!("JoinRaid: {summary}")));
+            }
+        }
+
+        if data.pointer("/data/joinRaid").is_none()
+            || data.pointer("/data/joinRaid").is_some_and(Value::is_null)
+        {
+            return Err(AppError::Twitch(
+                "JoinRaid returned an empty/null payload".to_string(),
+            ));
+        }
+
         Ok(())
     }
 

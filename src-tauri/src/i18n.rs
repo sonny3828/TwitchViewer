@@ -392,10 +392,17 @@ pub fn log_drop_claimed(lang: Lang, benefit: &str, game: &str) -> String {
     }
 }
 
-pub fn log_raid_joined(lang: Lang, target: &str) -> String {
+pub fn log_raid_joined(lang: Lang, source: &str, target: &str) -> String {
     match lang {
-        Lang::En => format!("Auto-joined raid to {target}."),
-        Lang::Fr => format!("Raid rejoint automatiquement vers {target}."),
+        Lang::En => format!("[Raid] Joined raid from {source} to {target}."),
+        Lang::Fr => format!("[Raid] Rejoint le raid de {source} vers {target}."),
+    }
+}
+
+pub fn log_raid_failed(lang: Lang, source: &str, target: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Raid] Failed to join raid from {source} to {target}: {err}"),
+        Lang::Fr => format!("[Raid] Échec de participation au raid de {source} vers {target} : {err}"),
     }
 }
 

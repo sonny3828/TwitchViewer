@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
 
@@ -194,34 +196,86 @@ pub async fn handle_raid_if_enabled(
     target_login: &str,
 ) {
     let state = app.state::<AppState>();
-    if !state.config.read().await.watching.auto_join_raids {
+    if state.paused.load(Ordering::Relaxed) {
         return;
     }
 
-    let is_watching = state
+    let (auto_join_raids, channel_enabled, fallback_login) = {
+        let cfg = state.config.read().await;
+        let ch = cfg.channels.iter().find(|c| c.channel_id == channel_id);
+        (
+            cfg.watching.auto_join_raids,
+            ch.map(|c| c.enabled).unwrap_or(false),
+            ch.map(|c| c.login.clone()),
+        )
+    };
+    if !auto_join_raids || !channel_enabled {
+        return;
+    }
+
+    // Deduplicate repeated raid_update_v2 countdown frames for the same raidID.
+    {
+        let mut seen = state.joined_raid_ids.write().await;
+        if seen.iter().any(|id| id == raid_id) {
+            return;
+        }
+        if seen.len() >= 64 {
+            seen.pop_front();
+        }
+        seen.push_back(raid_id.to_string());
+    }
+
+    let source_login = state
         .channels_runtime
         .read()
         .await
         .get(channel_id)
-        .map(|c| c.is_watching)
-        .unwrap_or(false);
-    if !is_watching {
-        return;
-    }
+        .map(|c| c.login.clone())
+        .or(fallback_login)
+        .unwrap_or_else(|| channel_id.to_string());
 
-    if let Ok(()) = state.gql.join_raid(session, raid_id).await {
-        let lang = state.lang();
-        let entry = LogEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            timestamp: Utc::now(),
-            category: LogCategory::Points,
-            channel_login: Some(target_login.to_string()),
-            message: i18n::log_raid_joined(lang, target_login),
-            giveaway_command: None,
-            giveaway_auto_sent: None,
-        };
-        state.push_log(entry.clone()).await;
-        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    let target_display = if target_login.trim().is_empty() {
+        "?"
+    } else {
+        target_login.trim()
+    };
+
+    let lang = state.lang();
+    match state.gql.join_raid(session, raid_id).await {
+        Ok(()) => {
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Points,
+                channel_login: Some(source_login.clone()),
+                message: i18n::log_raid_joined(lang, &source_login, target_display),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+        Err(err) => {
+            tracing::warn!(
+                "JoinRaid failed ({source_login} -> {target_display}, raid_id={raid_id}): {err}"
+            );
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(source_login.clone()),
+                message: i18n::log_raid_failed(
+                    lang,
+                    &source_login,
+                    target_display,
+                    &err.to_string(),
+                ),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
     }
 }
 

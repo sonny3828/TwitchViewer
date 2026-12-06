@@ -639,7 +639,8 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
             giveaways_enabled,
         )
     };
-    let mut hermes_desired: HashSet<String> = HashSet::new();
+    let mut hermes_enabled: HashSet<String> = HashSet::new();
+    let mut hermes_live: HashSet<String> = HashSet::new();
     let mut newly_loaned_login: Option<String> = None;
     let mut slot_transition_logs: Vec<LogEntry> = Vec::new();
     let lang = state.lang();
@@ -650,9 +651,12 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         let mut rt_map = state.channels_runtime.write().await;
         for ch in &channels {
             if ch.enabled {
-                hermes_desired.insert(ch.channel_id.clone());
+                hermes_enabled.insert(ch.channel_id.clone());
             }
             if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
+                if !paused && has_session && ch.enabled && rt.is_live {
+                    hermes_live.insert(ch.channel_id.clone());
+                }
                 let was_watching = rt.is_watching;
                 let now_watching = selected_slots.contains(&ch.channel_id);
                 rt.is_watching = now_watching;
@@ -722,7 +726,12 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
 
     // Push desired channel sets to Hermes & single multiplexed IRC WebSocket
     if let Some(tx) = state.hermes_cmd_tx.read().await.clone() {
-        let _ = tx.send(RealtimeCommand::SyncChannels(hermes_desired)).await;
+        let _ = tx
+            .send(RealtimeCommand::SyncChannels {
+                enabled_channels: hermes_enabled,
+                live_channels: hermes_live,
+            })
+            .await;
     }
     if let Some(tx) = state.irc_cmd_tx.read().await.clone() {
         let _ = tx.send(IrcCommand::SyncChannels(irc_desired.clone())).await;

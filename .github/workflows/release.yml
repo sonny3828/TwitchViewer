@@ -1,0 +1,174 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Nom du tag de release (ex. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag_name }}" -ne "") {
+            $tag = "${{ inputs.tag_name }}"
+          } else {
+            $tag = "v1.0.0"
+          }
+          $version = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies & type-check
+        run: |
+          npm ci
+          npm run check
+
+      - name: Verify Rust backend (cargo check & cargo test)
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri v2 release binaries
+        run: npm run tauri build
+
+      - name: Collect Windows artifacts & generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $version = "${{ steps.meta.outputs.version }}"
+          $outDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          # 1. Portable standalone executable
+          $portableSrc = Join-Path $PWD "src-tauri\target\release\twitch-viewer.exe"
+          if (-not (Test-Path $portableSrc)) {
+            throw "Exécutable portable introuvable : $portableSrc"
+          }
+          Copy-Item -Path $portableSrc -Destination (Join-Path $outDir "TwitchViewer-${version}-x64-portable.exe")
+
+          # 2. NSIS installer(s)
+          $nsisDir = Join-Path $PWD "src-tauri\target\release\bundle\nsis"
+          if (Test-Path $nsisDir) {
+            Get-ChildItem -Path $nsisDir -Filter "*.exe" | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination (Join-Path $outDir $_.Name)
+            }
+          }
+
+          # 3. MSI installer(s)
+          $msiDir = Join-Path $PWD "src-tauri\target\release\bundle\msi"
+          if (Test-Path $msiDir) {
+            Get-ChildItem -Path $msiDir -Filter "*.msi" | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination (Join-Path $outDir $_.Name)
+            }
+          }
+
+          $artifacts = Get-ChildItem -Path $outDir -File | Sort-Object Name
+          if ($artifacts.Count -eq 0) {
+            throw "Aucun artefact binaire trouvé dans $outDir"
+          }
+
+          $sumLines = New-Object System.Collections.Generic.List[string]
+          $mdRows = New-Object System.Collections.Generic.List[string]
+          $bt = [char]96
+
+          foreach ($file in $artifacts) {
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines.Add("$hash  $($file.Name)")
+            $sizeMb = [math]::Round($file.Length / 1MB, 2)
+            $mdRows.Add("| ${bt}$($file.Name)${bt} | $sizeMb Mo | ${bt}$hash${bt} |")
+          }
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+
+          $hashTable = $mdRows -join "`n"
+          $template = @'
+          ## TwitchViewer __TAG__
+
+          Application desktop Windows ultra-légère (**Rust + Tauri v2 + Svelte 5**), sans lecteur vidéo ni navigateur headless, conçue pour automatiser en arrière-plan le visionnage Twitch, la récolte de points de chaîne, les Twitch Drops et la détection de giveaways dans le chat.
+
+          > **Compilation transparente** : Tous les binaires attachés à cette release ont été compilés automatiquement sur les serveurs officiels **GitHub Actions** (`windows-latest`) directement à partir du code source public de ce tag.
+
+          ### Nouveautés & fonctionnalités incluses
+          - **Architecture multi-chaînes à 2 niveaux** :
+            - *Couche 1 — Visionnage actif* (Spade `minute-watched`, plafonné à 2 slots simultanés pour respecter les limites Twitch sur les points de chaîne et 1 campagne Drops active à la fois).
+            - *Couche 2 — Présence chat IRC multiplexée* (`JOIN`/`PART` sur une seule connexion WebSocket pour toutes les chaînes en ligne afin d'accumuler le watchtime des bots tiers comme StreamElements, Wizebot ou Streamlabs).
+          - **Suivi temps réel & points hors ligne** : statut en ligne/hors ligne et solde de points de chaîne affiché en permanence, y compris pour les chaînes hors ligne.
+          - **Récolte automatique** : points de chaîne, coffres bonus (+50 pts) et Auto-Claim des Twitch Drops.
+          - **Détecteur de giveaways IRC & Notifications Windows cliquables** : fenêtre glissante par utilisateurs uniques, blacklist éditable, cooldown anti-spam, notifications Windows natives ouvrant directement le stream et option d'auto-envoi avec délai aléatoire humain (désactivée par défaut).
+          - **Basse consommation (System Tray)** : fermer la fenêtre détruit la WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust tourner en tâche de fond.
+          - **Connexion Twitch fiable** : Device Code Flow (`twitch.tv/activate`) + import direct du cookie `auth-token` stocké dans le Gestionnaire d'identifiants Windows.
+
+          ---
+
+          ### Empreintes SHA-256 (Vérification d'intégrité)
+
+          | Fichier | Taille | SHA-256 |
+          | :--- | :--- | :--- |
+          __HASH_TABLE__
+
+          Pour vérifier un fichier téléchargé dans PowerShell :
+          ```powershell
+          Get-FileHash .\TwitchViewer-__VERSION__-x64-portable.exe -Algorithm SHA256
+          ```
+          Comparez le résultat avec le tableau ci-dessus ou le fichier `SHA256SUMS.txt`.
+
+          ---
+
+          ### Note Windows SmartScreen
+          Lors du premier lancement, Windows peut afficher l'avertissement **« Windows a protégé votre ordinateur »** (SmartScreen). Ce projet étant open-source et gratuit, les binaires ne sont pas signés par un certificat commercial payant : il ne s'agit pas d'une détection de virus.
+          Pour lancer l'application : cliquez sur **Informations complémentaires** → **Exécuter quand même**.
+
+          ### Analyse VirusTotal
+          - **Scan VirusTotal** : _[Lien du rapport VirusTotal à ajouter après publication]_
+          '@
+
+          $notes = $template.Replace('__TAG__', $tag).Replace('__VERSION__', $version).Replace('__HASH_TABLE__', $hashTable)
+          $notesPath = Join-Path $PWD "release_notes.md"
+          [System.IO.File]::WriteAllText($notesPath, $notes, $utf8NoBom)
+          Get-ChildItem $outDir | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TwitchViewer ${{ steps.meta.outputs.tag }}
+          body_path: release_notes.md
+          files: release-assets/*
+          draft: false
+          prerelease: false

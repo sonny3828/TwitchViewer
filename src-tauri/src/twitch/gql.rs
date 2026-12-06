@@ -1,0 +1,649 @@
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use rand::Rng;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::error::{AppError, AppResult};
+use crate::storage::secrets::StoredSession;
+use crate::twitch::constants::{
+    DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
+    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_DROPS_INVENTORY, HASH_JOIN_RAID,
+    HASH_VIEWER_DROPS_DASHBOARD,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwitchUserProfile {
+    pub id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelGqlSnapshot {
+    pub channel_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub is_live: bool,
+    pub broadcast_id: Option<String>,
+    pub title: Option<String>,
+    pub game_id: Option<String>,
+    pub game_name: Option<String>,
+    pub viewer_count: Option<u64>,
+    pub has_drops_tag: bool,
+    pub points_balance: Option<u64>,
+    pub available_claim_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DropProgressItem {
+    pub drop_id: String,
+    pub drop_instance_id: Option<String>,
+    pub campaign_id: String,
+    pub campaign_name: String,
+    pub game_id: Option<String>,
+    pub game_name: String,
+    pub benefit_name: String,
+    pub image_url: Option<String>,
+    pub current_minutes: u32,
+    pub required_minutes: u32,
+    pub is_claimed: bool,
+    pub end_at: Option<DateTime<Utc>>,
+    pub allowed_channel_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveDropCampaign {
+    pub id: String,
+    pub name: String,
+    pub game_id: Option<String>,
+    pub game_name: String,
+    pub end_at: Option<DateTime<Utc>>,
+    pub allowed_channel_ids: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct TwitchGqlClient {
+    http: Client,
+}
+
+impl TwitchGqlClient {
+    pub fn new(http: Client) -> Self {
+        Self { http }
+    }
+
+    pub fn build_http_client() -> AppResult<Client> {
+        let client = Client::builder()
+            .user_agent(DEFAULT_USER_AGENT)
+            .gzip(true)
+            .pool_max_idle_per_host(4)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .build()?;
+        Ok(client)
+    }
+
+    /// Resolves a Twitch login to its channel ID, display name, and avatar URL.
+    pub async fn fetch_user_by_login(
+        &self,
+        session: &StoredSession,
+        login: &str,
+    ) -> AppResult<TwitchUserProfile> {
+        let clean = login.trim().to_lowercase();
+        let query = r#"query($login: String!) {
+            user(login: $login) {
+                id
+                login
+                displayName
+                profileImageURL(width: 70)
+            }
+        }"#;
+
+        let payload = json!({
+            "query": query,
+            "variables": { "login": clean }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        let user = data
+            .get("data")
+            .and_then(|d| d.get("user"))
+            .filter(|u| !u.is_null())
+            .ok_or_else(|| AppError::Twitch(format!("Chaîne Twitch introuvable : '{clean}'")))?;
+
+        Ok(TwitchUserProfile {
+            id: str_field(user, "id").unwrap_or_default(),
+            login: str_field(user, "login").unwrap_or(clean),
+            display_name: str_field(user, "displayName").unwrap_or_default(),
+            avatar_url: str_field(user, "profileImageURL"),
+        })
+    }
+
+    /// Fetches live status, metadata, drops tag, available bonus chest, and channel points balance
+    /// for ALL channels (including offline channels!) in batched GraphQL HTTP POSTs (up to 25 per POST).
+    pub async fn fetch_channels_batch(
+        &self,
+        session: &StoredSession,
+        logins: &[String],
+    ) -> AppResult<Vec<ChannelGqlSnapshot>> {
+        if logins.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let query = r#"query($login: String!) {
+            user(login: $login) {
+                id
+                login
+                displayName
+                profileImageURL(width: 70)
+                stream {
+                    id
+                    title
+                    viewersCount
+                    type
+                    game {
+                        id
+                        name
+                    }
+                    tags {
+                        id
+                        localizedName
+                    }
+                }
+                channel {
+                    self {
+                        communityPoints {
+                            balance
+                            availableClaim {
+                                id
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let mut results = Vec::with_capacity(logins.len());
+
+        for chunk in logins.chunks(GQL_MAX_BATCH_SIZE) {
+            let ops: Vec<Value> = chunk
+                .iter()
+                .map(|login| {
+                    json!({
+                        "query": query,
+                        "variables": { "login": login.to_lowercase() }
+                    })
+                })
+                .collect();
+
+            let responses = self.post_batch(session, &ops).await?;
+
+            for resp in responses {
+                let Some(user) = resp
+                    .get("data")
+                    .and_then(|d| d.get("user"))
+                    .filter(|u| !u.is_null())
+                else {
+                    continue;
+                };
+
+                let id = match str_field(user, "id") {
+                    Some(v) if !v.is_empty() => v,
+                    _ => continue,
+                };
+                let login = str_field(user, "login").unwrap_or_default().to_lowercase();
+                let display_name = str_field(user, "displayName").unwrap_or_else(|| login.clone());
+                let avatar_url = str_field(user, "profileImageURL");
+
+                let stream = user.get("stream").filter(|s| !s.is_null());
+                let is_live = stream
+                    .and_then(|s| str_field(s, "type"))
+                    .map(|t| t.eq_ignore_ascii_case("live"))
+                    .unwrap_or_else(|| stream.is_some());
+
+                let broadcast_id = stream.and_then(|s| str_field(s, "id"));
+                let title = stream.and_then(|s| str_field(s, "title"));
+                let viewer_count = stream
+                    .and_then(|s| s.get("viewersCount"))
+                    .and_then(Value::as_u64);
+                let game = stream
+                    .and_then(|s| s.get("game"))
+                    .filter(|g| !g.is_null());
+                let game_id = game.and_then(|g| str_field(g, "id"));
+                let game_name = game.and_then(|g| str_field(g, "name"));
+
+                let has_drops_tag = stream
+                    .and_then(|s| s.get("tags"))
+                    .and_then(Value::as_array)
+                    .map(|tags| {
+                        tags.iter().any(|t| {
+                            let id_match = str_field(t, "id")
+                                .map(|tid| tid == "c2542d6d-cd10-4532-919b-3d19f30a768b")
+                                .unwrap_or(false);
+                            let name_match = str_field(t, "localizedName")
+                                .map(|n| n.to_lowercase().contains("drop"))
+                                .unwrap_or(false);
+                            id_match || name_match
+                        })
+                    })
+                    .unwrap_or(false);
+
+                let cp = user
+                    .get("channel")
+                    .and_then(|c| c.get("self"))
+                    .and_then(|s| s.get("communityPoints"));
+
+                let points_balance = cp.and_then(|c| c.get("balance")).and_then(Value::as_u64);
+                let available_claim_id = cp
+                    .and_then(|c| c.get("availableClaim"))
+                    .and_then(|a| str_field(a, "id"));
+
+                results.push(ChannelGqlSnapshot {
+                    channel_id: id,
+                    login,
+                    display_name,
+                    avatar_url,
+                    is_live,
+                    broadcast_id,
+                    title,
+                    game_id,
+                    game_name,
+                    viewer_count,
+                    has_drops_tag,
+                    points_balance,
+                    available_claim_id,
+                });
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Claims a channel points bonus chest (+50 pts).
+    pub async fn claim_community_points(
+        &self,
+        session: &StoredSession,
+        channel_id: &str,
+        claim_id: &str,
+    ) -> AppResult<Option<u64>> {
+        let payload = json!({
+            "operationName": "ClaimCommunityPoints",
+            "variables": {
+                "input": {
+                    "channelID": channel_id,
+                    "claimID": claim_id
+                }
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_CLAIM_COMMUNITY_POINTS
+                }
+            }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        if let Some(err) = data
+            .pointer("/data/claimCommunityPoints/error/code")
+            .and_then(Value::as_str)
+        {
+            return Err(AppError::Twitch(format!(
+                "ClaimCommunityPoints refusé : {err}"
+            )));
+        }
+
+        let new_balance = data
+            .pointer("/data/claimCommunityPoints/currentPoints")
+            .and_then(Value::as_u64);
+        Ok(new_balance)
+    }
+
+    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops).
+    pub async fn fetch_drops_inventory(
+        &self,
+        session: &StoredSession,
+    ) -> AppResult<Vec<DropProgressItem>> {
+        let payload = json!({
+            "operationName": "Inventory",
+            "variables": {
+                "fetchRewardCampaigns": false
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_DROPS_INVENTORY
+                }
+            }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        let mut items = Vec::new();
+
+        let campaigns = data
+            .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
+            .and_then(Value::as_array);
+
+        if let Some(campaigns) = campaigns {
+            for camp in campaigns {
+                let campaign_id = str_field(camp, "id").unwrap_or_default();
+                let campaign_name = str_field(camp, "name").unwrap_or_default();
+                let game_id = camp.pointer("/game/id").and_then(Value::as_str).map(String::from);
+                let game_name = camp
+                    .pointer("/game/displayName")
+                    .or_else(|| camp.pointer("/game/name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Jeu inconnu")
+                    .to_string();
+                let end_at = str_field(camp, "endAt")
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+
+                let allowed_channel_ids: Vec<String> = camp
+                    .pointer("/allow/channels")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|c| str_field(c, "id"))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if let Some(drops) = camp.get("timeBasedDrops").and_then(Value::as_array) {
+                    for drop in drops {
+                        let drop_id = str_field(drop, "id").unwrap_or_default();
+                        let required_minutes = drop
+                            .get("requiredMinutesWatched")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let current_minutes = drop
+                            .pointer("/self/currentMinutesWatched")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let is_claimed = drop
+                            .pointer("/self/isClaimed")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let drop_instance_id = drop
+                            .pointer("/self/dropInstanceID")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+
+                        let benefit = drop
+                            .get("benefitEdges")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(|e| e.get("benefit"));
+                        let benefit_name = benefit
+                            .and_then(|b| str_field(b, "name"))
+                            .or_else(|| str_field(drop, "name"))
+                            .unwrap_or_else(|| "Twitch Drop".to_string());
+                        let image_url = benefit.and_then(|b| str_field(b, "imageAssetURL"));
+
+                        items.push(DropProgressItem {
+                            drop_id,
+                            drop_instance_id,
+                            campaign_id: campaign_id.clone(),
+                            campaign_name: campaign_name.clone(),
+                            game_id: game_id.clone(),
+                            game_name: game_name.clone(),
+                            benefit_name,
+                            image_url,
+                            current_minutes,
+                            required_minutes,
+                            is_claimed,
+                            end_at,
+                            allowed_channel_ids: allowed_channel_ids.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(items)
+    }
+
+    /// Fetches currently active Drop campaigns from Twitch Drops Dashboard.
+    pub async fn fetch_active_drop_campaigns(
+        &self,
+        session: &StoredSession,
+    ) -> AppResult<Vec<ActiveDropCampaign>> {
+        let payload = json!({
+            "operationName": "ViewerDropsDashboard",
+            "variables": {
+                "fetchRewardCampaigns": false
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_VIEWER_DROPS_DASHBOARD
+                }
+            }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        let mut out = Vec::new();
+        if let Some(campaigns) = data
+            .pointer("/data/currentUser/dropCampaigns")
+            .and_then(Value::as_array)
+        {
+            for camp in campaigns {
+                let status = str_field(camp, "status").unwrap_or_default();
+                if !status.eq_ignore_ascii_case("ACTIVE") {
+                    continue;
+                }
+                let id = str_field(camp, "id").unwrap_or_default();
+                let name = str_field(camp, "name").unwrap_or_default();
+                let game_id = camp.pointer("/game/id").and_then(Value::as_str).map(String::from);
+                let game_name = camp
+                    .pointer("/game/displayName")
+                    .or_else(|| camp.pointer("/game/name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Jeu inconnu")
+                    .to_string();
+                let end_at = str_field(camp, "endAt")
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+
+                out.push(ActiveDropCampaign {
+                    id,
+                    name,
+                    game_id,
+                    game_name,
+                    end_at,
+                    allowed_channel_ids: Vec::new(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Claims a completed Twitch Drop reward using its `dropInstanceID`.
+    pub async fn claim_drop_reward(
+        &self,
+        session: &StoredSession,
+        drop_instance_id: &str,
+    ) -> AppResult<bool> {
+        let payload = json!({
+            "operationName": "DropsPage_ClaimDropRewards",
+            "variables": {
+                "input": {
+                    "dropInstanceID": drop_instance_id
+                }
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_CLAIM_DROP_REWARDS
+                }
+            }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        if let Some(errors) = data.get("errors").and_then(Value::as_array) {
+            if !errors.is_empty() {
+                return Err(AppError::Twitch(format!(
+                    "Échec réclamation Drop : {:?}",
+                    errors
+                )));
+            }
+        }
+        let status = data
+            .pointer("/data/claimDropRewards/status")
+            .and_then(Value::as_str)
+            .unwrap_or("ELIGIBLE_FOR_ALL");
+        Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED")
+    }
+
+    /// Participates in an active channel raid.
+    pub async fn join_raid(&self, session: &StoredSession, raid_id: &str) -> AppResult<()> {
+        let payload = json!({
+            "operationName": "JoinRaid",
+            "variables": {
+                "input": {
+                    "raidID": raid_id
+                }
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_JOIN_RAID
+                }
+            }
+        });
+        let _ = self.post_single(session, &payload).await?;
+        Ok(())
+    }
+
+    /// Claims a channel Community Moment.
+    pub async fn claim_moment(&self, session: &StoredSession, moment_id: &str) -> AppResult<()> {
+        let payload = json!({
+            "operationName": "CommunityMomentCallout_Claim",
+            "variables": {
+                "input": {
+                    "momentID": moment_id
+                }
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_CLAIM_MOMENT
+                }
+            }
+        });
+        let _ = self.post_single(session, &payload).await?;
+        Ok(())
+    }
+
+    async fn post_single(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {
+        let val = self.send_with_backoff(session, body).await?;
+        Ok(val)
+    }
+
+    async fn post_batch(&self, session: &StoredSession, ops: &[Value]) -> AppResult<Vec<Value>> {
+        let body = Value::Array(ops.to_vec());
+        let val = self.send_with_backoff(session, &body).await?;
+        match val {
+            Value::Array(arr) => Ok(arr),
+            other => Ok(vec![other]),
+        }
+    }
+
+    /// Sends a GraphQL request with exponential backoff + jitter on 429, 5xx, or transient network errors.
+    async fn send_with_backoff(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {
+        let max_attempts = 4u32;
+        let mut last_err: Option<AppError> = None;
+
+        for attempt in 0..max_attempts {
+            let resp = self
+                .http
+                .post(GQL_URL)
+                .header("Client-Id", &session.client_id)
+                .header("Authorization", format!("OAuth {}", session.access_token))
+                .json(body)
+                .send()
+                .await;
+
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    return Ok(r.json::<Value>().await?);
+                }
+                Ok(r) if r.status() == StatusCode::UNAUTHORIZED => {
+                    return Err(AppError::Auth(
+                        "Token OAuth rejeté par Twitch GQL (401 Unauthorized).".to_string(),
+                    ));
+                }
+                Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS || r.status().is_server_error() => {
+                    let status = r.status();
+                    let retry_after = r
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok());
+                    let delay = compute_backoff_ms(attempt, retry_after);
+                    tracing::warn!(
+                        "Twitch GQL returned {} (attempt {}/{}), backing off {}ms",
+                        status,
+                        attempt + 1,
+                        max_attempts,
+                        delay
+                    );
+                    last_err = Some(AppError::Twitch(format!("Twitch GQL HTTP {status}")));
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let text = r.text().await.unwrap_or_default();
+                    return Err(AppError::Twitch(format!(
+                        "Erreur Twitch GQL ({status}) : {text}"
+                    )));
+                }
+                Err(err) => {
+                    let delay = compute_backoff_ms(attempt, None);
+                    tracing::warn!(
+                        "Twitch GQL network error (attempt {}/{}): {}, retrying in {}ms",
+                        attempt + 1,
+                        max_attempts,
+                        err,
+                        delay
+                    );
+                    last_err = Some(AppError::Http(err));
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| AppError::Twitch("Échec requête GQL".to_string())))
+    }
+}
+
+fn compute_backoff_ms(attempt: u32, retry_after_secs: Option<u64>) -> u64 {
+    if let Some(secs) = retry_after_secs {
+        return (secs.min(60)) * 1000;
+    }
+    let base = 750u64.saturating_mul(1u64 << attempt.min(5));
+    let jitter: u64 = rand::thread_rng().gen_range(0..=400);
+    (base + jitter).min(30_000)
+}
+
+fn str_field(obj: &Value, key: &str) -> Option<String> {
+    obj.get(key).and_then(Value::as_str).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_backoff_ms;
+
+    #[test]
+    fn backoff_respects_retry_after_and_caps() {
+        assert_eq!(compute_backoff_ms(0, Some(5)), 5000);
+        assert_eq!(compute_backoff_ms(0, Some(999)), 60_000);
+        let d0 = compute_backoff_ms(0, None);
+        let d2 = compute_backoff_ms(2, None);
+        assert!(d0 >= 750 && d0 <= 1150);
+        assert!(d2 >= 3000 && d2 <= 3400);
+    }
+}

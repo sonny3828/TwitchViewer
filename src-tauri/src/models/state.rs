@@ -1,0 +1,316 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, Notify, RwLock};
+
+use super::config::{AppConfig, CURRENT_SCHEMA_VERSION};
+use crate::storage::json_store::JsonStorage;
+use crate::storage::secrets::StoredSession;
+use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem, TwitchGqlClient};
+use crate::twitch::irc::IrcCommand;
+use crate::twitch::realtime::RealtimeCommand;
+use crate::twitch::spade::SpadeClient;
+
+pub const MAX_LOG_ENTRIES: usize = 500;
+pub const MAX_RECENT_GIVEAWAYS: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StateCache {
+    pub schema_version: u32,
+    pub channels: HashMap<String, CachedChannelState>,
+    pub claimed_drops_history: Vec<ClaimedDropRecord>,
+}
+
+impl Default for StateCache {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            channels: HashMap::new(),
+            claimed_drops_history: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedChannelState {
+    pub points_balance: Option<u64>,
+    pub points_updated_at: Option<DateTime<Utc>>,
+    pub watch_goal_accumulated_minutes: u32,
+    pub watch_goal_completed: bool,
+    pub last_seen_online_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimedDropRecord {
+    pub drop_id: String,
+    pub campaign_name: String,
+    pub benefit_name: String,
+    pub game_name: String,
+    pub claimed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatCounters {
+    pub points_earned: u64,
+    pub minutes_watched: u64,
+    pub bonus_chests_claimed: u64,
+    pub drops_claimed: u64,
+    pub giveaways_detected: u64,
+    pub giveaways_participated: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GiveawayRecord {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub channel_login: String,
+    pub command: String,
+    pub unique_users: usize,
+    pub auto_sent: bool,
+    pub irc_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatsStore {
+    pub schema_version: u32,
+    pub totals: StatCounters,
+    pub daily: HashMap<String, StatCounters>,
+    pub recent_giveaways: Vec<GiveawayRecord>,
+}
+
+impl Default for StatsStore {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            totals: StatCounters::default(),
+            daily: HashMap::new(),
+            recent_giveaways: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogCategory {
+    Points,
+    Drops,
+    Giveaways,
+    LiveStatus,
+    System,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub category: LogCategory,
+    pub channel_login: Option<String>,
+    pub message: String,
+    pub giveaway_command: Option<String>,
+    pub giveaway_auto_sent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelRuntimeState {
+    pub channel_id: String,
+    pub login: String,
+    pub is_live: bool,
+    pub is_watching: bool,
+    pub broadcast_id: Option<String>,
+    pub game_id: Option<String>,
+    pub game_name: Option<String>,
+    pub title: Option<String>,
+    pub viewer_count: Option<u64>,
+    pub has_active_drops: bool,
+    pub points_balance: Option<u64>,
+    pub points_session_gain: u64,
+    pub points_updated_at: Option<DateTime<Utc>>,
+    pub available_claim_id: Option<String>,
+    pub session_watched_minutes: u32,
+    pub watch_goal_accumulated_minutes: u32,
+    pub watch_goal_completed: bool,
+    pub irc_joined: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthSummary {
+    pub authenticated: bool,
+    pub login: Option<String>,
+    pub user_id: Option<String>,
+    pub has_chat_read: bool,
+    pub has_chat_edit: bool,
+    pub token_expired: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl Default for AuthSummary {
+    fn default() -> Self {
+        Self {
+            authenticated: false,
+            login: None,
+            user_id: None,
+            has_chat_read: false,
+            has_chat_edit: false,
+            token_expired: false,
+            expires_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct MemoryMetrics {
+    pub working_set_mb: f64,
+    pub private_bytes_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSnapshot {
+    pub config: AppConfig,
+    pub paused: bool,
+    pub auth: AuthSummary,
+    pub hermes_connected: bool,
+    pub irc_connected: bool,
+    pub channels_runtime: HashMap<String, ChannelRuntimeState>,
+    pub drops: Vec<DropProgressItem>,
+    pub claimed_drops_history: Vec<ClaimedDropRecord>,
+    pub stats: StatsStore,
+    pub logs: Vec<LogEntry>,
+    pub memory: MemoryMetrics,
+    pub webview_reopen_count: u64,
+}
+
+pub struct AppState {
+    pub storage: Arc<JsonStorage>,
+    pub http: Client,
+    pub gql: TwitchGqlClient,
+    pub spade: SpadeClient,
+    pub config: RwLock<AppConfig>,
+    pub cache: RwLock<StateCache>,
+    pub stats: RwLock<StatsStore>,
+    pub session: RwLock<Option<StoredSession>>,
+    pub auth: RwLock<AuthSummary>,
+    pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
+    pub drops: RwLock<Vec<DropProgressItem>>,
+    pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
+    pub logs: RwLock<VecDeque<LogEntry>>,
+    pub paused: AtomicBool,
+    pub is_quitting: AtomicBool,
+    pub hermes_connected: AtomicBool,
+    pub irc_connected: AtomicBool,
+    pub webview_reopen_count: AtomicU64,
+    pub hermes_cmd_tx: RwLock<Option<mpsc::Sender<RealtimeCommand>>>,
+    pub irc_cmd_tx: RwLock<Option<mpsc::Sender<IrcCommand>>>,
+    pub engine_notify: Arc<Notify>,
+}
+
+impl AppState {
+    pub fn new(
+        storage: JsonStorage,
+        http: Client,
+        config: AppConfig,
+        cache: StateCache,
+        stats: StatsStore,
+    ) -> Self {
+        let mut channels_runtime = HashMap::with_capacity(config.channels.len());
+        for ch in &config.channels {
+            let cached = cache.channels.get(&ch.channel_id);
+            channels_runtime.insert(
+                ch.channel_id.clone(),
+                ChannelRuntimeState {
+                    channel_id: ch.channel_id.clone(),
+                    login: ch.login.clone(),
+                    points_balance: cached.and_then(|c| c.points_balance),
+                    points_updated_at: cached.and_then(|c| c.points_updated_at),
+                    watch_goal_accumulated_minutes: cached
+                        .map(|c| c.watch_goal_accumulated_minutes)
+                        .unwrap_or(0),
+                    watch_goal_completed: cached.map(|c| c.watch_goal_completed).unwrap_or(false),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let gql = TwitchGqlClient::new(http.clone());
+        let spade = SpadeClient::new(http.clone());
+
+        Self {
+            storage: Arc::new(storage),
+            http,
+            gql,
+            spade,
+            config: RwLock::new(config),
+            cache: RwLock::new(cache),
+            stats: RwLock::new(stats),
+            session: RwLock::new(None),
+            auth: RwLock::new(AuthSummary::default()),
+            channels_runtime: RwLock::new(channels_runtime),
+            drops: RwLock::new(Vec::new()),
+            active_campaigns: RwLock::new(Vec::new()),
+            logs: RwLock::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
+            paused: AtomicBool::new(false),
+            is_quitting: AtomicBool::new(false),
+            hermes_connected: AtomicBool::new(false),
+            irc_connected: AtomicBool::new(false),
+            webview_reopen_count: AtomicU64::new(0),
+            hermes_cmd_tx: RwLock::new(None),
+            irc_cmd_tx: RwLock::new(None),
+            engine_notify: Arc::new(Notify::new()),
+        }
+    }
+
+    pub async fn push_log(&self, entry: LogEntry) {
+        let mut logs = self.logs.write().await;
+        if logs.len() >= MAX_LOG_ENTRIES {
+            logs.pop_front();
+        }
+        logs.push_back(entry);
+    }
+
+    pub async fn watching_count(&self) -> usize {
+        self.channels_runtime
+            .read()
+            .await
+            .values()
+            .filter(|c| c.is_watching)
+            .count()
+    }
+
+    pub async fn irc_joined_count(&self) -> usize {
+        self.channels_runtime
+            .read()
+            .await
+            .values()
+            .filter(|c| c.irc_joined)
+            .count()
+    }
+
+    pub async fn broadcast_session_to_sockets(&self, session: Option<StoredSession>) {
+        if let Some(tx) = self.hermes_cmd_tx.read().await.clone() {
+            let _ = tx.send(RealtimeCommand::UpdateSession(session.clone())).await;
+        }
+        if let Some(tx) = self.irc_cmd_tx.read().await.clone() {
+            let _ = tx.send(IrcCommand::UpdateSession(session)).await;
+        }
+        self.engine_notify.notify_one();
+    }
+
+    pub async fn record_stat<F>(&self, mut updater: F)
+    where
+        F: FnMut(&mut StatCounters),
+    {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut stats = self.stats.write().await;
+        updater(&mut stats.totals);
+        let day_entry = stats.daily.entry(today).or_default();
+        updater(day_entry);
+        let _ = self.storage.save_stats(&stats);
+    }
+}

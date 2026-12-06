@@ -1,0 +1,204 @@
+pub mod commands;
+pub mod engine;
+pub mod error;
+pub mod models;
+pub mod storage;
+pub mod system;
+pub mod twitch;
+
+use std::sync::atomic::Ordering;
+
+use chrono::Utc;
+use tauri::{Manager, RunEvent};
+use tauri_plugin_autostart::MacosLauncher;
+use tracing_subscriber::EnvFilter;
+
+use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
+use crate::models::state::{AppState, LogCategory, LogEntry};
+use crate::storage::json_store::JsonStorage;
+use crate::system::notifications::{register_windows_aumid, send_clickable_url_toast};
+use crate::system::tray::{emit_if_window_open, ensure_main_window, init_tray};
+use crate::twitch::auth::restore_and_validate_session;
+use crate::twitch::gql::TwitchGqlClient;
+
+const APP_ICON_128_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .try_init();
+
+    // Use a lean Tokio runtime (2 worker threads) for minimal background RAM footprint.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("Failed to initialize Tokio runtime");
+    let _runtime_guard = runtime.enter();
+    tauri::async_runtime::set(runtime.handle().clone());
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = ensure_main_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let app_handle = app.handle();
+            let data_dir = app_handle
+                .path()
+                .app_data_dir()
+                .expect("Unable to resolve app_data_dir");
+
+            let storage = JsonStorage::new(data_dir.clone())
+                .expect("Unable to initialize local JSON storage");
+
+            let http = TwitchGqlClient::build_http_client()
+                .expect("Unable to initialize HTTP/2 client");
+
+            // Write app icon locally so Windows Toast notifications display the TwitchViewer icon
+            let icon_path = data_dir.join("app-icon.png");
+            if !icon_path.exists() {
+                let _ = std::fs::write(&icon_path, APP_ICON_128_PNG);
+            }
+            if let Err(err) = register_windows_aumid(Some(&icon_path)) {
+                tracing::warn!("Could not register Windows AUMID: {err}");
+            }
+
+            let config = storage.load_config().unwrap_or_default();
+            let cache = storage.load_state_cache().unwrap_or_default();
+            let stats = storage.load_stats().unwrap_or_default();
+
+            let start_minimized = config.system.start_minimized_to_tray
+                || std::env::args().any(|a| a == "--autostart");
+
+            let state = AppState::new(storage, http, config, cache, stats);
+            let app_handle_bg = app_handle.clone();
+            tauri::async_runtime::block_on(async {
+                state
+                    .push_log(LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::System,
+                        channel_login: None,
+                        message: "TwitchViewer démarré (moteur Rust actif).".to_string(),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    })
+                    .await;
+            });
+
+            app.manage(state);
+
+            init_tray(&app_handle_bg, false, 0, 0)?;
+
+            // Launch background orchestrator (Hermes, multiplexed IRC, Spade, Scheduler, Giveaway detector)
+            crate::engine::spawn_background_engine(app_handle_bg.clone());
+
+            // Restore & validate saved Twitch session asynchronously without blocking UI startup
+            let app_auth = app_handle_bg.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_auth.state::<AppState>();
+                match restore_and_validate_session(&state.http).await {
+                    Ok((session, summary)) => {
+                        let expired = summary.token_expired;
+                        let login = summary.login.clone();
+                        *state.session.write().await = session.clone();
+                        *state.auth.write().await = summary;
+                        state.broadcast_session_to_sockets(session).await;
+
+                        if expired {
+                            let msg = "Ton token Twitch a expiré — reconnecte-toi dans TwitchViewer.";
+                            let entry = LogEntry {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                timestamp: Utc::now(),
+                                category: LogCategory::Error,
+                                channel_login: None,
+                                message: msg.to_string(),
+                                giveaway_command: None,
+                                giveaway_auto_sent: None,
+                            };
+                            state.push_log(entry.clone()).await;
+                            emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                            let _ = send_clickable_url_toast(
+                                "TwitchViewer — Session expirée",
+                                msg,
+                                None,
+                                None,
+                            );
+                        } else if let Some(user) = login {
+                            let entry = LogEntry {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                timestamp: Utc::now(),
+                                category: LogCategory::System,
+                                channel_login: None,
+                                message: format!("Session Twitch restaurée ({user})."),
+                                giveaway_command: None,
+                                giveaway_auto_sent: None,
+                            };
+                            state.push_log(entry.clone()).await;
+                            emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                        }
+                        emit_if_window_open(&app_auth, EVENT_STATE_CHANGED, ());
+                    }
+                    Err(err) => {
+                        tracing::warn!("Session restore check failed: {err}");
+                    }
+                }
+            });
+
+            if !start_minimized {
+                ensure_main_window(&app_handle_bg)?;
+            } else {
+                tracing::info!("Started minimized directly into System Tray (0 WebView2 spawned).");
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::system::get_full_snapshot,
+            commands::system::get_memory_metrics,
+            commands::system::set_paused,
+            commands::system::update_system_config,
+            commands::system::get_autostart_status,
+            commands::system::send_test_giveaway_notification,
+            commands::system::simulate_giveaway_detection,
+            commands::system::send_test_info_notification,
+            commands::system::close_to_tray_now,
+            commands::system::export_config_json,
+            commands::system::import_config_json,
+            commands::auth::start_twitch_device_flow,
+            commands::auth::poll_twitch_device_flow,
+            commands::auth::import_twitch_oauth_token,
+            commands::auth::validate_saved_twitch_session,
+            commands::auth::logout_twitch,
+            commands::channels::add_channel,
+            commands::channels::remove_channel,
+            commands::channels::reorder_channels,
+            commands::channels::update_channel_settings,
+            commands::channels::update_watching_config,
+            commands::channels::update_giveaway_config,
+            commands::channels::refresh_all_channels_now,
+            commands::channels::refresh_drops_now,
+            commands::channels::claim_drop_now,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Error while building TwitchViewer Tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let state = app_handle.state::<AppState>();
+            if !state.is_quitting.load(Ordering::SeqCst) {
+                // Keep the Rust backend alive in the System Tray even though
+                // the WebView window was completely destroyed.
+                api.prevent_exit();
+            }
+        }
+    });
+}

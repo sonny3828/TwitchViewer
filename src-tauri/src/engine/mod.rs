@@ -1,0 +1,971 @@
+pub mod automation;
+pub mod giveaway;
+pub mod scheduler;
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use tauri::{AppHandle, Manager};
+use tokio::sync::{mpsc, Mutex};
+
+use crate::engine::automation::{
+    claim_bonus_chest_if_enabled, claim_ready_drops_if_enabled, handle_moment_if_enabled,
+    handle_raid_if_enabled,
+};
+use crate::engine::giveaway::{compute_jitter_ms, describe_irc_notice, GiveawayDetector};
+use crate::engine::scheduler::{select_irc_presence_channels, select_watching_slots};
+use crate::models::config::WatchGoalAction;
+use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
+use crate::models::state::{
+    AppState, ChannelRuntimeState, GiveawayRecord, LogCategory, LogEntry, MAX_RECENT_GIVEAWAYS,
+};
+use crate::storage::secrets::StoredSession;
+use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
+use crate::system::tray::{emit_if_window_open, refresh_tray_state};
+use crate::twitch::irc::{spawn_irc_client, IrcCommand, IrcEvent};
+use crate::twitch::realtime::{spawn_hermes_client, RealtimeCommand, RealtimeEvent};
+
+/// Spawns the complete background automation engine:
+/// - Twitch Hermes real-time WebSocket
+/// - Single multiplexed IRC chat WebSocket + sliding-window Giveaway detector
+/// - Batched GraphQL status & offline points sync
+/// - 60s Spade `minute-watched` heartbeats & multi-channel slot scheduler
+/// - Auto-claim for bonus chests (+50), Twitch Drops, Raids, and Moments
+pub fn spawn_background_engine(app: AppHandle) {
+    let (hermes_cmd_tx, hermes_cmd_rx) = mpsc::channel::<RealtimeCommand>(64);
+    let (hermes_ev_tx, mut hermes_ev_rx) = mpsc::channel::<RealtimeEvent>(128);
+    let (irc_cmd_tx, irc_cmd_rx) = mpsc::channel::<IrcCommand>(128);
+    let (irc_ev_tx, mut irc_ev_rx) = mpsc::channel::<IrcEvent>(512);
+
+    spawn_hermes_client(hermes_cmd_rx, hermes_ev_tx);
+    spawn_irc_client(irc_cmd_rx, irc_ev_tx);
+
+    // Register socket command channels synchronously so startup session restore cannot race.
+    {
+        let state = app.state::<AppState>();
+        tauri::async_runtime::block_on(async {
+            *state.hermes_cmd_tx.write().await = Some(hermes_cmd_tx.clone());
+            *state.irc_cmd_tx.write().await = Some(irc_cmd_tx.clone());
+        });
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let detector = Arc::new(Mutex::new(GiveawayDetector::new()));
+        let mut spade_tick = tokio::time::interval(Duration::from_secs(60));
+        let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
+        let mut drops_tick = tokio::time::interval(Duration::from_secs(300));
+        let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
+
+        // Skip immediate burst on first tick for 60s Spade heartbeat
+        spade_tick.reset();
+
+        let mut last_full_gql_sync = Instant::now() - Duration::from_secs(3600);
+        let mut last_live_sync = Instant::now() - Duration::from_secs(3600);
+
+        let notify = app.state::<AppState>().engine_notify.clone();
+
+        loop {
+            tokio::select! {
+                _ = notify.notified() => {
+                    sync_all_sockets_and_slots(&app).await;
+                    // Also trigger an immediate GQL sync if we just logged in or added channels
+                    if last_live_sync.elapsed() > Duration::from_secs(5) {
+                        if let Some(session) = app.state::<AppState>().session.read().await.clone() {
+                            run_batched_gql_sync(&app, &session, true).await;
+                            last_live_sync = Instant::now();
+                            last_full_gql_sync = Instant::now();
+                        }
+                    }
+                }
+
+                _ = spade_tick.tick() => {
+                    run_spade_heartbeat_tick(&app).await;
+                }
+
+                _ = poll_tick.tick() => {
+                    let state = app.state::<AppState>();
+                    let session = state.session.read().await.clone();
+                    if let Some(session) = session {
+                        let (live_poll_secs, offline_pts_secs) = {
+                            let cfg = state.config.read().await;
+                            (
+                                cfg.watching.live_status_fallback_poll_secs.max(30),
+                                cfg.watching.offline_points_refresh_secs.max(60),
+                            )
+                        };
+                        let need_full_offline = last_full_gql_sync.elapsed() >= Duration::from_secs(offline_pts_secs);
+                        let need_live = last_live_sync.elapsed() >= Duration::from_secs(live_poll_secs);
+
+                        if need_full_offline || need_live {
+                            run_batched_gql_sync(&app, &session, need_full_offline).await;
+                            last_live_sync = Instant::now();
+                            if need_full_offline {
+                                last_full_gql_sync = Instant::now();
+                            }
+                        }
+                    }
+                }
+
+                _ = drops_tick.tick() => {
+                    let session = app.state::<AppState>().session.read().await.clone();
+                    if let Some(session) = session {
+                        refresh_drops_and_autoclaim(&app, &session).await;
+                    }
+                }
+
+                _ = prune_tick.tick() => {
+                    let win_secs = app.state::<AppState>().config.read().await.giveaways.window_seconds;
+                    detector.lock().await.prune_stale(win_secs, Instant::now());
+                }
+
+                Some(rt_ev) = hermes_ev_rx.recv() => {
+                    handle_hermes_event(&app, rt_ev).await;
+                }
+
+                Some(irc_ev) = irc_ev_rx.recv() => {
+                    handle_irc_event(&app, &detector, &irc_cmd_tx, irc_ev).await;
+                }
+            }
+        }
+    });
+}
+
+async fn run_batched_gql_sync(
+    app: &AppHandle,
+    session: &StoredSession,
+    include_offline_channels: bool,
+) {
+    let state = app.state::<AppState>();
+    let logins: Vec<String> = {
+        let cfg = state.config.read().await;
+        let rt = state.channels_runtime.read().await;
+        cfg.channels
+            .iter()
+            .filter(|c| {
+                include_offline_channels
+                    || rt.get(&c.channel_id).map(|r| r.is_live).unwrap_or(true)
+            })
+            .map(|c| c.login.clone())
+            .collect()
+    };
+
+    if logins.is_empty() {
+        sync_all_sockets_and_slots(app).await;
+        return;
+    }
+
+    match state.gql.fetch_channels_batch(session, &logins).await {
+        Ok(snapshots) => {
+            let now = Utc::now();
+            let mut pending_claims: Vec<(String, String)> = Vec::new();
+            let mut status_logs: Vec<LogEntry> = Vec::new();
+
+            {
+                let mut runtime = state.channels_runtime.write().await;
+                let mut cache = state.cache.write().await;
+
+                for snap in snapshots {
+                    let prev_live = runtime
+                        .get(&snap.channel_id)
+                        .map(|r| r.is_live)
+                        .unwrap_or(false);
+
+                    let entry = runtime
+                        .entry(snap.channel_id.clone())
+                        .or_insert_with(|| ChannelRuntimeState {
+                            channel_id: snap.channel_id.clone(),
+                            login: snap.login.clone(),
+                            ..Default::default()
+                        });
+
+                    if snap.is_live != prev_live {
+                        status_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: now,
+                            category: LogCategory::LiveStatus,
+                            channel_login: Some(snap.login.clone()),
+                            message: if snap.is_live {
+                                format!(
+                                    "{} vient de passer EN LIGNE ({}).",
+                                    snap.display_name,
+                                    snap.game_name.as_deref().unwrap_or("Catégorie inconnue")
+                                )
+                            } else {
+                                format!("{} est maintenant hors ligne.", snap.display_name)
+                            },
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                        });
+                    }
+
+                    entry.is_live = snap.is_live;
+                    entry.broadcast_id = snap.broadcast_id;
+                    entry.game_id = snap.game_id;
+                    entry.game_name = snap.game_name;
+                    entry.title = snap.title;
+                    entry.viewer_count = snap.viewer_count;
+                    entry.has_active_drops = snap.has_drops_tag;
+                    entry.available_claim_id = snap.available_claim_id.clone();
+
+                    if let Some(claim_id) = snap.available_claim_id {
+                        pending_claims.push((snap.channel_id.clone(), claim_id));
+                    }
+
+                    if let Some(bal) = snap.points_balance {
+                        if let Some(prev) = entry.points_balance {
+                            if bal > prev {
+                                entry.points_session_gain += bal - prev;
+                            }
+                        }
+                        entry.points_balance = Some(bal);
+                        entry.points_updated_at = Some(now);
+                    }
+
+                    let c = cache.channels.entry(snap.channel_id).or_default();
+                    if snap.points_balance.is_some() {
+                        c.points_balance = snap.points_balance;
+                        c.points_updated_at = Some(now);
+                    }
+                    if snap.is_live {
+                        c.last_seen_online_at = Some(now);
+                    }
+                }
+                let _ = state.storage.save_state_cache(&cache);
+            }
+
+            for log in status_logs {
+                state.push_log(log.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: log });
+            }
+
+            for (ch_id, claim_id) in pending_claims {
+                claim_bonus_chest_if_enabled(app, session, &ch_id, &claim_id).await;
+            }
+
+            sync_all_sockets_and_slots(app).await;
+        }
+        Err(err) => {
+            tracing::warn!("Batched GQL sync failed: {err}");
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: None,
+                message: format!("Erreur synchronisation GraphQL : {err}"),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+    }
+}
+
+pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSession) -> usize {
+    let state = app.state::<AppState>();
+    let mut count = 0;
+
+    if let Ok(campaigns) = state.gql.fetch_active_drop_campaigns(session).await {
+        *state.active_campaigns.write().await = campaigns;
+    }
+
+    if let Ok(items) = state.gql.fetch_drops_inventory(session).await {
+        count = items.len();
+        *state.drops.write().await = items;
+        claim_ready_drops_if_enabled(app, session).await;
+    }
+
+    sync_all_sockets_and_slots(app).await;
+    count
+}
+
+async fn run_spade_heartbeat_tick(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+
+    // Recompute active slots right before sending heartbeats
+    sync_all_sockets_and_slots(app).await;
+
+    let watched_targets: Vec<(String, String, String)> = {
+        state
+            .channels_runtime
+            .read()
+            .await
+            .values()
+            .filter(|rt| rt.is_watching && rt.is_live && rt.broadcast_id.is_some())
+            .map(|rt| {
+                (
+                    rt.channel_id.clone(),
+                    rt.broadcast_id.clone().unwrap_or_default(),
+                    rt.login.clone(),
+                )
+            })
+            .collect()
+    };
+
+    if watched_targets.is_empty() {
+        return;
+    }
+
+    let mut succeeded_channels: Vec<(String, String)> = Vec::new();
+    for (channel_id, broadcast_id, login) in watched_targets {
+        match state
+            .spade
+            .send_minute_watched(&channel_id, &broadcast_id, &login, &session.user_id)
+            .await
+        {
+            Ok(()) => {
+                succeeded_channels.push((channel_id, login));
+            }
+            Err(err) => {
+                tracing::warn!("Spade heartbeat failed for {login}: {err}");
+            }
+        }
+    }
+
+    if succeeded_channels.is_empty() {
+        return;
+    }
+
+    let mut need_reslot = false;
+    let mut goal_notifications: Vec<(String, u32, WatchGoalAction)> = Vec::new();
+
+    {
+        let cfg = state.config.read().await;
+        let mut runtime = state.channels_runtime.write().await;
+        let mut cache = state.cache.write().await;
+
+        for (ch_id, login) in &succeeded_channels {
+            if let Some(rt) = runtime.get_mut(ch_id) {
+                rt.session_watched_minutes += 1;
+
+                let ch_cfg = cfg.channels.iter().find(|c| &c.channel_id == ch_id);
+                if let Some(goal) = ch_cfg.and_then(|c| c.watch_goal.as_ref()) {
+                    if !rt.watch_goal_completed {
+                        rt.watch_goal_accumulated_minutes += 1;
+                        let c_entry = cache.channels.entry(ch_id.clone()).or_default();
+                        c_entry.watch_goal_accumulated_minutes = rt.watch_goal_accumulated_minutes;
+
+                        if rt.watch_goal_accumulated_minutes >= goal.target_minutes {
+                            rt.watch_goal_completed = true;
+                            c_entry.watch_goal_completed = true;
+                            goal_notifications.push((
+                                login.clone(),
+                                goal.target_minutes,
+                                goal.action_on_complete,
+                            ));
+                            if goal.action_on_complete == WatchGoalAction::NotifyAndSwitch {
+                                need_reslot = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = state.storage.save_state_cache(&cache);
+    }
+
+    let minutes_delta = succeeded_channels.len() as u64;
+    state
+        .record_stat(|s| s.minutes_watched += minutes_delta)
+        .await;
+
+    for (login, target_min, action) in goal_notifications {
+        let msg = match action {
+            WatchGoalAction::NotifyAndSwitch => format!(
+                "Objectif de {target_min} min atteint sur {login} — bascule automatique vers la chaîne suivante."
+            ),
+            WatchGoalAction::NotifyOnly => {
+                format!("Objectif de {target_min} min atteint sur {login}.")
+            }
+        };
+        let entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::System,
+            channel_login: Some(login.clone()),
+            message: msg.clone(),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        };
+        state.push_log(entry.clone()).await;
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+        if state.config.read().await.giveaways.windows_notifications {
+            let url = format!("https://twitch.tv/{login}");
+            let _ = send_clickable_url_toast(
+                &format!("Objectif atteint — {login}"),
+                &msg,
+                Some(&url),
+                Some("Ouvrir la chaîne"),
+            );
+        }
+    }
+
+    if need_reslot {
+        sync_all_sockets_and_slots(app).await;
+    } else {
+        emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+    }
+}
+
+/// Recomputes active watching slots, updates Tray tooltip/menu, and synchronizes
+/// Hermes topics + single multiplexed IRC channel memberships.
+pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paused = state.paused.load(Ordering::Relaxed);
+    let has_session = state.session.read().await.is_some();
+
+    let (channels, watching_cfg, giveaways_enabled) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.channels.clone(),
+            cfg.watching.clone(),
+            cfg.giveaways.enabled,
+        )
+    };
+
+    let selected_slots: HashSet<String> = if paused || !has_session {
+        HashSet::new()
+    } else {
+        let rt = state.channels_runtime.read().await;
+        let drops = state.drops.read().await;
+        let campaigns = state.active_campaigns.read().await;
+        select_watching_slots(&channels, &rt, &drops, &campaigns, &watching_cfg)
+    };
+
+    let watching_count = selected_slots.len();
+    let irc_desired: HashSet<String> = if paused || !has_session {
+        HashSet::new()
+    } else {
+        let rt = state.channels_runtime.read().await;
+        select_irc_presence_channels(
+            &channels,
+            &rt,
+            watching_cfg.irc_chat_presence_enabled,
+            giveaways_enabled,
+        )
+    };
+    let mut hermes_desired: HashSet<String> = HashSet::new();
+
+    {
+        let mut rt_map = state.channels_runtime.write().await;
+        for ch in &channels {
+            if ch.enabled {
+                hermes_desired.insert(ch.channel_id.clone());
+            }
+            if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
+                rt.is_watching = selected_slots.contains(&ch.channel_id);
+                if paused || !has_session || !irc_desired.contains(&ch.login.to_lowercase()) {
+                    rt.irc_joined = false;
+                }
+            }
+        }
+    }
+
+    // Push desired channel sets to Hermes & single multiplexed IRC WebSocket
+    if let Some(tx) = state.hermes_cmd_tx.read().await.clone() {
+        let _ = tx.send(RealtimeCommand::SyncChannels(hermes_desired)).await;
+    }
+    if let Some(tx) = state.irc_cmd_tx.read().await.clone() {
+        let _ = tx.send(IrcCommand::SyncChannels(irc_desired.clone())).await;
+    }
+
+    let chats_count = if paused || !has_session {
+        0
+    } else {
+        state.irc_joined_count().await.max(irc_desired.len())
+    };
+    let _ = refresh_tray_state(app, paused, watching_count, chats_count);
+    emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+}
+
+async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
+    let state = app.state::<AppState>();
+    let session = state.session.read().await.clone();
+
+    match event {
+        RealtimeEvent::Connected => {
+            state.hermes_connected.store(true, Ordering::Relaxed);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        RealtimeEvent::Disconnected(_) => {
+            state.hermes_connected.store(false, Ordering::Relaxed);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        RealtimeEvent::StreamUp { channel_id } => {
+            if let Some(session) = session {
+                // Immediately refresh live metadata + broadcast_id for this channel
+                let login = state
+                    .channels_runtime
+                    .read()
+                    .await
+                    .get(&channel_id)
+                    .map(|c| c.login.clone());
+                if let Some(login) = login {
+                    if let Ok(snaps) = state.gql.fetch_channels_batch(&session, &[login.clone()]).await {
+                        if let Some(snap) = snaps.into_iter().next() {
+                            let now = Utc::now();
+                            {
+                                let mut rt = state.channels_runtime.write().await;
+                                if let Some(entry) = rt.get_mut(&channel_id) {
+                                    entry.is_live = true;
+                                    entry.broadcast_id = snap.broadcast_id;
+                                    entry.game_id = snap.game_id;
+                                    entry.game_name = snap.game_name.clone();
+                                    entry.title = snap.title;
+                                    entry.viewer_count = snap.viewer_count;
+                                    entry.has_active_drops = snap.has_drops_tag;
+                                }
+                            }
+                            let entry = LogEntry {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                timestamp: now,
+                                category: LogCategory::LiveStatus,
+                                channel_login: Some(login.clone()),
+                                message: format!(
+                                    "{} est passé EN LIGNE (temps réel).",
+                                    snap.display_name
+                                ),
+                                giveaway_command: None,
+                                giveaway_auto_sent: None,
+                            };
+                            state.push_log(entry.clone()).await;
+                            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                            sync_all_sockets_and_slots(app).await;
+                        }
+                    }
+                }
+            }
+        }
+        RealtimeEvent::StreamDown { channel_id } => {
+            let login = {
+                let mut rt = state.channels_runtime.write().await;
+                if let Some(entry) = rt.get_mut(&channel_id) {
+                    entry.is_live = false;
+                    entry.is_watching = false;
+                    entry.broadcast_id = None;
+                    Some(entry.login.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(login) = login {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::LiveStatus,
+                    channel_login: Some(login.clone()),
+                    message: format!("{login} est passé hors ligne (temps réel)."),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                sync_all_sockets_and_slots(app).await;
+            }
+        }
+        RealtimeEvent::ViewerCount { channel_id, viewers } => {
+            if let Some(entry) = state.channels_runtime.write().await.get_mut(&channel_id) {
+                entry.viewer_count = Some(viewers);
+            }
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        RealtimeEvent::PointsEarned {
+            channel_id,
+            new_balance,
+            delta,
+            reason_code,
+        } => {
+            let now = Utc::now();
+            let login = {
+                let mut rt = state.channels_runtime.write().await;
+                if let Some(entry) = rt.get_mut(&channel_id) {
+                    entry.points_balance = Some(new_balance);
+                    entry.points_updated_at = Some(now);
+                    if delta > 0 {
+                        entry.points_session_gain += delta as u64;
+                    }
+                    entry.login.clone()
+                } else {
+                    channel_id.clone()
+                }
+            };
+            {
+                let mut cache = state.cache.write().await;
+                let c = cache.channels.entry(channel_id).or_default();
+                c.points_balance = Some(new_balance);
+                c.points_updated_at = Some(now);
+                let _ = state.storage.save_state_cache(&cache);
+            }
+            if delta > 0 {
+                state
+                    .record_stat(|s| s.points_earned += delta as u64)
+                    .await;
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: now,
+                    category: LogCategory::Points,
+                    channel_login: Some(login.clone()),
+                    message: format!(
+                        "+{delta} pts sur {login} ({reason_code}) — Solde : {new_balance} pts"
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        RealtimeEvent::BonusChestAvailable {
+            channel_id,
+            claim_id,
+        } => {
+            if let Some(session) = session {
+                claim_bonus_chest_if_enabled(app, &session, &channel_id, &claim_id).await;
+            }
+        }
+        RealtimeEvent::DropProgress {
+            drop_id,
+            current_minutes,
+            required_minutes,
+        } => {
+            {
+                let mut drops = state.drops.write().await;
+                if let Some(d) = drops.iter_mut().find(|d| d.drop_id == drop_id) {
+                    d.current_minutes = current_minutes;
+                    if required_minutes > 0 {
+                        d.required_minutes = required_minutes;
+                    }
+                }
+            }
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        RealtimeEvent::DropClaimReady {
+            drop_id,
+            drop_instance_id,
+        } => {
+            {
+                let mut drops = state.drops.write().await;
+                if let Some(d) = drops.iter_mut().find(|d| d.drop_id == drop_id) {
+                    d.drop_instance_id = Some(drop_instance_id);
+                    d.current_minutes = d.required_minutes;
+                }
+            }
+            if let Some(session) = session {
+                claim_ready_drops_if_enabled(app, &session).await;
+            }
+        }
+        RealtimeEvent::RaidUpdate {
+            channel_id,
+            raid_id,
+            target_login,
+        } => {
+            if let Some(session) = session {
+                handle_raid_if_enabled(app, &session, &channel_id, &raid_id, &target_login).await;
+            }
+        }
+        RealtimeEvent::MomentAvailable {
+            channel_id,
+            moment_id,
+        } => {
+            if let Some(session) = session {
+                handle_moment_if_enabled(app, &session, &channel_id, &moment_id).await;
+            }
+        }
+    }
+}
+
+async fn handle_irc_event(
+    app: &AppHandle,
+    detector: &Arc<Mutex<GiveawayDetector>>,
+    irc_cmd_tx: &mpsc::Sender<IrcCommand>,
+    event: IrcEvent,
+) {
+    let state = app.state::<AppState>();
+
+    match event {
+        IrcEvent::Connected => {
+            state.irc_connected.store(true, Ordering::Relaxed);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::Disconnected(_) => {
+            state.irc_connected.store(false, Ordering::Relaxed);
+            for rt in state.channels_runtime.write().await.values_mut() {
+                rt.irc_joined = false;
+            }
+            let paused = state.paused.load(Ordering::Relaxed);
+            let watching = state.watching_count().await;
+            let _ = refresh_tray_state(app, paused, watching, 0);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::Joined(ch) => {
+            for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.login.eq_ignore_ascii_case(&ch) {
+                    rt.irc_joined = true;
+                }
+            }
+            let paused = state.paused.load(Ordering::Relaxed);
+            let watching = state.watching_count().await;
+            let chats = state.irc_joined_count().await;
+            let _ = refresh_tray_state(app, paused, watching, chats);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::Parted(ch) => {
+            for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.login.eq_ignore_ascii_case(&ch) {
+                    rt.irc_joined = false;
+                }
+            }
+            let paused = state.paused.load(Ordering::Relaxed);
+            let watching = state.watching_count().await;
+            let chats = state.irc_joined_count().await;
+            let _ = refresh_tray_state(app, paused, watching, chats);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::PrivMsg {
+            channel,
+            user_id,
+            username: _,
+            text,
+        } => {
+            if state.paused.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let (g_cfg, ch_auto_override) = {
+                let cfg = state.config.read().await;
+                let ch = cfg
+                    .channels
+                    .iter()
+                    .find(|c| c.login.eq_ignore_ascii_case(&channel));
+                match ch {
+                    Some(c) if c.enabled && c.giveaway_monitor => {
+                        (cfg.giveaways.clone(), c.giveaway_auto_send)
+                    }
+                    _ => return,
+                }
+            };
+
+            let trigger = {
+                let mut det = detector.lock().await;
+                det.process_message(&channel, &user_id, &text, &g_cfg, Instant::now())
+            };
+
+            let Some(trig) = trigger else {
+                return;
+            };
+
+            let want_auto_send = ch_auto_override.unwrap_or(g_cfg.auto_send_global);
+            let can_chat_edit = state.auth.read().await.has_chat_edit;
+            let will_auto_send = want_auto_send && can_chat_edit;
+
+            if want_auto_send && !can_chat_edit {
+                let warn = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: Some(trig.channel_login.clone()),
+                    message: format!(
+                        "Auto-envoi impossible pour {} sur {} : le token OAuth n'a pas la permission chat:edit.",
+                        trig.command, trig.channel_login
+                    ),
+                    giveaway_command: Some(trig.command.clone()),
+                    giveaway_auto_sent: Some(false),
+                };
+                state.push_log(warn.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: warn });
+            }
+
+            // Record detection stats & recent giveaway history
+            let record_id = uuid::Uuid::new_v4().to_string();
+            {
+                let today = Utc::now().format("%Y-%m-%d").to_string();
+                let mut stats = state.stats.write().await;
+                stats.totals.giveaways_detected += 1;
+                stats.daily.entry(today.clone()).or_default().giveaways_detected += 1;
+                if will_auto_send {
+                    stats.totals.giveaways_participated += 1;
+                    stats
+                        .daily
+                        .entry(today)
+                        .or_default()
+                        .giveaways_participated += 1;
+                }
+                stats.recent_giveaways.insert(
+                    0,
+                    GiveawayRecord {
+                        id: record_id.clone(),
+                        timestamp: Utc::now(),
+                        channel_login: trig.channel_login.clone(),
+                        command: trig.command.clone(),
+                        unique_users: trig.unique_users,
+                        auto_sent: will_auto_send,
+                        irc_status: if will_auto_send {
+                            "scheduled".to_string()
+                        } else {
+                            "manual".to_string()
+                        },
+                    },
+                );
+                stats.recent_giveaways.truncate(MAX_RECENT_GIVEAWAYS);
+                let _ = state.storage.save_stats(&stats);
+            }
+
+            if will_auto_send {
+                let jitter_ms = compute_jitter_ms(g_cfg.jitter_min_ms, g_cfg.jitter_max_ms);
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Giveaways,
+                    channel_login: Some(trig.channel_login.clone()),
+                    message: format!(
+                        "Giveaway détecté sur {} : {} ({} utilisateurs uniques) — envoi auto dans {:.1}s.",
+                        trig.channel_login,
+                        trig.command,
+                        trig.unique_users,
+                        jitter_ms as f64 / 1000.0
+                    ),
+                    giveaway_command: Some(trig.command.clone()),
+                    giveaway_auto_sent: Some(true),
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+                let irc_tx_clone = irc_cmd_tx.clone();
+                let detector_clone = detector.clone();
+                let app_clone = app.clone();
+                let send_notifications = g_cfg.windows_notifications;
+
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                    detector_clone.lock().await.record_auto_send(
+                        &trig.channel_login,
+                        &trig.command,
+                        Instant::now(),
+                    );
+                    let _ = irc_tx_clone
+                        .send(IrcCommand::SendPrivMsg {
+                            channel: trig.channel_login.clone(),
+                            message: trig.command.clone(),
+                        })
+                        .await;
+
+                    if send_notifications {
+                        let _ = send_giveaway_toast(
+                            &trig.channel_login,
+                            &trig.command,
+                            trig.unique_users,
+                            true,
+                        );
+                    }
+
+                    let st = app_clone.state::<AppState>();
+                    let mut stats = st.stats.write().await;
+                    if let Some(rec) = stats.recent_giveaways.iter_mut().find(|r| r.id == record_id)
+                    {
+                        rec.irc_status = "sent".to_string();
+                    }
+                    let _ = st.storage.save_stats(&stats);
+                    emit_if_window_open(&app_clone, EVENT_STATE_CHANGED, ());
+                });
+            } else {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Giveaways,
+                    channel_login: Some(trig.channel_login.clone()),
+                    message: format!(
+                        "Giveaway détecté sur {} : {} ({} utilisateurs uniques) — participation manuelle.",
+                        trig.channel_login, trig.command, trig.unique_users
+                    ),
+                    giveaway_command: Some(trig.command.clone()),
+                    giveaway_auto_sent: Some(false),
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+                if g_cfg.windows_notifications {
+                    let _ = send_giveaway_toast(
+                        &trig.channel_login,
+                        &trig.command,
+                        trig.unique_users,
+                        false,
+                    );
+                }
+            }
+        }
+        IrcEvent::PrivMsgSent { channel, message } => {
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Giveaways,
+                channel_login: Some(channel.clone()),
+                message: format!("Commande '{message}' envoyée dans le chat #{channel}."),
+                giveaway_command: Some(message),
+                giveaway_auto_sent: Some(true),
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+        IrcEvent::Notice {
+            channel,
+            msg_id,
+            message,
+        } => {
+            let readable = describe_irc_notice(msg_id.as_deref(), &message);
+            let correlated_cmd = match channel.as_deref() {
+                Some(ch) => detector
+                    .lock()
+                    .await
+                    .recent_send_for_channel(ch, Instant::now())
+                    .map(String::from),
+                None => None,
+            };
+
+            if let Some(ref ch) = channel {
+                if correlated_cmd.is_some() {
+                    let mut stats = state.stats.write().await;
+                    if let Some(rec) = stats
+                        .recent_giveaways
+                        .iter_mut()
+                        .find(|r| r.channel_login.eq_ignore_ascii_case(ch))
+                    {
+                        rec.irc_status = msg_id
+                            .clone()
+                            .unwrap_or_else(|| "notice_error".to_string());
+                    }
+                    let _ = state.storage.save_stats(&stats);
+                }
+            }
+
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: channel,
+                message: match correlated_cmd {
+                    Some(cmd) => format!("[{cmd}] {readable}"),
+                    None => readable,
+                },
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+    }
+}

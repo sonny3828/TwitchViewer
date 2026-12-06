@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Nom du tag de release (ex. v1.0.0)'
+        description: 'Release tag name (e.g. v1.0.1)'
         required: false
         default: 'v1.0.0'
 
@@ -34,8 +34,8 @@ jobs:
             $tag = "v1.0.0"
           }
           $version = $tag.TrimStart('v')
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -64,21 +64,58 @@ jobs:
       - name: Build Tauri v2 release binaries
         run: npm run tauri build
 
-      - name: Collect Windows artifacts & generate SHA256SUMS.txt
+      - name: Collect Windows artifacts, SHA-256 sums & bilingual release notes
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
           $tag = "${{ steps.meta.outputs.tag }}"
           $version = "${{ steps.meta.outputs.version }}"
+          $repo = "${{ github.repository }}"
           $outDir = Join-Path $PWD "release-assets"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
+          function Extract-ChangelogSection {
+            param(
+              [string]$FilePath,
+              [string]$TargetVersion,
+              [string]$FallbackText
+            )
+            if (-not (Test-Path $FilePath)) {
+              return $FallbackText
+            }
+            $content = [System.IO.File]::ReadAllText($FilePath, $utf8NoBom)
+            $escaped = [Regex]::Escape($TargetVersion)
+            $pattern = "(?ms)^## \[$escaped\][^\r\n]*\r?\n(.*?)(?=^## \[|^\[[^\]]+\]:|\z)"
+            $match = [Regex]::Match($content, $pattern)
+            if ($match.Success) {
+              $section = $match.Groups[1].Value.Trim()
+              if ($section.Length -gt 0) {
+                return $section
+              }
+            }
+            return $FallbackText
+          }
+
+          $enNotes = Extract-ChangelogSection `
+            -FilePath (Join-Path $PWD "CHANGELOG.md") `
+            -TargetVersion $version `
+            -FallbackText "Release $tag of TwitchViewer for Windows. See [CHANGELOG.md](https://github.com/$repo/blob/$tag/CHANGELOG.md) for details."
+
+          $frNotes = Extract-ChangelogSection `
+            -FilePath (Join-Path $PWD "CHANGELOG.fr.md") `
+            -TargetVersion $version `
+            -FallbackText "Version $tag de TwitchViewer pour Windows. Consultez [CHANGELOG.fr.md](https://github.com/$repo/blob/$tag/CHANGELOG.fr.md) pour plus de détails."
+
           # 1. Portable standalone executable
+          $portableName = "TwitchViewer-${version}-x64-portable.exe"
           $portableSrc = Join-Path $PWD "src-tauri\target\release\twitch-viewer.exe"
           if (-not (Test-Path $portableSrc)) {
-            throw "Exécutable portable introuvable : $portableSrc"
+            throw "Portable executable not found: $portableSrc"
           }
-          Copy-Item -Path $portableSrc -Destination (Join-Path $outDir "TwitchViewer-${version}-x64-portable.exe")
+          Copy-Item -Path $portableSrc -Destination (Join-Path $outDir $portableName)
 
           # 2. NSIS installer(s)
           $nsisDir = Join-Path $PWD "src-tauri\target\release\bundle\nsis"
@@ -98,7 +135,7 @@ jobs:
 
           $artifacts = Get-ChildItem -Path $outDir -File | Sort-Object Name
           if ($artifacts.Count -eq 0) {
-            throw "Aucun artefact binaire trouvé dans $outDir"
+            throw "No binary artifacts found in $outDir"
           }
 
           $sumLines = New-Object System.Collections.Generic.List[string]
@@ -109,56 +146,69 @@ jobs:
             $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $sumLines.Add("$hash  $($file.Name)")
             $sizeMb = [math]::Round($file.Length / 1MB, 2)
-            $mdRows.Add("| ${bt}$($file.Name)${bt} | $sizeMb Mo | ${bt}$hash${bt} |")
+            $mdRows.Add("| ${bt}$($file.Name)${bt} | $sizeMb MB | ${bt}$hash${bt} |")
           }
 
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
           [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
 
           $hashTable = $mdRows -join "`n"
           $template = @'
-          ## TwitchViewer __TAG__
+          [English](#english) · [Français](#français)
 
-          Application desktop Windows ultra-légère (**Rust + Tauri v2 + Svelte 5**), sans lecteur vidéo ni navigateur headless, conçue pour automatiser en arrière-plan le visionnage Twitch, la récolte de points de chaîne, les Twitch Drops et la détection de giveaways dans le chat.
+          ## English
 
-          > **Compilation transparente** : Tous les binaires attachés à cette release ont été compilés automatiquement sur les serveurs officiels **GitHub Actions** (`windows-latest`) directement à partir du code source public de ce tag.
+          __EN_NOTES__
 
-          ### Nouveautés & fonctionnalités incluses
-          - **Architecture multi-chaînes à 2 niveaux** :
-            - *Couche 1 — Visionnage actif* (Spade `minute-watched`, plafonné à 2 slots simultanés pour respecter les limites Twitch sur les points de chaîne et 1 campagne Drops active à la fois).
-            - *Couche 2 — Présence chat IRC multiplexée* (`JOIN`/`PART` sur une seule connexion WebSocket pour toutes les chaînes en ligne afin d'accumuler le watchtime des bots tiers comme StreamElements, Wizebot ou Streamlabs).
-          - **Suivi temps réel & points hors ligne** : statut en ligne/hors ligne et solde de points de chaîne affiché en permanence, y compris pour les chaînes hors ligne.
-          - **Récolte automatique** : points de chaîne, coffres bonus (+50 pts) et Auto-Claim des Twitch Drops.
-          - **Détecteur de giveaways IRC & Notifications Windows cliquables** : fenêtre glissante par utilisateurs uniques, blacklist éditable, cooldown anti-spam, notifications Windows natives ouvrant directement le stream et option d'auto-envoi avec délai aléatoire humain (désactivée par défaut).
-          - **Basse consommation (System Tray)** : fermer la fenêtre détruit la WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust tourner en tâche de fond.
-          - **Connexion Twitch fiable** : Device Code Flow (`twitch.tv/activate`) + import direct du cookie `auth-token` stocké dans le Gestionnaire d'identifiants Windows.
+          ### Windows SmartScreen Note
+          On first launch, Windows may display **"Windows protected your PC"** (SmartScreen). Because this software is distributed free of charge by an independent developer without a paid commercial code-signing certificate, Windows shows this generic warning; it is not a virus detection.
+          To launch the app: click **More info** → **Run anyway**.
+
+          ### Verify SHA-256 (PowerShell)
+          ```powershell
+          Get-FileHash .\__PORTABLE_NAME__ -Algorithm SHA256
+          ```
+
+          Full history: [CHANGELOG.md](https://github.com/__REPO__/blob/__TAG__/CHANGELOG.md)
 
           ---
 
-          ### Empreintes SHA-256 (Vérification d'intégrité)
+          ## Français
 
-          | Fichier | Taille | SHA-256 |
+          __FR_NOTES__
+
+          ### Note Windows SmartScreen
+          Lors du premier lancement, Windows peut afficher **« Windows a protégé votre ordinateur »** (SmartScreen). Ce logiciel étant distribué gratuitement par un développeur indépendant sans certificat commercial payant, Windows affiche cet avertissement générique : il ne s'agit pas d'une détection de virus.
+          Pour lancer l'application : cliquez sur **Informations complémentaires** → **Exécuter quand même**.
+
+          ### Vérification SHA-256 (PowerShell)
+          ```powershell
+          Get-FileHash .\__PORTABLE_NAME__ -Algorithm SHA256
+          ```
+
+          Historique complet : [CHANGELOG.fr.md](https://github.com/__REPO__/blob/__TAG__/CHANGELOG.fr.md)
+
+          ---
+
+          ## Checksums (SHA-256) & VirusTotal
+
+          > **Transparent build / Compilation transparente**: All binaries attached to this release were compiled automatically on official **GitHub Actions** (`windows-latest`) servers directly from the public source code of tag `__TAG__`.
+
+          | File / Fichier | Size / Taille | SHA-256 |
           | :--- | :--- | :--- |
           __HASH_TABLE__
 
-          Pour vérifier un fichier téléchargé dans PowerShell :
-          ```powershell
-          Get-FileHash .\TwitchViewer-__VERSION__-x64-portable.exe -Algorithm SHA256
-          ```
-          Comparez le résultat avec le tableau ci-dessus ou le fichier `SHA256SUMS.txt`.
-
-          ---
-
-          ### Note Windows SmartScreen
-          Lors du premier lancement, Windows peut afficher l'avertissement **« Windows a protégé votre ordinateur »** (SmartScreen). Ce logiciel étant distribué gratuitement par un développeur indépendant, les binaires ne sont pas signés par un certificat commercial payant : il ne s'agit pas d'une détection de virus.
-          Pour lancer l'application : cliquez sur **Informations complémentaires** → **Exécuter quand même**.
-
-          ### Analyse VirusTotal
-          - **Scan VirusTotal** : _[Lien du rapport VirusTotal à ajouter après publication]_
+          - **VirusTotal Scan / Analyse VirusTotal**: _[Add VirusTotal report link after publication / Lien VirusTotal à ajouter après publication]_
           '@
 
-          $notes = $template.Replace('__TAG__', $tag).Replace('__VERSION__', $version).Replace('__HASH_TABLE__', $hashTable)
+          $notes = $template
+          $notes = $notes.Replace('__EN_NOTES__', $enNotes)
+          $notes = $notes.Replace('__FR_NOTES__', $frNotes)
+          $notes = $notes.Replace('__PORTABLE_NAME__', $portableName)
+          $notes = $notes.Replace('__REPO__', $repo)
+          $notes = $notes.Replace('__TAG__', $tag)
+          $notes = $notes.Replace('__HASH_TABLE__', $hashTable)
+
           $notesPath = Join-Path $PWD "release_notes.md"
           [System.IO.File]::WriteAllText($notesPath, $notes, $utf8NoBom)
           Get-ChildItem $outDir | Select-Object Name, Length

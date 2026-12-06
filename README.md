@@ -1,164 +1,188 @@
+**English** · [Français](README.fr.md)
+
 # TwitchViewer
 
-[![Dernière Release](https://img.shields.io/github/v/release/sonny3828/TwitchViewer?style=flat&label=Release&color=9146ff)](https://github.com/sonny3828/TwitchViewer/releases/latest)
-[![Build Windows](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/sonny3828/TwitchViewer?style=flat&label=Release&color=9146ff)](https://github.com/sonny3828/TwitchViewer/releases/latest)
+[![Windows Build](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-Svelte%205-24292e?style=flat)](https://v2.tauri.app/)
-[![Plateforme](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
 [![License All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-8b1e24?style=flat)](./LICENSE)
 
-Application desktop Windows ultra-légère, écrite en **Rust + Tauri v2**, conçue pour automatiser en arrière-plan le suivi de vos chaînes Twitch, la récolte de points de chaîne, les Twitch Drops, le temps de visionnage et la détection de giveaways dans le chat.
+Ultra-lightweight Windows desktop application built with **Rust + Tauri v2** to automate Twitch channel tracking, channel points harvesting, Twitch Drops, watch-time accumulation, and chat giveaway detection in the background.
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
-## 1. Présentation
+## 1. Overview
 
-Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chromium/Puppeteer), **TwitchViewer** fonctionne exclusivement au niveau **protocole réseau** :
+Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **TwitchViewer** operates strictly at the **network protocol layer**:
 
-- **Zéro lecteur vidéo et zéro décodage HLS** : aucune charge GPU ni bande passante vidéo.
-- **Zéro navigateur headless** : pas d'instances Chromium cachées qui consomment plusieurs centaines de mégaoctets de RAM.
-- **Destruction réelle de la WebView en veille** : cliquer sur la croix (`X`) de la fenêtre détruit complètement le processus WebView2 afin de libérer toute la mémoire graphique, tout en laissant uniquement le moteur Rust tourner dans le **System Tray** (objectif : **< 25–30 Mo de RAM** et proche de **0 % CPU**). Cliquer sur l'icône du System Tray recrée instantanément la fenêtre et synchronise l'état.
+- **Zero video playback and zero HLS decoding**: no GPU load and no video bandwidth usage.
+- **Zero headless browsers**: no hidden Chromium processes consuming hundreds of megabytes of RAM.
+- **True WebView destruction in System Tray**: clicking the window close button (`X`) completely destroys the WebView2 instance to free graphics memory, keeping only the native Rust engine running in the **System Tray** (target: **< 25–30 MB RAM** and near **0% CPU**). Clicking the tray icon recreates the UI instantaneously and resynchronizes state.
 
 ---
 
-## 2. Aperçu
+## 2. Preview
 
-> *Emplacements préparés dans `docs/screenshots/` — remplacez ou ajoutez vos captures d'écran (`channels-view.png` et `giveaway-settings.png`).*
+> *Screenshot placeholders prepared in `docs/screenshots/` (`channels-view.png` and `giveaway-settings.png`).*
 
-| Vue principale des chaînes (statuts, points hors ligne & badges 2 niveaux) | Paramètres du détecteur de giveaways & blacklist |
+| Main Channels View (live status, offline points & 2-tier badges) | Giveaway Detector & Blacklist Settings |
 | :---: | :---: |
-| ![Vue principale des chaînes](docs/screenshots/channels-view.png) | ![Paramètres de détection giveaways](docs/screenshots/giveaway-settings.png) |
+| ![Main Channels View](docs/screenshots/channels-view.png) | ![Giveaway Detector Settings](docs/screenshots/giveaway-settings.png) |
 
 ---
 
-## 3. Fonctionnalités principales
+## 3. Core Features
 
-### Architecture multi-chaînes à 2 niveaux
-- **Couche 1 — Visionnage actif (Spade `minute-watched`)** : plafonnée à **2 slots simultanés** (par défaut) pour respecter la limite serveur de Twitch sur les points de chaîne, avec **1 campagne Twitch Drops active** priorisée à la fois et rotation automatique selon votre ordre de priorité dès qu'une chaîne passe en ligne ou hors ligne.
-- **Couche 2 — Présence chat IRC multiplexée** : une **unique connexion WebSocket IRC** (`wss://irc-ws.chat.twitch.tv:443`) effectue un `JOIN` sur **toutes les chaînes en ligne activées** dans votre liste (sans limite de 2 slots) pour accumuler le watchtime/uptime des bots tiers (**StreamElements**, **Wizebot**, **Streamlabs**…), puis un `PART` automatique dès qu'elles passent hors ligne. Aucun historique de messages n'est conservé en mémoire.
+### 2-Tier Multi-Channel Architecture
+- **Tier 1 — Active Watching (Spade `minute-watched`)**: capped at **2 concurrent slots** by default to respect Twitch's server-side channel points limit, prioritizing **1 active Twitch Drops campaign** at a time with automatic priority rotation as channels go online or offline.
+- **Tier 2 — Multiplexed IRC Chat Presence**: a **single IRC WebSocket connection** (`wss://irc-ws.chat.twitch.tv:443`) issues `JOIN` for **all enabled live channels** in your list (no 2-slot cap) so third-party bots (**StreamElements**, **Wizebot**, **Streamlabs**…) accumulate watchtime/uptime, and automatically sends `PART` as soon as channels go offline. No chat history is retained in memory.
 
-### Monitoring en temps réel & points hors ligne
-- Pastille de statut **En ligne** (verte) / **Hors ligne** (rouge), catégorie, titre, nombre de viewers et durée de session.
-- **Compteur de points de chaîne affiché en permanence**, **y compris pour les chaînes hors ligne**, avec affichage du gain de session (`+450 pts`).
-- Objectifs de temps de visionnage configurables par chaîne (notification ou notification + bascule automatique vers la chaîne suivante).
+### Real-Time Monitoring & Offline Points
+- Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and session watch duration.
+- **Channel points balance displayed permanently, including for offline channels**, alongside session gains (`+450 pts`).
+- Optional per-channel watch-time goals (notify only, or notify and automatically switch to the next priority channel).
 
-### Récolte automatique
-- **Points de chaîne** (visionnage passif `minute-watched` + séries de visionnage).
-- **Coffres bonus (+50 pts)** réclamés automatiquement dès réception de l'événement temps réel.
-- **Twitch Drops** : suivi de progression par campagne et **Auto-Claim** automatique à 100 % (avec historique des Drops réclamés).
-- Options activables individuellement : participation automatique aux **Raids** et réclamation des **Moments**.
+### Automated Harvesting & Watch Streak Preservation
+- **Channel points** via `minute-watched` heartbeats.
+- **Bonus chests (+50 pts)** auto-claimed via **Hermes WebSocket** push events plus a lightweight **GraphQL fallback every 2 min 30s** on active watching channels (with inline mutation fallback if persisted query hashes rotate).
+- **Watch Streak Priority** *(enabled by default)*: when all active Spade slots are occupied and another enabled channel goes live, the scheduler temporarily lends **1 non-Drops slot for 7 minutes** (once per live broadcast session) to validate its Twitch Watch Streak (+300 to +450 pts), then automatically restores the slot to the previous priority channel without ever interrupting an active Twitch Drop.
+- **Twitch Drops**: campaign progress tracking and automatic **Auto-Claim** at 100% (with claimed history).
+- Individual opt-in toggles for **Raids** auto-join and **Moments** auto-claim.
 
-### Détecteur de Giveaways IRC & Notifications Windows
-- Détection par **fenêtre glissante** basée strictement sur les **utilisateurs uniques** (par défaut : `8` utilisateurs uniques envoyant la même commande préfixée par `!` en moins de `45s`, casse et espaces normalisés).
-- **Filtrage anti-faux positifs** : blacklist pré-remplie et éditable (`!drops`, `!uptime`, `!discord`, `!lurk`, `!socials`, `!commands`, `!watchtime`, `!points`, `!rank`, `!roulette`, `!gamble`, `!duel`, `!sr`, etc.) + cooldown configurable par chaîne et par commande (`15 min` par défaut).
-- **Notifications Windows natives cliquables** à chaque détection (y compris lorsque la WebView est fermée dans le System Tray) : indique la chaîne, la commande, le nombre d'utilisateurs uniques et l'état (*Giveaway détecté — Cliquez pour participer* ou *Commande envoyée auto — Cliquez pour suivre/claim*). Un clic ouvre directement `https://twitch.tv/<chaine>` dans le navigateur par défaut.
-- **Envoi automatique dans le chat (`PRIVMSG`)** : **désactivé par défaut**, activable globalement ou chaîne par chaîne, avec délai aléatoire humain (*jitter* de `2 à 7s`), vérification des scopes IRC (`chat:read` / `chat:edit`) et gestion détaillée des erreurs serveur `NOTICE` (*followers-only*, *subs-only*, *slow mode*, *timeout*, *banni*).
+### IRC Giveaway Detector & Clickable Windows Notifications
+- **Sliding-window detection** based strictly on **unique users** (default: `8` unique users sending the same `!`-prefixed command within `45s`, case and whitespace normalized).
+- **Anti-false-positive filtering**: pre-populated editable blacklist (`!drops`, `!uptime`, `!discord`, `!lurk`, `!socials`, `!commands`, `!watchtime`, `!points`, `!rank`, `!roulette`, `!gamble`, `!duel`, `!sr`, etc.) and configurable per-channel/command cooldown (`15 min` default).
+- **Native clickable Windows Toast notifications** on every detection (even while WebView is destroyed in the System Tray): displays the channel, detected command, unique user count, and action status (*Giveaway detected — Click to participate* or *Command auto-sent — Click to follow/claim*). Clicking the notification opens `https://twitch.tv/<channel>` directly in your default browser.
+- **Chat auto-send (`PRIVMSG`)**: **disabled by default**, configurable globally or per channel, with randomized human delay (*jitter*, `2–7s`), IRC scope verification (`chat:read` / `chat:edit`), and clear logging of IRC server `NOTICE` responses (*followers-only*, *subs-only*, *slow mode*, *timeout*, *banned*).
 
-### Intégration Windows
-- Lancement au démarrage de Windows (`autostart`), démarrage minimisé directement dans le System Tray (0 processus WebView2 au démarrage).
-- Menu clic droit System Tray dynamique : *Ouvrir TwitchViewer*, *X visionnages actifs / Y chats surveillés*, *Mettre en pause / Reprendre*, *Quitter complètement*.
-- Import / Export complet de la configuration au format JSON (sans jamais exporter les identifiants OAuth).
+### Windows Integration
+- Launch on Windows startup (`autostart`), start minimized directly in the System Tray (0 WebView2 processes at boot).
+- Dynamic System Tray context menu: *Open TwitchViewer*, *X active watching / Y monitored chats*, *Pause / Resume*, *Quit completely*.
+- Full JSON configuration Import / Export (OAuth credentials are never exported).
 
 ---
 
 ## 4. Installation
 
-### Méthode 1 — Téléchargement direct (Recommandée)
+### Method 1 — Direct Download (Recommended)
 
-1. Rendez-vous dans l'onglet **[Releases](https://github.com/sonny3828/TwitchViewer/releases/latest)**.
-2. Téléchargez au choix :
-   - `TwitchViewer-<version>-x64-portable.exe` : exécutable autonome sans installation.
-   - `TwitchViewer_<version>_x64-setup.exe` ou `.msi` : installateur Windows classique.
-3. Tous les exécutables publiés sont **compilés automatiquement par GitHub Actions** (`windows-latest`) directement à partir du code source public de ce dépôt.
+1. Open the **[Releases](https://github.com/sonny3828/TwitchViewer/releases/latest)** page (see [CHANGELOG.md](CHANGELOG.md) for detailed release notes).
+2. Download either:
+   - `TwitchViewer-<version>-x64-portable.exe`: standalone portable executable.
+   - `TwitchViewer_<version>_x64-setup.exe` or `.msi`: standard Windows installer.
+3. All published binaries are **built automatically by GitHub Actions** (`windows-latest`) directly from this public repository.
 
-#### Sécurité, Windows SmartScreen & Vérification d'intégrité
+#### Security, Windows SmartScreen & Integrity Verification
 
-- **Avertissement Windows SmartScreen** : lors du premier lancement, Windows peut afficher l'écran *« Windows a protégé votre ordinateur »*. Le logiciel étant distribué gratuitement par un développeur indépendant (sans certificat de signature de code commercial payant), Windows affiche cet avertissement par défaut ; il ne s'agit pas d'une détection de virus. Cliquez simplement sur **Informations complémentaires** puis **Exécuter quand même**.
-- **Vérification d'intégrité SHA-256** : chaque release contient un fichier `SHA256SUMS.txt` ainsi que le tableau des empreintes générées par GitHub Actions. Vous pouvez vérifier localement votre fichier téléchargé via PowerShell :
+- **Windows SmartScreen warning**: on first launch, Windows may display *"Windows protected your PC"*. Because this software is distributed free of charge by an independent developer without a paid commercial code-signing certificate, Windows shows this generic warning; it is not a virus detection. Click **More info** → **Run anyway**.
+- **SHA-256 verification**: every release includes `SHA256SUMS.txt` and a SHA-256 hash table generated directly by GitHub Actions. Verify any downloaded file in PowerShell:
   ```powershell
   Get-FileHash .\TwitchViewer-1.0.0-x64-portable.exe -Algorithm SHA256
   ```
-  Comparez le hash obtenu avec celui indiqué dans `SHA256SUMS.txt`.
-- **Transparence** : un lien de scan **VirusTotal** est indiqué dans les notes de chaque release, et vous pouvez à tout moment auditer le code source et compiler l'application vous-même.
+  Compare the output with `SHA256SUMS.txt` or the release notes table.
+- **Transparency**: each release includes a **VirusTotal** scan link, and you can inspect the full source code and compile the application yourself at any time.
 
 ---
 
-### Méthode 2 — Compiler depuis les sources
+### Method 2 — Build from Source
 
-#### Prérequis (Windows 10 / 11)
-- **Rust** (`rustup`, toolchain `stable-x86_64-pc-windows-msvc`)
-- **Visual Studio C++ Build Tools** (workload *Desktop development with C++*)
+#### Prerequisites (Windows 10 / 11)
+- **Rust** (`rustup`, `stable-x86_64-pc-windows-msvc` toolchain)
+- **Visual Studio C++ Build Tools** (*Desktop development with C++* workload)
 - **Node.js** (v20+ / LTS)
-- **Microsoft Edge WebView2 Runtime** (déjà préinstallé sur Windows 10/11)
+- **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 10/11)
 
-#### Commandes
+#### Commands
 
 ```powershell
 git clone https://github.com/sonny3828/TwitchViewer.git
 cd TwitchViewer
 
-# Installer les dépendances frontend
+# Install frontend dependencies
 npm ci
 
-# Lancer en mode développement
+# Run in development mode
 npm run tauri dev
 
-# Compiler l'exécutable portable optimisé (src-tauri/target/release/twitch-viewer.exe)
+# Build optimized standalone executable (src-tauri/target/release/twitch-viewer.exe)
 npm run tauri build -- --no-bundle
 
-# Compiler l'exécutable + les installateurs Windows (NSIS & MSI)
+# Build standalone executable + Windows installers (NSIS & MSI)
 npm run tauri build
 ```
 
 ---
 
-## 5. Guide d'utilisation rapide
+## 5. Quick Start Guide
 
-### 1. Connexion au compte Twitch
-Cliquez sur **Connexion Twitch** en haut à droite. Deux méthodes sont disponibles (les identifiants sont chiffrés localement dans le **Gestionnaire d'identifiants Windows** — aucun mot de passe n'est stocké) :
+### 1. Connect your Twitch Account
+Click **Connexion Twitch** in the top bar. Credentials are stored encrypted in **Windows Credential Manager** (no password is ever entered or stored):
 
-- **Device Code Flow (Recommandé)** : générez un code d'activation, ouvrez `https://www.twitch.tv/activate` et validez le code sur Twitch. Un champ avancé optionnel permet également de fournir votre propre `Client-ID`.
-- **Méthode alternative — Cookie `auth-token` (Plan B garanti)** :
-  1. Ouvrez `https://www.twitch.tv` connecté à votre compte et appuyez sur **F12** (Outils de développement).
-  2. Allez dans **Application** (Chrome/Edge) ou **Stockage** (Firefox) → **Cookies** → `https://www.twitch.tv`.
-  3. Copiez la valeur du cookie **`auth-token`** et collez-la dans l'onglet *Cookie auth-token / Token* de TwitchViewer.
+- **Device Code Flow (Recommended)**: generate an activation code, open `https://www.twitch.tv/activate`, and confirm the code on Twitch. An optional advanced field also supports providing a custom `Client-ID`.
+- **Alternative Method — Browser `auth-token` Cookie (Guaranteed fallback)**:
+  1. Open `https://www.twitch.tv` signed into your account and press **F12** (Developer Tools).
+  2. Go to **Application** (Chrome/Edge) or **Storage** (Firefox) → **Cookies** → `https://www.twitch.tv`.
+  3. Copy the value of the **`auth-token`** cookie and paste it into the *Cookie auth-token / Token* tab in TwitchViewer.
 
-### 2. Ajouter et prioriser vos chaînes
-- Dans l'onglet **Chaînes**, saisissez un pseudo Twitch et cliquez sur **+ Ajouter**.
-- Organisez la priorité par **glisser-déposer** ou via les flèches `▲` / `▼` (la chaîne `#1` est prioritaire pour les slots de visionnage actif).
-- Comprendre les deux badges sur les chaînes en ligne :
-  - **Visionnage actif (Points/Drops)** : la chaîne occupe l'un des 2 slots actifs et reçoit les heartbeats Spade `minute-watched`.
-  - **Présent chat (Watchtime/Giveaway)** : le client IRC multiplexé est présent dans le chat de la chaîne (watchtime bots tiers + surveillance giveaways si activée).
+### 2. Add & Prioritize Channels
+- In the **Channels** tab, enter a Twitch username and click **+ Ajouter**.
+- Drag and drop rows or use the `▲` / `▼` arrows to adjust priority (`#1` has top priority for active watching slots).
+- Understanding live badges:
+  - **Visionnage actif (Points/Drops)**: channel occupies one of the 2 active Spade slots.
+  - **Présent chat (Watchtime/Giveaway)**: multiplexed IRC client is joined in the channel's chat (third-party bot watchtime + giveaway monitoring if enabled).
+  - **Watch Streak (X/7 min)**: channel is temporarily borrowing a non-Drops slot for 7 minutes to validate its Watch Streak.
 
-### 3. Configurer le détecteur de giveaways
-- Dans l'onglet **Paramètres → Détection Giveaways (Chat IRC) & Notifications Windows** :
-  - Ajustez le seuil d'utilisateurs uniques (`8` par défaut), la fenêtre glissante (`45s`), le cooldown (`15 min`), la plage de jitter (`2000–7000 ms`) et la blacklist de commandes ignorées.
-  - Activez/désactivez les notifications Windows cliquables et, si vous le souhaitez, l'auto-envoi global ou par chaîne (`GW: ON/OFF` et `Auto: ON/OFF/Global` sur chaque ligne de chaîne).
-  - Utilisez le bloc intégré **Simuler détection + Notification** pour tester instantanément la fenêtre glissante, la blacklist, les logs et la notification Windows cliquable sans envoyer aucun message sur un chat réel.
+### 3. Configure the Giveaway Detector
+- In **Settings → Giveaway Detection (IRC Chat) & Windows Notifications**:
+  - Adjust unique-user threshold (`8` default), sliding window (`45s`), cooldown (`15 min`), human jitter range (`2000–7000 ms`), and editable command blacklist.
+  - Toggle Windows clickable notifications and optional auto-send (globally or per channel via `GW: ON/OFF` and `Auto: ON/OFF/Global`).
+  - Use the built-in **Simulate Detection + Notification** box to test the sliding window, blacklist, logs, and clickable Windows Toast without sending any real chat message.
 
 ---
 
-## 6. Architecture technique
+## 6. Roadmap
 
-| Couche | Technologie / Protocole | Rôle |
+> *This roadmap is indicative and subject to change based on Twitch protocol updates and priorities.*
+
+- [x] 2-tier multi-channel architecture (2 Spade active slots + unlimited multiplexed IRC chat presence)
+- [x] Real-time channel monitoring with permanent offline channel points balance
+- [x] Automated bonus chest (+50 pts) harvesting with Hermes + 2 min 30s GraphQL fallback
+- [x] Twitch Drops tracking and 100% Auto-Claim
+- [x] Watch Streak Priority (7-minute temporary non-Drops slot loan per live session)
+- [x] Sliding-window IRC giveaway detector, editable blacklist, clickable Windows Toast notifications & opt-in jittered auto-send
+- [x] Low-RAM System Tray lifecycle (WebView2 destruction on close) & Windows autostart
+- [ ] Channel profiles / switchable channel lists
+- [ ] Advanced per-channel statistics and historical charts
+- [ ] UI themes and appearance customization
+- [ ] Auto-pause or automatic 1-slot cap when a Twitch stream is actively open in the browser
+
+---
+
+## 7. Technical Architecture
+
+| Layer | Technology / Protocol | Role |
 | :--- | :--- | :--- |
-| **Backend & Shell** | Rust + Tauri v2 (`tokio`, `reqwest`, `tokio-tungstenite`) | Moteur asynchrone basse consommation (2 worker threads Tokio), System Tray, lifecycle WebView2 |
-| **Frontend** | Svelte 5 + TypeScript + CSS natif | Interface sombre minimaliste sans Virtual DOM (~35 Ko gzip), détruite à la fermeture vers le Tray |
-| **API Données** | Twitch GraphQL (`gql.twitch.tv/gql`, HTTP/2 batché) | Statuts live, soldes de points en ligne et hors ligne, Drops, réclamations (`claim`) |
-| **Visionnage** | Twitch Spade (`minute-watched` Base64) | Comptabilisation du temps de visionnage sur les slots actifs (Couche 1) |
-| **Temps réel** | Twitch Hermes WebSocket (`wss://hermes.twitch.tv/v1`) | Passage en ligne/hors ligne, coffres bonus, gains de points, progression Drops, Raids, Moments |
-| **Chat & Giveaways** | Twitch IRC WebSocket (`wss://irc-ws.chat.twitch.tv:443`) | Connexion unique multiplexée pour toutes les chaînes en ligne (Couche 2), zéro historique chat en RAM |
-| **Notifications & OS** | WinRT Toast XML (`windows` crate) + `keyring` | Notifications Windows cliquables (`activationType="protocol"`), stockage DPAPI dans Windows Credential Manager, stockage JSON atomique (`%APPDATA%\com.twitchviewer.app\`) |
+| **Backend & Shell** | Rust + Tauri v2 (`tokio`, `reqwest`, `tokio-tungstenite`) | Low-footprint async engine (2 Tokio worker threads), System Tray, WebView2 lifecycle |
+| **Frontend** | Svelte 5 + TypeScript + native CSS | Minimalist dark UI with zero Virtual DOM (~35 KB gzip), destroyed on close to tray |
+| **Data API** | Twitch GraphQL (`gql.twitch.tv/gql`, batched HTTP/2) | Live statuses, online & offline channel points, Drops inventory, claim mutations |
+| **Watching** | Twitch Spade (`minute-watched`, Base64) | Watch-time accounting on active Tier 1 slots |
+| **Real-Time** | Twitch Hermes WebSocket (`wss://hermes.twitch.tv/v1`) | Stream up/down, bonus chests, points earned, Drop progress, Raids, Moments |
+| **Chat & Giveaways** | Twitch IRC WebSocket (`wss://irc-ws.chat.twitch.tv:443`) | Single multiplexed connection across all live channels (Tier 2), zero chat history in RAM |
+| **OS & Storage** | WinRT Toast XML (`windows` crate) + `keyring` | Clickable native Windows Toasts (`activationType="protocol"`), DPAPI credentials in Windows Credential Manager, atomic JSON storage (`%APPDATA%\com.twitchviewer.app\`) |
 
 ---
 
-## 7. Avertissement (Disclaimer)
+## 8. Disclaimer
 
-Ce projet est un outil indépendant, non affilié à Twitch Interactive, Inc. L'automatisation d'interactions sur Twitch — en particulier l'option d'**envoi automatique de commandes dans le chat** (désactivée par défaut) — doit être utilisée avec discernement et sous votre entière responsabilité vis-à-vis des [Conditions d'Utilisation de Twitch](https://www.twitch.tv/p/legal/terms-of-service/) et des règles propres à chaque chaîne.
+This project is an independent tool, not affiliated with Twitch Interactive, Inc. Automating Twitch interactions — especially the optional **chat auto-send** feature (disabled by default) — should be used responsibly and at your own discretion with respect to the [Twitch Terms of Service](https://www.twitch.tv/p/legal/terms-of-service/) and individual channel rules.
 
 ---
 
-## Licence
+## License
 
 **All Rights Reserved** — Copyright (c) 2026 `sonny3828`.
 
-Le code source est rendu visible publiquement **uniquement à des fins de transparence et d'usage personnel**. Toute copie, modification, redistribution, sous-licence, utilisation commerciale ou revente de tout ou partie de ce logiciel et de son code source est strictement interdite sans l'autorisation écrite préalable de l'auteur. Voir le fichier [LICENSE](./LICENSE) pour le texte complet.
+This source code is made publicly available strictly for **transparency and personal use**. Any copying, modification, redistribution, sublicensing, commercial use, or resale of all or part of this software and its source code is strictly prohibited without the prior written permission of the author. See [LICENSE](./LICENSE) for the full text.

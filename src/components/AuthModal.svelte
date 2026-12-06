@@ -3,6 +3,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import { t } from "../i18n/index.svelte";
   import type { DeviceCodeStart } from "../lib/types";
 
   interface Props {
@@ -36,7 +37,7 @@
     try {
       const overrideId = customClientId.trim() || undefined;
       deviceData = await api.startTwitchDeviceFlow(overrideId);
-      deviceStatus = "En attente de validation sur twitch.tv/activate...";
+      deviceStatus = t("auth.device.waiting");
       scheduleNextPoll(deviceData.interval * 1000);
     } catch (e) {
       localError = String(e);
@@ -59,15 +60,16 @@
         } else if (res.status === "slow_down") {
           scheduleNextPoll((deviceData.interval + 3) * 1000);
         } else if (res.status === "authorized") {
-          deviceStatus = `Connecté en tant que ${res.summary.login ?? "Twitch"} !`;
+          const user = res.summary.login ?? "Twitch";
+          deviceStatus = t("auth.device.connected", { user });
           await appStore.refresh();
-          appStore.notify(`Connecté en tant que ${res.summary.login ?? "Twitch"}`);
+          appStore.notify(t("auth.device.connected", { user }));
           onClose();
         } else if (res.status === "expired") {
-          localError = "Le code d'activation a expiré. Relance une demande.";
+          localError = t("auth.device.expired");
           deviceData = null;
         } else if (res.status === "denied") {
-          localError = "Autorisation refusée sur Twitch.";
+          localError = t("auth.device.denied");
           deviceData = null;
         }
       } catch (e) {
@@ -89,7 +91,7 @@
     if (!deviceData) return;
     try {
       await navigator.clipboard.writeText(deviceData.user_code);
-      appStore.notify("Code copié dans le presse-papiers.");
+      appStore.notify(t("auth.device.copied"));
     } catch {
       // ignore clipboard errors
     }
@@ -99,7 +101,7 @@
     localError = null;
     localSuccess = null;
     if (!manualToken.trim()) {
-      localError = "Colle ton cookie auth-token ou ton token OAuth avant de valider.";
+      localError = t("auth.manual.empty");
       return;
     }
     busy = true;
@@ -107,8 +109,8 @@
       const summary = await api.importTwitchOauthToken(manualToken.trim());
       await appStore.refresh();
       const user = summary.login ?? "Twitch";
-      localSuccess = `Connecté avec succès en tant que ${user} !`;
-      appStore.notify(`Connecté en tant que ${user}`);
+      localSuccess = t("auth.manual.success", { user });
+      appStore.notify(t("auth.device.connected", { user }));
       window.setTimeout(() => onClose(), 550);
     } catch (e) {
       localError = String(e);
@@ -125,16 +127,28 @@
 <div class="backdrop" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-header">
-      <h2>Connexion au compte Twitch</h2>
+      <h2>{t("auth.title")}</h2>
       <button class="ghost" onclick={onClose}>✕</button>
     </div>
 
     <div class="tabs">
-      <button class:active={tab === "device"} onclick={() => { tab = "device"; localError = null; }}>
-        Device Code (Recommandé)
+      <button
+        class:active={tab === "device"}
+        onclick={() => {
+          tab = "device";
+          localError = null;
+        }}
+      >
+        {t("auth.tab.device")}
       </button>
-      <button class:active={tab === "manual"} onclick={() => { tab = "manual"; localError = null; }}>
-        Cookie auth-token / Token
+      <button
+        class:active={tab === "manual"}
+        onclick={() => {
+          tab = "manual";
+          localError = null;
+        }}
+      >
+        {t("auth.tab.manual")}
       </button>
     </div>
 
@@ -147,35 +161,31 @@
 
     {#if tab === "device"}
       <div class="body">
-        <p class="desc">
-          Connexion officielle sur <code>twitch.tv/activate</code> — aucun mot de passe saisi ni stocké. Le token est chiffré dans le Gestionnaire d'identifiants Windows et compatible GQL (Points/Drops), Spade, Hermes et IRC.
-        </p>
+        <p class="desc">{t("auth.device.desc")}</p>
 
         {#if !deviceData}
           <details class="advanced">
-            <summary>Option avancée : utiliser un Client-ID personnalisé</summary>
+            <summary>{t("auth.device.advanced")}</summary>
             <div class="adv-body">
               <input
                 type="text"
-                placeholder="Laisser vide pour le Client-ID TV officiel Twitch"
+                placeholder={t("auth.device.custom_placeholder")}
                 bind:value={customClientId}
               />
-              <span class="hint">
-                Par défaut : Client-ID TV Twitch officiel compatible Device Flow + GQL + Drops + IRC.
-              </span>
+              <span class="hint">{t("auth.device.custom_hint")}</span>
             </div>
           </details>
 
           <button class="primary" disabled={busy} onclick={startDeviceFlow}>
-            {busy ? "Génération du code..." : "Générer un code d'activation Twitch"}
+            {busy ? t("auth.device.btn_generating") : t("auth.device.btn_generate")}
           </button>
         {:else}
           <div class="code-box">
             <span class="code">{deviceData.user_code}</span>
             <div class="code-actions">
-              <button onclick={copyCode}>Copier le code</button>
+              <button onclick={copyCode}>{t("auth.device.copy")}</button>
               <button class="primary" onclick={openActivatePage}>
-                Ouvrir twitch.tv/activate
+                {t("auth.device.open_activate")}
               </button>
             </div>
             <p class="poll-status">{deviceStatus}</p>
@@ -184,30 +194,22 @@
       </div>
     {:else}
       <div class="body">
-        <p class="desc">
-          Plan B garanti : colle directement la valeur de ton cookie <code>auth-token</code> de <code>twitch.tv</code> (avec ou sans préfixe <code>oauth:</code>). Il sera automatiquement associé au Client-ID Web officiel de Twitch pour GQL, Spade, Hermes et IRC.
-        </p>
+        <p class="desc">{t("auth.manual.desc")}</p>
 
         <ol class="steps-box">
-          <li>
-            Ouvre <strong>twitch.tv</strong> (connecté à ton compte) puis appuie sur <strong>F12</strong>.
-          </li>
-          <li>
-            Va dans l'onglet <strong>Application</strong> (Chrome/Edge) ou <strong>Stockage</strong> (Firefox) → <strong>Cookies</strong> → <code>https://www.twitch.tv</code>.
-          </li>
-          <li>
-            Double-clique sur la valeur du cookie <code>auth-token</code>, copie-la et colle-la ci-dessous.
-          </li>
+          <li>{t("auth.manual.step1")}</li>
+          <li>{t("auth.manual.step2")}</li>
+          <li>{t("auth.manual.step3")}</li>
         </ol>
 
         <input
           type="password"
-          placeholder="Coller le cookie auth-token (ou oauth:...)"
+          placeholder={t("auth.manual.placeholder")}
           bind:value={manualToken}
           onkeydown={(e) => e.key === "Enter" && submitManualToken()}
         />
         <button class="primary" disabled={busy} onclick={submitManualToken}>
-          {busy ? "Validation sur Twitch..." : "Valider et enregistrer dans le Coffre Windows"}
+          {busy ? t("auth.manual.btn_validating") : t("auth.manual.btn_submit")}
         </button>
       </div>
     {/if}

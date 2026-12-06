@@ -7,6 +7,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::error::{AppError, AppResult};
+use crate::i18n::{self, Lang};
 use crate::models::events::{PausedChangedPayload, EVENT_PAUSED_CHANGED};
 use crate::models::state::{AppState, LogCategory, LogEntry};
 
@@ -23,13 +24,14 @@ const ICON_PAUSED_PNG: &[u8] = include_bytes!("../../icons/tray-paused.png");
 
 pub fn init_tray(
     app: &AppHandle,
+    lang: Lang,
     paused: bool,
     watching_count: usize,
     irc_chats_count: usize,
 ) -> AppResult<()> {
-    let menu = build_tray_menu(app, paused, watching_count, irc_chats_count)?;
+    let menu = build_tray_menu(app, lang, paused, watching_count, irc_chats_count)?;
     let icon = load_tray_icon(paused)?;
-    let tooltip = format_tooltip(paused, watching_count, irc_chats_count);
+    let tooltip = i18n::tray_tooltip(lang, paused, watching_count, irc_chats_count);
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
@@ -46,6 +48,7 @@ pub fn init_tray(
                     let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app_clone.state::<AppState>();
+                        let lang = state.lang();
                         let prev = state.paused.load(Ordering::Relaxed);
                         let next = !prev;
                         state.paused.store(next, Ordering::Relaxed);
@@ -53,7 +56,7 @@ pub fn init_tray(
 
                         let watching = if next { 0 } else { state.watching_count().await };
                         let chats = if next { 0 } else { state.irc_joined_count().await };
-                        let _ = refresh_tray_state(&app_clone, next, watching, chats);
+                        let _ = refresh_tray_state(&app_clone, lang, next, watching, chats);
 
                         state
                             .push_log(LogEntry {
@@ -61,11 +64,7 @@ pub fn init_tray(
                                 timestamp: Utc::now(),
                                 category: LogCategory::System,
                                 channel_login: None,
-                                message: if next {
-                                    "Moteur mis en pause depuis le System Tray.".to_string()
-                                } else {
-                                    "Moteur repris depuis le System Tray.".to_string()
-                                },
+                                message: i18n::log_paused_from_tray(lang, next),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
                             })
@@ -104,14 +103,15 @@ pub fn init_tray(
 
 pub fn refresh_tray_state(
     app: &AppHandle,
+    lang: Lang,
     paused: bool,
     watching_count: usize,
     irc_chats_count: usize,
 ) -> AppResult<()> {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let menu = build_tray_menu(app, paused, watching_count, irc_chats_count)?;
+        let menu = build_tray_menu(app, lang, paused, watching_count, irc_chats_count)?;
         let icon = load_tray_icon(paused)?;
-        let tooltip = format_tooltip(paused, watching_count, irc_chats_count);
+        let tooltip = i18n::tray_tooltip(lang, paused, watching_count, irc_chats_count);
 
         tray.set_menu(Some(menu))
             .map_err(|e| AppError::System(e.to_string()))?;
@@ -186,23 +186,25 @@ pub fn emit_if_window_open<S: serde::Serialize + Clone>(
 
 fn build_tray_menu(
     app: &AppHandle,
+    lang: Lang,
     paused: bool,
     watching_count: usize,
     irc_chats_count: usize,
 ) -> AppResult<Menu<tauri::Wry>> {
-    let open_item = MenuItem::with_id(app, MENU_OPEN, "Ouvrir TwitchViewer", true, None::<&str>)
-        .map_err(|e| AppError::System(e.to_string()))?;
+    let open_item =
+        MenuItem::with_id(app, MENU_OPEN, i18n::tray_open(lang), true, None::<&str>)
+            .map_err(|e| AppError::System(e.to_string()))?;
 
-    let status_label = format_status_label(paused, watching_count, irc_chats_count);
+    let status_label = i18n::tray_status_label(lang, paused, watching_count, irc_chats_count);
     let status_item = MenuItem::with_id(app, MENU_STATUS, status_label, false, None::<&str>)
         .map_err(|e| AppError::System(e.to_string()))?;
 
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| AppError::System(e.to_string()))?;
 
     let pause_label = if paused {
-        "Reprendre"
+        i18n::tray_resume(lang)
     } else {
-        "Mettre en pause"
+        i18n::tray_pause(lang)
     };
     let toggle_pause_item =
         MenuItem::with_id(app, MENU_TOGGLE_PAUSE, pause_label, true, None::<&str>)
@@ -210,8 +212,9 @@ fn build_tray_menu(
 
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| AppError::System(e.to_string()))?;
 
-    let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quitter complètement", true, None::<&str>)
-        .map_err(|e| AppError::System(e.to_string()))?;
+    let quit_item =
+        MenuItem::with_id(app, MENU_QUIT, i18n::tray_quit(lang), true, None::<&str>)
+            .map_err(|e| AppError::System(e.to_string()))?;
 
     Menu::with_items(
         app,
@@ -236,47 +239,4 @@ fn load_tray_icon(paused: bool) -> AppResult<Image<'static>> {
     Image::from_bytes(bytes)
         .map(|img| img.to_owned())
         .map_err(|e| AppError::System(e.to_string()))
-}
-
-pub fn format_status_label(paused: bool, watching_count: usize, irc_chats_count: usize) -> String {
-    if paused {
-        "Statut : En pause".to_string()
-    } else {
-        let w_label = if watching_count <= 1 {
-            format!("{watching_count} visionnage actif")
-        } else {
-            format!("{watching_count} visionnages actifs")
-        };
-        let c_label = if irc_chats_count <= 1 {
-            format!("{irc_chats_count} chat surveillé")
-        } else {
-            format!("{irc_chats_count} chats surveillés")
-        };
-        format!("{w_label} / {c_label}")
-    }
-}
-
-fn format_tooltip(paused: bool, watching_count: usize, irc_chats_count: usize) -> String {
-    format!(
-        "TwitchViewer — {}",
-        format_status_label(paused, watching_count, irc_chats_count)
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::format_status_label;
-
-    #[test]
-    fn formats_two_tier_tray_status_labels() {
-        assert_eq!(
-            format_status_label(false, 2, 5),
-            "2 visionnages actifs / 5 chats surveillés"
-        );
-        assert_eq!(
-            format_status_label(false, 1, 1),
-            "1 visionnage actif / 1 chat surveillé"
-        );
-        assert_eq!(format_status_label(true, 0, 0), "Statut : En pause");
-    }
 }

@@ -222,37 +222,6 @@ fn hash_user_id(user_id: &str) -> u64 {
     hasher.finish()
 }
 
-/// Human-readable French translation of Twitch IRC NOTICE `msg-id` codes.
-pub fn describe_irc_notice(msg_id: Option<&str>, fallback_msg: &str) -> String {
-    match msg_id {
-        Some("msg_followers_only") => {
-            "Envoi bloqué : chat réservé aux followers (followers-only).".to_string()
-        }
-        Some("msg_subsonly") => {
-            "Envoi bloqué : chat réservé aux abonnés (subs-only).".to_string()
-        }
-        Some("msg_slowmode") => {
-            "Envoi bloqué : mode lent actif (slow mode).".to_string()
-        }
-        Some("msg_banned") => "Envoi bloqué : compte banni sur cette chaîne.".to_string(),
-        Some("msg_timedout") => "Envoi bloqué : compte temporairement exclu (timeout).".to_string(),
-        Some("msg_ratelimit") => {
-            "Envoi bloqué : limite de débit IRC atteinte (rate limit).".to_string()
-        }
-        Some("msg_verified_email") => {
-            "Envoi bloqué : adresse e-mail vérifiée requise sur cette chaîne.".to_string()
-        }
-        Some("msg_requires_verified_phone_number") => {
-            "Envoi bloqué : numéro de téléphone vérifié requis sur cette chaîne.".to_string()
-        }
-        Some("msg_duplicate") => {
-            "Envoi ignoré : message identique déjà envoyé récemment.".to_string()
-        }
-        Some(other) => format!("NOTICE IRC ({other}) : {fallback_msg}"),
-        None => format!("NOTICE IRC : {fallback_msg}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

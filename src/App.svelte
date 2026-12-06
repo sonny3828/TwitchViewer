@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { api } from "./lib/api";
   import { appStore } from "./lib/store.svelte";
+  import { t } from "./i18n/index.svelte";
   import AuthModal from "./components/AuthModal.svelte";
   import ChannelsTab from "./components/ChannelsTab.svelte";
   import DropsTab from "./components/DropsTab.svelte";
@@ -35,7 +36,7 @@
   async function handleLogout() {
     try {
       await api.logoutTwitch();
-      appStore.notify("Déconnecté du compte Twitch.");
+      appStore.notify(t("app.toast.logged_out"));
     } catch (e) {
       appStore.setError(e);
     }
@@ -59,20 +60,27 @@
       {#if snapshot}
         <span class="pill">
           {snapshot.paused
-            ? "En pause"
-            : `${watchingCount} visionnage${watchingCount > 1 ? "s" : ""} actif${watchingCount > 1 ? "s" : ""} / ${ircChatsCount} chat${ircChatsCount > 1 ? "s" : ""} surveillé${ircChatsCount > 1 ? "s" : ""}`}
+            ? t("app.paused")
+            : t("app.status.summary", {
+                watching: watchingCount,
+                chats: ircChatsCount,
+                chatWord:
+                  ircChatsCount === 1
+                    ? t("app.status.chat_one")
+                    : t("app.status.chat_other"),
+              })}
         </span>
         <span
           class="sock-pill"
           class:sock-ok={snapshot.hermes_connected}
-          title="WebSocket temps réel Twitch Hermes"
+          title={t("app.tooltip.hermes")}
         >
           Hermes
         </span>
         <span
           class="sock-pill"
           class:sock-ok={snapshot.irc_connected}
-          title="WebSocket Chat IRC multiplexé"
+          title={t("app.tooltip.irc")}
         >
           IRC
         </span>
@@ -81,22 +89,24 @@
 
     <div class="right-area">
       {#if snapshot}
-        <span class="ram-chip" title="Mémoire du processus Rust natif">
-          {snapshot.memory.working_set_mb.toFixed(1)} Mo
+        <span class="ram-chip" title={t("app.tooltip.ram")}>
+          {t("app.ram_unit", { mb: snapshot.memory.working_set_mb.toFixed(1) })}
         </span>
 
         <button class="primary" onclick={togglePause}>
-          {snapshot.paused ? "▶ Reprendre" : "⏸ Pause"}
+          {snapshot.paused ? `▶ ${t("app.btn.resume")}` : `⏸ ${t("app.btn.pause")}`}
         </button>
 
         {#if snapshot.auth.authenticated}
           <div class="user-box">
             <span class="user-name">{snapshot.auth.login}</span>
-            <button class="small" onclick={handleLogout}>Déconnexion</button>
+            <button class="small" onclick={handleLogout}>
+              {t("app.btn.logout")}
+            </button>
           </div>
         {:else}
           <button class="primary" onclick={() => (showAuthModal = true)}>
-            Connexion Twitch
+            {t("app.btn.login")}
           </button>
         {/if}
       {/if}
@@ -105,16 +115,16 @@
 
   {#if snapshot?.auth.token_expired}
     <div class="alert warn">
-      <span>Ton token OAuth Twitch a expiré. Reconnecte-toi pour reprendre la récolte.</span>
+      <span>{t("app.alert.token_expired")}</span>
       <button class="primary small" onclick={() => (showAuthModal = true)}>
-        Se reconnecter
+        {t("app.btn.reconnect")}
       </button>
     </div>
   {/if}
 
   {#if snapshot?.auth.authenticated && snapshot.config.giveaways.auto_send_global && !snapshot.auth.has_chat_edit}
     <div class="alert warn">
-      <span>L'envoi auto chat est activé mais ton token ne possède pas le scope <code>chat:edit</code>.</span>
+      <span>{t("app.alert.missing_chat_edit")}</span>
     </div>
   {/if}
 
@@ -134,31 +144,31 @@
       class:active={activeTab === "channels"}
       onclick={() => (activeTab = "channels")}
     >
-      Chaînes ({snapshot?.config.channels.length ?? 0})
+      {t("app.tab.channels", { count: snapshot?.config.channels.length ?? 0 })}
     </button>
     <button
       class:active={activeTab === "drops"}
       onclick={() => (activeTab = "drops")}
     >
-      Twitch Drops ({snapshot?.drops.length ?? 0})
+      {t("app.tab.drops", { count: snapshot?.drops.length ?? 0 })}
     </button>
     <button
       class:active={activeTab === "stats"}
       onclick={() => (activeTab = "stats")}
     >
-      Statistiques &amp; Logs
+      {t("app.tab.stats")}
     </button>
     <button
       class:active={activeTab === "settings"}
       onclick={() => (activeTab = "settings")}
     >
-      Paramètres
+      {t("app.tab.settings")}
     </button>
   </nav>
 
   <main class="content">
     {#if appStore.loading}
-      <p class="loading">Synchronisation avec le moteur Rust...</p>
+      <p class="loading">{t("app.loading")}</p>
     {:else if activeTab === "channels"}
       <ChannelsTab />
     {:else if activeTab === "drops"}

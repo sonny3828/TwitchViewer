@@ -1,3 +1,5 @@
+export type LanguageSetting = "auto" | "en" | "fr";
+export type ResolvedLanguage = "en" | "fr";
 export type WatchGoalAction = "notify_only" | "notify_and_switch";
 export type LogCategory =
   | "points"
@@ -11,6 +13,7 @@ export interface SystemConfig {
   autostart: boolean;
   start_minimized_to_tray: boolean;
   close_to_tray: boolean;
+  language: LanguageSetting;
 }
 
 export interface WatchingConfig {
@@ -182,6 +185,7 @@ export interface MemoryMetrics {
 
 export interface AppSnapshot {
   config: AppConfig;
+  resolved_language: ResolvedLanguage;
   paused: boolean;
   auth: AuthSummary;
   hermes_connected: boolean;

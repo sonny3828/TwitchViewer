@@ -1,6 +1,7 @@
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
 
+use crate::i18n;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, ClaimedDropRecord, LogCategory, LogEntry};
 use crate::storage::secrets::StoredSession;
@@ -18,6 +19,7 @@ pub async fn claim_bonus_chest_if_enabled(
     if !enabled {
         return;
     }
+    let lang = state.lang();
 
     let channel_login = state
         .channels_runtime
@@ -69,7 +71,7 @@ pub async fn claim_bonus_chest_if_enabled(
                 timestamp: now,
                 category: LogCategory::Points,
                 channel_login: Some(channel_login.clone()),
-                message: format!("[Bonus] +50 pts réclamés sur {channel_login}"),
+                message: i18n::log_bonus_claimed(lang, &channel_login),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
@@ -84,7 +86,7 @@ pub async fn claim_bonus_chest_if_enabled(
                 timestamp: Utc::now(),
                 category: LogCategory::Error,
                 channel_login: Some(channel_login.clone()),
-                message: format!("[Bonus] Échec réclamation coffre sur {channel_login} : {err}"),
+                message: i18n::log_bonus_failed(lang, &channel_login, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
@@ -100,6 +102,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
     if !auto_claim {
         return;
     }
+    let lang = state.lang();
 
     let claimable: Vec<_> = state
         .drops
@@ -151,10 +154,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 }
                 state.record_stat(|s| s.drops_claimed += 1).await;
 
-                let msg = format!(
-                    "Drop réclamé automatiquement : {} ({})",
-                    drop.benefit_name, drop.game_name
-                );
+                let msg = i18n::log_drop_claimed(lang, &drop.benefit_name, &drop.game_name);
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: now,
@@ -171,10 +171,10 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 let notify_enabled = state.config.read().await.giveaways.windows_notifications;
                 if notify_enabled {
                     let _ = send_clickable_url_toast(
-                        "Twitch Drop réclamé !",
+                        i18n::toast_drop_claimed_title(lang),
                         &msg,
                         Some("https://www.twitch.tv/drops/inventory"),
-                        Some("Ouvrir l'inventaire"),
+                        Some(i18n::toast_open_inventory(lang)),
                     );
                 }
             }
@@ -210,12 +210,13 @@ pub async fn handle_raid_if_enabled(
     }
 
     if let Ok(()) = state.gql.join_raid(session, raid_id).await {
+        let lang = state.lang();
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
             category: LogCategory::Points,
             channel_login: Some(target_login.to_string()),
-            message: format!("Raid rejoint automatiquement vers {target_login}."),
+            message: i18n::log_raid_joined(lang, target_login),
             giveaway_command: None,
             giveaway_auto_sent: None,
         };
@@ -244,12 +245,13 @@ pub async fn handle_moment_if_enabled(
         .unwrap_or_else(|| channel_id.to_string());
 
     if let Ok(()) = state.gql.claim_moment(session, moment_id).await {
+        let lang = state.lang();
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
             category: LogCategory::Points,
             channel_login: Some(channel_login.clone()),
-            message: format!("Moment réclamé automatiquement sur {channel_login}."),
+            message: i18n::log_moment_claimed(lang, &channel_login),
             giveaway_command: None,
             giveaway_auto_sent: None,
         };

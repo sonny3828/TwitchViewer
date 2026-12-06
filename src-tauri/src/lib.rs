@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod engine;
 pub mod error;
+pub mod i18n;
 pub mod models;
 pub mod storage;
 pub mod system;
@@ -79,6 +80,7 @@ pub fn run() {
                 || std::env::args().any(|a| a == "--autostart");
 
             let state = AppState::new(storage, http, config, cache, stats);
+            let initial_lang = state.lang();
             let app_handle_bg = app_handle.clone();
             tauri::async_runtime::block_on(async {
                 state
@@ -87,7 +89,7 @@ pub fn run() {
                         timestamp: Utc::now(),
                         category: LogCategory::System,
                         channel_login: None,
-                        message: "TwitchViewer démarré (moteur Rust actif).".to_string(),
+                        message: i18n::log_engine_started(initial_lang),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
                     })
@@ -96,7 +98,7 @@ pub fn run() {
 
             app.manage(state);
 
-            init_tray(&app_handle_bg, false, 0, 0)?;
+            init_tray(&app_handle_bg, initial_lang, false, 0, 0)?;
 
             // Launch background orchestrator (Hermes, multiplexed IRC, Spade, Scheduler, Giveaway detector)
             crate::engine::spawn_background_engine(app_handle_bg.clone());
@@ -107,6 +109,7 @@ pub fn run() {
                 let state = app_auth.state::<AppState>();
                 match restore_and_validate_session(&state.http).await {
                     Ok((session, summary)) => {
+                        let lang = state.lang();
                         let expired = summary.token_expired;
                         let login = summary.login.clone();
                         *state.session.write().await = session.clone();
@@ -114,7 +117,7 @@ pub fn run() {
                         state.broadcast_session_to_sockets(session).await;
 
                         if expired {
-                            let msg = "Ton token Twitch a expiré — reconnecte-toi dans TwitchViewer.";
+                            let msg = i18n::toast_session_expired_body(lang);
                             let entry = LogEntry {
                                 id: uuid::Uuid::new_v4().to_string(),
                                 timestamp: Utc::now(),
@@ -127,7 +130,7 @@ pub fn run() {
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
                             let _ = send_clickable_url_toast(
-                                "TwitchViewer — Session expirée",
+                                i18n::toast_session_expired_title(lang),
                                 msg,
                                 None,
                                 None,
@@ -138,7 +141,7 @@ pub fn run() {
                                 timestamp: Utc::now(),
                                 category: LogCategory::System,
                                 channel_login: None,
-                                message: format!("Session Twitch restaurée ({user})."),
+                                message: i18n::log_session_restored(lang, &user),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
                             };
@@ -165,6 +168,7 @@ pub fn run() {
             commands::system::get_full_snapshot,
             commands::system::get_memory_metrics,
             commands::system::set_paused,
+            commands::system::set_language,
             commands::system::update_system_config,
             commands::system::get_autostart_status,
             commands::system::send_test_giveaway_notification,
@@ -195,8 +199,6 @@ pub fn run() {
         if let RunEvent::ExitRequested { api, .. } = event {
             let state = app_handle.state::<AppState>();
             if !state.is_quitting.load(Ordering::SeqCst) {
-                // Keep the Rust backend alive in the System Tray even though
-                // the WebView window was completely destroyed.
                 api.prevent_exit();
             }
         }

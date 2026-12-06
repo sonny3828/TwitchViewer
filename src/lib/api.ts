@@ -7,7 +7,9 @@ import type {
   DeviceCodeStart,
   DevicePollResult,
   GiveawayConfig,
+  LanguageSetting,
   MemoryMetrics,
+  ResolvedLanguage,
   SystemConfig,
   WatchGoalConfig,
   WatchingConfig,
@@ -18,6 +20,8 @@ export const api = {
   getFullSnapshot: () => invoke<AppSnapshot>("get_full_snapshot"),
   getMemoryMetrics: () => invoke<MemoryMetrics>("get_memory_metrics"),
   setPaused: (paused: boolean) => invoke<boolean>("set_paused", { paused }),
+  setLanguage: (language: LanguageSetting) =>
+    invoke<ResolvedLanguage>("set_language", { language }),
   updateSystemConfig: (system: SystemConfig) =>
     invoke<SystemConfig>("update_system_config", { system }),
   getAutostartStatus: () => invoke<boolean>("get_autostart_status"),

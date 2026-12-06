@@ -15,11 +15,12 @@ use crate::engine::automation::{
     claim_bonus_chest_if_enabled, claim_ready_drops_if_enabled, handle_moment_if_enabled,
     handle_raid_if_enabled,
 };
-use crate::engine::giveaway::{compute_jitter_ms, describe_irc_notice, GiveawayDetector};
+use crate::engine::giveaway::{compute_jitter_ms, GiveawayDetector};
 use crate::engine::scheduler::{
     select_irc_presence_channels, select_watching_slots, WatchingSlotAllocation,
     WATCH_STREAK_LOAN_MINUTES,
 };
+use crate::i18n;
 use crate::models::config::WatchGoalAction;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
@@ -168,6 +169,7 @@ async fn run_batched_gql_sync(
 
     match state.gql.fetch_channels_batch(session, &logins).await {
         Ok(snapshots) => {
+            let lang = state.lang();
             let now = Utc::now();
             let mut pending_claims: Vec<(String, String)> = Vec::new();
             let mut status_logs: Vec<LogEntry> = Vec::new();
@@ -197,13 +199,13 @@ async fn run_batched_gql_sync(
                             category: LogCategory::LiveStatus,
                             channel_login: Some(snap.login.clone()),
                             message: if snap.is_live {
-                                format!(
-                                    "{} vient de passer EN LIGNE ({}).",
-                                    snap.display_name,
-                                    snap.game_name.as_deref().unwrap_or("Catégorie inconnue")
+                                i18n::log_stream_online(
+                                    lang,
+                                    &snap.display_name,
+                                    snap.game_name.as_deref(),
                                 )
                             } else {
-                                format!("{} est maintenant hors ligne.", snap.display_name)
+                                i18n::log_stream_offline(lang, &snap.display_name, false)
                             },
                             giveaway_command: None,
                             giveaway_auto_sent: None,
@@ -263,13 +265,14 @@ async fn run_batched_gql_sync(
             sync_all_sockets_and_slots(app).await;
         }
         Err(err) => {
+            let lang = state.lang();
             tracing::warn!("Batched GQL sync failed: {err}");
             let entry = LogEntry {
                 id: uuid::Uuid::new_v4().to_string(),
                 timestamp: Utc::now(),
                 category: LogCategory::Error,
                 channel_login: None,
-                message: format!("Erreur synchronisation GraphQL : {err}"),
+                message: i18n::log_gql_sync_error(lang, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
@@ -481,15 +484,14 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         .record_stat(|s| s.minutes_watched += minutes_delta)
         .await;
 
+    let lang = state.lang();
     for login in streak_completed_logs {
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
             category: LogCategory::Points,
             channel_login: Some(login.clone()),
-            message: format!(
-                "[Watch Streak] Série validée ({WATCH_STREAK_LOAN_MINUTES} min) sur {login} — restitution du slot."
-            ),
+            message: i18n::log_watch_streak_completed(lang, WATCH_STREAK_LOAN_MINUTES, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
         };
@@ -498,14 +500,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
     }
 
     for (login, target_min, action) in goal_notifications {
-        let msg = match action {
-            WatchGoalAction::NotifyAndSwitch => format!(
-                "Objectif de {target_min} min atteint sur {login} — bascule automatique vers la chaîne suivante."
-            ),
-            WatchGoalAction::NotifyOnly => {
-                format!("Objectif de {target_min} min atteint sur {login}.")
-            }
-        };
+        let msg = i18n::log_watch_goal_reached(lang, target_min, &login, action);
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
@@ -521,10 +516,10 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         if state.config.read().await.giveaways.windows_notifications {
             let url = format!("https://twitch.tv/{login}");
             let _ = send_clickable_url_toast(
-                &format!("Objectif atteint — {login}"),
+                &i18n::toast_goal_reached_title(lang, &login),
                 &msg,
                 Some(&url),
-                Some("Ouvrir la chaîne"),
+                Some(i18n::toast_open_channel(lang)),
             );
         }
     }
@@ -598,15 +593,14 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         }
     }
 
+    let lang = state.lang();
     if let Some(login) = newly_loaned_login {
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
             category: LogCategory::Points,
             channel_login: Some(login.clone()),
-            message: format!(
-                "[Watch Streak] Prêt temporaire d'un slot ({WATCH_STREAK_LOAN_MINUTES} min) pour {login}."
-            ),
+            message: i18n::log_watch_streak_started(lang, WATCH_STREAK_LOAN_MINUTES, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
         };
@@ -627,7 +621,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     } else {
         state.irc_joined_count().await.max(irc_desired.len())
     };
-    let _ = refresh_tray_state(app, paused, watching_count, chats_count);
+    let _ = refresh_tray_state(app, lang, paused, watching_count, chats_count);
     emit_if_window_open(app, EVENT_STATE_CHANGED, ());
 }
 
@@ -673,15 +667,13 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                     entry.has_active_drops = snap.has_drops_tag;
                                 }
                             }
+                            let lang = state.lang();
                             let entry = LogEntry {
                                 id: uuid::Uuid::new_v4().to_string(),
                                 timestamp: now,
                                 category: LogCategory::LiveStatus,
                                 channel_login: Some(login.clone()),
-                                message: format!(
-                                    "{} est passé EN LIGNE (temps réel).",
-                                    snap.display_name
-                                ),
+                                message: i18n::log_stream_online_realtime(lang, &snap.display_name),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
                             };
@@ -708,12 +700,13 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                 }
             };
             if let Some(login) = login {
+                let lang = state.lang();
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
                     category: LogCategory::LiveStatus,
                     channel_login: Some(login.clone()),
-                    message: format!("{login} est passé hors ligne (temps réel)."),
+                    message: i18n::log_stream_offline(lang, &login, true),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
@@ -756,6 +749,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                 let _ = state.storage.save_state_cache(&cache);
             }
             if delta > 0 {
+                let lang = state.lang();
                 state
                     .record_stat(|s| s.points_earned += delta as u64)
                     .await;
@@ -764,9 +758,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     timestamp: now,
                     category: LogCategory::Points,
                     channel_login: Some(login.clone()),
-                    message: format!(
-                        "+{delta} pts sur {login} ({reason_code}) — Solde : {new_balance} pts"
-                    ),
+                    message: i18n::log_points_earned(lang, delta, &login, &reason_code, new_balance),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
@@ -852,9 +844,10 @@ async fn handle_irc_event(
             for rt in state.channels_runtime.write().await.values_mut() {
                 rt.irc_joined = false;
             }
+            let lang = state.lang();
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
-            let _ = refresh_tray_state(app, paused, watching, 0);
+            let _ = refresh_tray_state(app, lang, paused, watching, 0);
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::Joined(ch) => {
@@ -863,10 +856,11 @@ async fn handle_irc_event(
                     rt.irc_joined = true;
                 }
             }
+            let lang = state.lang();
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
             let chats = state.irc_joined_count().await;
-            let _ = refresh_tray_state(app, paused, watching, chats);
+            let _ = refresh_tray_state(app, lang, paused, watching, chats);
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::Parted(ch) => {
@@ -875,10 +869,11 @@ async fn handle_irc_event(
                     rt.irc_joined = false;
                 }
             }
+            let lang = state.lang();
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
             let chats = state.irc_joined_count().await;
-            let _ = refresh_tray_state(app, paused, watching, chats);
+            let _ = refresh_tray_state(app, lang, paused, watching, chats);
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::PrivMsg {
@@ -914,6 +909,7 @@ async fn handle_irc_event(
                 return;
             };
 
+            let lang = state.lang();
             let want_auto_send = ch_auto_override.unwrap_or(g_cfg.auto_send_global);
             let can_chat_edit = state.auth.read().await.has_chat_edit;
             let will_auto_send = want_auto_send && can_chat_edit;
@@ -924,9 +920,10 @@ async fn handle_irc_event(
                     timestamp: Utc::now(),
                     category: LogCategory::Error,
                     channel_login: Some(trig.channel_login.clone()),
-                    message: format!(
-                        "Auto-envoi impossible pour {} sur {} : le token OAuth n'a pas la permission chat:edit.",
-                        trig.command, trig.channel_login
+                    message: i18n::log_giveaway_missing_scope(
+                        lang,
+                        &trig.command,
+                        &trig.channel_login,
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(false),
@@ -977,12 +974,12 @@ async fn handle_irc_event(
                     timestamp: Utc::now(),
                     category: LogCategory::Giveaways,
                     channel_login: Some(trig.channel_login.clone()),
-                    message: format!(
-                        "Giveaway détecté sur {} : {} ({} utilisateurs uniques) — envoi auto dans {:.1}s.",
-                        trig.channel_login,
-                        trig.command,
+                    message: i18n::log_giveaway_detected_auto(
+                        lang,
+                        &trig.channel_login,
+                        &trig.command,
                         trig.unique_users,
-                        jitter_ms as f64 / 1000.0
+                        jitter_ms as f64 / 1000.0,
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(true),
@@ -1010,8 +1007,11 @@ async fn handle_irc_event(
                         })
                         .await;
 
+                    let st = app_clone.state::<AppState>();
+                    let cur_lang = st.lang();
                     if send_notifications {
                         let _ = send_giveaway_toast(
+                            cur_lang,
                             &trig.channel_login,
                             &trig.command,
                             trig.unique_users,
@@ -1019,7 +1019,6 @@ async fn handle_irc_event(
                         );
                     }
 
-                    let st = app_clone.state::<AppState>();
                     let mut stats = st.stats.write().await;
                     if let Some(rec) = stats.recent_giveaways.iter_mut().find(|r| r.id == record_id)
                     {
@@ -1034,9 +1033,11 @@ async fn handle_irc_event(
                     timestamp: Utc::now(),
                     category: LogCategory::Giveaways,
                     channel_login: Some(trig.channel_login.clone()),
-                    message: format!(
-                        "Giveaway détecté sur {} : {} ({} utilisateurs uniques) — participation manuelle.",
-                        trig.channel_login, trig.command, trig.unique_users
+                    message: i18n::log_giveaway_detected_manual(
+                        lang,
+                        &trig.channel_login,
+                        &trig.command,
+                        trig.unique_users,
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(false),
@@ -1047,6 +1048,7 @@ async fn handle_irc_event(
 
                 if g_cfg.windows_notifications {
                     let _ = send_giveaway_toast(
+                        lang,
                         &trig.channel_login,
                         &trig.command,
                         trig.unique_users,
@@ -1056,12 +1058,13 @@ async fn handle_irc_event(
             }
         }
         IrcEvent::PrivMsgSent { channel, message } => {
+            let lang = state.lang();
             let entry = LogEntry {
                 id: uuid::Uuid::new_v4().to_string(),
                 timestamp: Utc::now(),
                 category: LogCategory::Giveaways,
                 channel_login: Some(channel.clone()),
-                message: format!("Commande '{message}' envoyée dans le chat #{channel}."),
+                message: i18n::log_giveaway_privmsg_sent(lang, &message, &channel),
                 giveaway_command: Some(message),
                 giveaway_auto_sent: Some(true),
             };
@@ -1073,7 +1076,8 @@ async fn handle_irc_event(
             msg_id,
             message,
         } => {
-            let readable = describe_irc_notice(msg_id.as_deref(), &message);
+            let lang = state.lang();
+            let readable = i18n::describe_irc_notice(lang, msg_id.as_deref(), &message);
             let correlated_cmd = match channel.as_deref() {
                 Some(ch) => detector
                     .lock()

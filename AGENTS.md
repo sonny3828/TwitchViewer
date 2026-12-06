@@ -41,7 +41,20 @@ English (`README.md`, `CHANGELOG.md`) is the default GitHub landing language; Fr
 
 ---
 
-## 4. Mandatory Pre-Commit Security Audit
+## 4. Mandatory In-Code Internationalization (i18n EN / FR)
+
+Every user-facing string inside the application itself must be natively bilingual (**English + French**) with zero heavy dependencies:
+
+1. **Zero hardcoded UI/backend strings**:
+   - Any new feature, button, tab, setting, badge, tooltip, status label, user-facing log, System Tray menu item, error message, or Windows Toast notification **must** go through the Frontend i18n dictionaries (`src/i18n/en.ts` + `src/i18n/fr.ts` via `t(...)`) and/or the Backend Rust i18n module (`src-tauri/src/i18n.rs`).
+2. **Simultaneous EN + FR updates across code AND docs**:
+   - Every time a feature or change is implemented, add both English and French translations in the codebase **at the same time** as updating `CHANGELOG.md` / `CHANGELOG.fr.md` and `README.md` / `README.fr.md`, without waiting to be asked.
+3. **Strict key parity before every commit**:
+   - Verify that `src/i18n/en.ts` and `src/i18n/fr.ts` have strictly identical key sets (zero missing or orphaned keys) and that `npm run check` passes cleanly.
+
+---
+
+## 5. Mandatory Pre-Commit Security Audit
 
 Before **every** `git commit`:
 1. Run `git status` and inspect every staged/untracked file.
@@ -53,7 +66,7 @@ Before **every** `git commit`:
 
 ---
 
-## 5. Strict Release Procedure (ONLY on explicit user command)
+## 6. Strict Release Procedure (ONLY on explicit user command)
 
 Execute this exact procedure **only** when the user explicitly asks to publish `vX.Y.Z`:
 

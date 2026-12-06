@@ -2,6 +2,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import { i18n, t } from "../i18n/index.svelte";
 
   let refreshing = $state(false);
   let claimingId = $state<string | null>(null);
@@ -14,7 +15,7 @@
     refreshing = true;
     try {
       const n = await api.refreshDropsNow();
-      appStore.notify(`${n} Drop(s) actif(s) synchronisé(s).`);
+      appStore.notify(t("drops.toast.synced", { count: n }));
     } catch (e) {
       appStore.setError(e);
     } finally {
@@ -27,7 +28,7 @@
     try {
       const ok = await api.claimDropNow(dropInstanceId);
       if (ok) {
-        appStore.notify("Drop réclamé avec succès !");
+        appStore.notify(t("drops.toast.claimed"));
       }
     } catch (e) {
       appStore.setError(e);
@@ -45,32 +46,34 @@
 <section class="drops-tab">
   <div class="header-bar">
     <div>
-      <h2>Campagnes Twitch Drops en cours ({drops.length})</h2>
+      <h2>{t("drops.title", { count: drops.length })}</h2>
       <p class="sub">
-        Auto-Claim :
-        <strong>{snapshot?.config.watching.auto_claim_drops ? "Activé" : "Désactivé"}</strong>
-        • Priorité Drops :
-        <strong>{snapshot?.config.watching.prioritize_active_drops ? "Activée" : "Désactivée"}</strong>
+        {t("drops.autoclaim")}
+        <strong>
+          {snapshot?.config.watching.auto_claim_drops ? t("drops.on") : t("drops.off")}
+        </strong>
+        • {t("drops.priority")}
+        <strong>
+          {snapshot?.config.watching.prioritize_active_drops ? t("drops.on") : t("drops.off")}
+        </strong>
       </p>
     </div>
     <div class="actions">
       <button onclick={() => openUrl("https://www.twitch.tv/drops/inventory")}>
-        Ouvrir l'inventaire Twitch
+        {t("drops.btn.inventory")}
       </button>
       <button
         class="primary"
         disabled={!snapshot?.auth.authenticated || refreshing}
         onclick={refreshDrops}
       >
-        {refreshing ? "Synchronisation..." : "↻ Actualiser les Drops"}
+        {refreshing ? t("drops.btn.refreshing") : `↻ ${t("drops.btn.refresh")}`}
       </button>
     </div>
   </div>
 
   {#if drops.length === 0}
-    <div class="empty">
-      Aucun Drop en progression détecté pour le moment. Les campagnes actives apparaîtront automatiquement dès qu'une chaîne éligible est regardée.
-    </div>
+    <div class="empty">{t("drops.empty")}</div>
   {:else}
     <div class="drops-grid">
       {#each drops as drop (drop.drop_id)}
@@ -85,14 +88,14 @@
               <div class="drop-sub">{drop.game_name} — {drop.campaign_name}</div>
             </div>
             {#if drop.is_claimed}
-              <span class="pill claimed">Réclamé</span>
+              <span class="pill claimed">{t("drops.claimed")}</span>
             {:else if percent >= 100 && drop.drop_instance_id}
               <button
                 class="primary"
                 disabled={claimingId === drop.drop_instance_id}
                 onclick={() => claimDrop(drop.drop_instance_id!)}
               >
-                {claimingId === drop.drop_instance_id ? "..." : "Réclamer"}
+                {claimingId === drop.drop_instance_id ? "..." : t("drops.claim_now")}
               </button>
             {:else}
               <span class="pill progress">{percent}%</span>
@@ -102,9 +105,18 @@
             <div class="bar-fill" style:width="{percent}%"></div>
           </div>
           <div class="bar-footer">
-            <span>{drop.current_minutes} / {drop.required_minutes} min</span>
+            <span>
+              {t("drops.progress_mins", {
+                cur: drop.current_minutes,
+                req: drop.required_minutes,
+              })}
+            </span>
             {#if drop.end_at}
-              <span>Fin : {new Date(drop.end_at).toLocaleDateString("fr-FR")}</span>
+              <span>
+                {t("drops.ends", {
+                  date: new Date(drop.end_at).toLocaleDateString(i18n.localeTag),
+                })}
+              </span>
             {/if}
           </div>
         </div>
@@ -113,16 +125,18 @@
   {/if}
 
   <div class="history-section">
-    <h3>Historique des Drops réclamés ({history.length})</h3>
+    <h3>{t("drops.history.title", { count: history.length })}</h3>
     {#if history.length === 0}
-      <p class="sub">Aucun Drop réclamé enregistré pour le moment.</p>
+      <p class="sub">{t("drops.history.empty")}</p>
     {:else}
       <div class="history-list">
         {#each history as item (item.drop_id + item.claimed_at)}
           <div class="history-row">
             <strong>{item.benefit_name}</strong>
             <span class="sub">{item.game_name} • {item.campaign_name}</span>
-            <span class="date">{new Date(item.claimed_at).toLocaleString("fr-FR")}</span>
+            <span class="date">
+              {new Date(item.claimed_at).toLocaleString(i18n.localeTag)}
+            </span>
           </div>
         {/each}
       </div>

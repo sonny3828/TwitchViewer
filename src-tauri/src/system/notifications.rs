@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
+use crate::i18n::{self, Lang};
 
 pub const APP_AUMID: &str = "com.twitchviewer.app";
 
@@ -81,23 +82,21 @@ pub fn register_windows_aumid(_icon_path: Option<&Path>) -> AppResult<()> {
 }
 
 pub fn send_giveaway_toast(
+    lang: Lang,
     channel_login: &str,
     command: &str,
     unique_users: usize,
     auto_sent: bool,
 ) -> AppResult<()> {
-    let title = format!("Giveaway sur {channel_login} — {command}");
-    let subtitle = if auto_sent {
-        format!(
-            "{unique_users} utilisateurs uniques • Commande envoyée auto — Cliquez pour suivre/claim"
-        )
-    } else {
-        format!(
-            "{unique_users} utilisateurs uniques • Giveaway détecté — Cliquez pour participer"
-        )
-    };
+    let title = i18n::toast_giveaway_title(lang, channel_login, command);
+    let subtitle = i18n::toast_giveaway_body(lang, unique_users, auto_sent);
     let url = format!("https://twitch.tv/{channel_login}");
-    send_clickable_url_toast(&title, &subtitle, Some(&url), Some("Ouvrir le stream"))
+    send_clickable_url_toast(
+        &title,
+        &subtitle,
+        Some(&url),
+        Some(i18n::toast_open_stream(lang)),
+    )
 }
 
 pub fn send_clickable_url_toast(

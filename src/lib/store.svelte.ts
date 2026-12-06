@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { i18n } from "../i18n/index.svelte";
 import type { AppSnapshot, LogEntry, MemoryMetrics } from "./types";
 
 class AppStore {
@@ -32,7 +33,9 @@ class AppStore {
 
   async refresh() {
     try {
-      this.snapshot = await api.getFullSnapshot();
+      const snap = await api.getFullSnapshot();
+      this.snapshot = snap;
+      i18n.setLanguage(snap.resolved_language);
       this.error = null;
     } catch (e) {
       this.setError(e);

@@ -6,9 +6,11 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::error::{AppError, AppResult};
-use crate::models::config::{AppConfig, SystemConfig};
+use crate::i18n::{self, Lang};
+use crate::models::config::{AppConfig, LanguageSetting, SystemConfig};
 use crate::models::events::{
     LogAddedPayload, PausedChangedPayload, EVENT_LOG_ADDED, EVENT_PAUSED_CHANGED,
+    EVENT_STATE_CHANGED,
 };
 use crate::models::state::{AppSnapshot, AppState, LogCategory, LogEntry, MemoryMetrics};
 use crate::system::metrics::current_process_memory;
@@ -18,6 +20,7 @@ use crate::system::tray::{emit_if_window_open, refresh_tray_state, MAIN_WINDOW_L
 #[tauri::command]
 pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnapshot> {
     let config = state.config.read().await.clone();
+    let resolved_language = state.lang();
     let auth = state.auth.read().await.clone();
     let channels_runtime = state.channels_runtime.read().await.clone();
     let drops = state.drops.read().await.clone();
@@ -32,6 +35,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
 
     Ok(AppSnapshot {
         config,
+        resolved_language,
         paused,
         auth,
         hermes_connected,
@@ -52,26 +56,47 @@ pub async fn get_memory_metrics() -> AppResult<MemoryMetrics> {
 }
 
 #[tauri::command]
+pub async fn set_language(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    language: LanguageSetting,
+) -> AppResult<Lang> {
+    let resolved = Lang::resolve(language);
+    state.set_resolved_lang(resolved);
+
+    {
+        let mut config = state.config.write().await;
+        config.system.language = language;
+        state.storage.save_config(&config)?;
+    }
+
+    let paused = state.paused.load(Ordering::Relaxed);
+    let watching = if paused { 0 } else { state.watching_count().await };
+    let chats = if paused { 0 } else { state.irc_joined_count().await };
+    refresh_tray_state(&app, resolved, paused, watching, chats)?;
+
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    Ok(resolved)
+}
+
+#[tauri::command]
 pub async fn set_paused(
     app: AppHandle,
     state: State<'_, AppState>,
     paused: bool,
 ) -> AppResult<bool> {
+    let lang = state.lang();
     state.paused.store(paused, Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
-    refresh_tray_state(&app, paused, watching, chats)?;
+    refresh_tray_state(&app, lang, paused, watching, chats)?;
 
     let entry = LogEntry {
         id: uuid::Uuid::new_v4().to_string(),
         timestamp: Utc::now(),
         category: LogCategory::System,
         channel_login: None,
-        message: if paused {
-            "Moteur mis en pause.".to_string()
-        } else {
-            "Moteur repris.".to_string()
-        },
+        message: i18n::log_paused_from_ui(lang, paused),
         giveaway_command: None,
         giveaway_auto_sent: None,
     };
@@ -89,7 +114,6 @@ pub async fn update_system_config(
     state: State<'_, AppState>,
     system: SystemConfig,
 ) -> AppResult<SystemConfig> {
-    // Sync Windows autostart registry entry with requested setting
     let autostart = app.autolaunch();
     if system.autostart {
         autostart
@@ -101,9 +125,21 @@ pub async fn update_system_config(
             .map_err(|e| AppError::System(format!("Autostart disable failed: {e}")))?;
     }
 
-    let mut config = state.config.write().await;
-    config.system = system.clone();
-    state.storage.save_config(&config)?;
+    let resolved = Lang::resolve(system.language);
+    state.set_resolved_lang(resolved);
+
+    {
+        let mut config = state.config.write().await;
+        config.system = system.clone();
+        state.storage.save_config(&config)?;
+    }
+
+    let paused = state.paused.load(Ordering::Relaxed);
+    let watching = if paused { 0 } else { state.watching_count().await };
+    let chats = if paused { 0 } else { state.irc_joined_count().await };
+    refresh_tray_state(&app, resolved, paused, watching, chats)?;
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+
     Ok(system)
 }
 
@@ -123,23 +159,20 @@ pub async fn send_test_giveaway_notification(
     unique_users: usize,
     auto_sent: bool,
 ) -> AppResult<()> {
+    let lang = state.lang();
     let clean_channel = channel_login.trim().to_lowercase();
     if clean_channel.is_empty() {
-        return Err(AppError::InvalidConfig(
-            "Nom de chaîne invalide pour la notification.".to_string(),
-        ));
+        return Err(AppError::InvalidConfig(i18n::err_invalid_channel_name(lang)));
     }
 
-    send_giveaway_toast(&clean_channel, &command, unique_users, auto_sent)?;
+    send_giveaway_toast(lang, &clean_channel, &command, unique_users, auto_sent)?;
 
     let entry = LogEntry {
         id: uuid::Uuid::new_v4().to_string(),
         timestamp: Utc::now(),
         category: LogCategory::Giveaways,
         channel_login: Some(clean_channel.clone()),
-        message: format!(
-            "Notification test envoyée : {command} sur {clean_channel} ({unique_users} utilisateurs)"
-        ),
+        message: i18n::log_test_toast(lang, &clean_channel, &command, unique_users),
         giveaway_command: Some(command),
         giveaway_auto_sent: Some(auto_sent),
     };
@@ -161,11 +194,10 @@ pub async fn simulate_giveaway_detection(
     use std::time::{Duration, Instant};
     use crate::engine::giveaway::GiveawayDetector;
 
+    let lang = state.lang();
     let clean_channel = channel_login.trim().to_lowercase();
     if clean_channel.is_empty() {
-        return Err(AppError::InvalidConfig(
-            "Nom de chaîne requis pour la simulation.".to_string(),
-        ));
+        return Err(AppError::InvalidConfig(i18n::err_invalid_channel_name(lang)));
     }
 
     let g_cfg = state.config.read().await.giveaways.clone();
@@ -189,14 +221,12 @@ pub async fn simulate_giveaway_detection(
     }
 
     let Some(trig) = triggered else {
-        return Ok(format!(
-            "Aucune détection déclenchée pour '{command}' (vérifie le préfixe '{}' ou la blacklist).",
-            g_cfg.command_prefix
-        ));
+        return Ok(i18n::sim_no_trigger(lang, &command, &g_cfg.command_prefix));
     };
 
     if g_cfg.windows_notifications {
         send_giveaway_toast(
+            lang,
             &trig.channel_login,
             &trig.command,
             trig.unique_users,
@@ -209,9 +239,11 @@ pub async fn simulate_giveaway_detection(
         timestamp: Utc::now(),
         category: LogCategory::Giveaways,
         channel_login: Some(trig.channel_login.clone()),
-        message: format!(
-            "[Simulation] Giveaway détecté sur {} : {} ({} utilisateurs uniques) — aucun message réel envoyé.",
-            trig.channel_login, trig.command, trig.unique_users
+        message: i18n::log_giveaway_sim_entry(
+            lang,
+            &trig.channel_login,
+            &trig.command,
+            trig.unique_users,
         ),
         giveaway_command: Some(trig.command.clone()),
         giveaway_auto_sent: Some(g_cfg.auto_send_global),
@@ -219,19 +251,28 @@ pub async fn simulate_giveaway_detection(
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
 
-    Ok(format!(
-        "Détection simulée réussie : {} ({} utilisateurs uniques) sur {} — Notification Windows envoyée.",
-        trig.command, trig.unique_users, trig.channel_login
+    Ok(i18n::sim_triggered_ok(
+        lang,
+        &trig.command,
+        trig.unique_users,
+        &trig.channel_login,
     ))
 }
 
 #[tauri::command]
 pub async fn send_test_info_notification(
+    state: State<'_, AppState>,
     title: String,
     body: String,
     url: Option<String>,
 ) -> AppResult<()> {
-    send_clickable_url_toast(&title, &body, url.as_deref(), Some("Ouvrir"))
+    let lang = state.lang();
+    send_clickable_url_toast(
+        &title,
+        &body,
+        url.as_deref(),
+        Some(i18n::toast_open_generic(lang)),
+    )
 }
 
 #[tauri::command]
@@ -265,7 +306,6 @@ pub async fn import_config_json(
         .storage
         .import_config_from_path(&PathBuf::from(path))?;
 
-    // Sync autostart with imported config
     let autostart = app.autolaunch();
     if imported.system.autostart {
         let _ = autostart.enable();
@@ -273,8 +313,20 @@ pub async fn import_config_json(
         let _ = autostart.disable();
     }
 
-    let mut config = state.config.write().await;
-    *config = imported.clone();
-    state.storage.save_config(&config)?;
+    let resolved = Lang::resolve(imported.system.language);
+    state.set_resolved_lang(resolved);
+
+    {
+        let mut config = state.config.write().await;
+        *config = imported.clone();
+        state.storage.save_config(&config)?;
+    }
+
+    let paused = state.paused.load(Ordering::Relaxed);
+    let watching = if paused { 0 } else { state.watching_count().await };
+    let chats = if paused { 0 } else { state.irc_joined_count().await };
+    let _ = refresh_tray_state(&app, resolved, paused, watching, chats);
+    state.engine_notify.notify_one();
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
     Ok(imported)
 }

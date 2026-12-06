@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify, RwLock};
 
 use super::config::{AppConfig, CURRENT_SCHEMA_VERSION};
+use crate::i18n::Lang;
 use crate::storage::json_store::JsonStorage;
 use crate::storage::secrets::StoredSession;
 use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem, TwitchGqlClient};
@@ -177,6 +178,7 @@ pub struct MemoryMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub config: AppConfig,
+    pub resolved_language: Lang,
     pub paused: bool,
     pub auth: AuthSummary,
     pub hermes_connected: bool,
@@ -206,6 +208,7 @@ pub struct AppState {
     pub logs: RwLock<VecDeque<LogEntry>>,
     pub paused: AtomicBool,
     pub is_quitting: AtomicBool,
+    pub resolved_lang: AtomicU8,
     pub hermes_connected: AtomicBool,
     pub irc_connected: AtomicBool,
     pub webview_reopen_count: AtomicU64,
@@ -241,6 +244,7 @@ impl AppState {
             );
         }
 
+        let resolved_lang = Lang::resolve(config.system.language);
         let gql = TwitchGqlClient::new(http.clone());
         let spade = SpadeClient::new(http.clone());
 
@@ -260,6 +264,7 @@ impl AppState {
             logs: RwLock::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
             paused: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
+            resolved_lang: AtomicU8::new(resolved_lang.as_u8()),
             hermes_connected: AtomicBool::new(false),
             irc_connected: AtomicBool::new(false),
             webview_reopen_count: AtomicU64::new(0),
@@ -267,6 +272,14 @@ impl AppState {
             irc_cmd_tx: RwLock::new(None),
             engine_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_u8(self.resolved_lang.load(Ordering::Relaxed))
+    }
+
+    pub fn set_resolved_lang(&self, lang: Lang) {
+        self.resolved_lang.store(lang.as_u8(), Ordering::Relaxed);
     }
 
     pub async fn push_log(&self, entry: LogEntry) {

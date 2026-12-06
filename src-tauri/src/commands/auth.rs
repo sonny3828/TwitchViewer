@@ -2,6 +2,7 @@ use chrono::Utc;
 use tauri::{AppHandle, State};
 
 use crate::error::AppResult;
+use crate::i18n;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, AuthSummary, LogCategory, LogEntry};
 use crate::storage::secrets;
@@ -29,6 +30,7 @@ pub async fn poll_twitch_device_flow(
     let result = poll_device_code_once(&state.http, &device_code, &client_id).await?;
     if let DevicePollResult::Authorized { ref summary } = result {
         if let Ok(Some(saved)) = secrets::load_session() {
+            let lang = state.lang();
             *state.session.write().await = Some(saved.clone());
             *state.auth.write().await = summary.clone();
             state.broadcast_session_to_sockets(Some(saved)).await;
@@ -38,11 +40,11 @@ pub async fn poll_twitch_device_flow(
                 timestamp: Utc::now(),
                 category: LogCategory::System,
                 channel_login: None,
-                message: format!(
-                    "Connecté à Twitch via Device Code ({}) — IRC read: {}, edit: {}.",
+                message: i18n::log_device_login(
+                    lang,
                     summary.login.as_deref().unwrap_or("?"),
                     summary.has_chat_read,
-                    summary.has_chat_edit
+                    summary.has_chat_edit,
                 ),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
@@ -61,6 +63,7 @@ pub async fn import_twitch_oauth_token(
     state: State<'_, AppState>,
     raw_token: String,
 ) -> AppResult<AuthSummary> {
+    let lang = state.lang();
     let (session, summary) = import_manual_token(&state.http, &raw_token).await?;
     *state.session.write().await = Some(session.clone());
     *state.auth.write().await = summary.clone();
@@ -71,11 +74,11 @@ pub async fn import_twitch_oauth_token(
         timestamp: Utc::now(),
         category: LogCategory::System,
         channel_login: None,
-        message: format!(
-            "Token OAuth importé manuellement ({}) — IRC read: {}, edit: {}.",
+        message: i18n::log_manual_login(
+            lang,
             summary.login.as_deref().unwrap_or("?"),
             summary.has_chat_read,
-            summary.has_chat_edit
+            summary.has_chat_edit,
         ),
         giveaway_command: None,
         giveaway_auto_sent: None,
@@ -101,6 +104,7 @@ pub async fn validate_saved_twitch_session(
 
 #[tauri::command]
 pub async fn logout_twitch(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let lang = state.lang();
     secrets::clear_session()?;
     *state.session.write().await = None;
     *state.auth.write().await = AuthSummary::default();
@@ -111,8 +115,7 @@ pub async fn logout_twitch(app: AppHandle, state: State<'_, AppState>) -> AppRes
         timestamp: Utc::now(),
         category: LogCategory::System,
         channel_login: None,
-        message: "Déconnecté du compte Twitch (identifiants supprimés du Coffre Windows)."
-            .to_string(),
+        message: i18n::log_logged_out(lang),
         giveaway_command: None,
         giveaway_auto_sent: None,
     };

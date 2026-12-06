@@ -12,6 +12,7 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Ajouts
+- **Traduction intégrée Anglais / Français (EN / FR)** : détection automatique de la langue Windows (`auto`, `en`, `fr`) avec sélecteur instantané dans les Paramètres (sans redémarrage), dictionnaires frontend typés sans dépendance (`src/i18n/`) et module i18n backend Rust ultra-léger (`src-tauri/src/i18n.rs`) couvrant 100 % de l'interface, le menu et l'infobulle du System Tray, les notifications Windows natives cliquables, les logs d'activité et les messages d'erreur.
 - **Priorité Watch Streak** (`prioritize_watch_streaks`, activée par défaut dans les Paramètres) : lorsque les 2 slots Spade sont déjà occupés et qu'une autre chaîne activée passe en ligne, l'ordonnanceur lui prête temporairement 1 slot non-Drops pendant **7 minutes** (une seule fois par session de live) afin de valider sa Watch Streak Twitch (+300 à +450 pts), puis rend automatiquement le slot à la chaîne prioritaire précédente sans jamais interrompre un Twitch Drop actif.
 - Badge en direct `Watch Streak (X/7 min)` sur les lignes de chaînes lorsqu'un prêt de slot Watch Streak est en cours.
 - Fallback GraphQL batché léger (`ChannelPointsContext`) interrogeant uniquement les chaînes en Visionnage Actif toutes les **2 min 30** pour détecter et réclamer les coffres bonus (`availableClaim.id`) même si un événement WebSocket temps réel est manqué.

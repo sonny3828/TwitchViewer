@@ -2,6 +2,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import { i18n, t } from "../i18n/index.svelte";
   import type {
     ChannelConfig,
     ChannelRuntimeState,
@@ -48,9 +49,13 @@
 
   function autoSendLabel(): string {
     if (channel.giveaway_auto_send === null) {
-      return `Auto: ${globalAutoSend ? "ON (global)" : "OFF (global)"}`;
+      return globalAutoSend
+        ? t("channel.chip.auto_global_on")
+        : t("channel.chip.auto_global_off");
     }
-    return channel.giveaway_auto_send ? "Auto: ON" : "Auto: OFF";
+    return channel.giveaway_auto_send
+      ? t("channel.chip.auto_on")
+      : t("channel.chip.auto_off");
   }
 
   async function toggleEnabled() {
@@ -76,7 +81,6 @@
   }
 
   async function cycleAutoSend() {
-    // null (inherit) -> true -> false -> null
     const next: boolean | null =
       channel.giveaway_auto_send === null
         ? true
@@ -110,7 +114,7 @@
         resetWatchGoalProgress: false,
       });
       editingGoal = false;
-      appStore.notify(`Objectif de temps mis à jour pour ${channel.display_name}.`);
+      appStore.notify(t("channels.toast.goal_saved", { name: channel.display_name }));
     } catch (e) {
       appStore.setError(e);
     }
@@ -132,14 +136,14 @@
   async function removeSelf() {
     try {
       await api.removeChannel(channel.channel_id);
-      appStore.notify(`Chaîne ${channel.display_name} supprimée.`);
+      appStore.notify(t("channels.toast.removed", { name: channel.display_name }));
     } catch (e) {
       appStore.setError(e);
     }
   }
 
   function formatNumber(n: number): string {
-    return n.toLocaleString("fr-FR");
+    return n.toLocaleString(i18n.localeTag);
   }
 </script>
 
@@ -157,24 +161,23 @@
     <div class="prio-col">
       <button
         class="tiny"
-        title="Monter en priorité"
+        title={t("channel.prio.up")}
         disabled={index === 0}
         onclick={() => onMove(index, index - 1)}>▲</button
       >
       <span class="prio-num">#{index + 1}</span>
       <button
         class="tiny"
-        title="Descendre en priorité"
+        title={t("channel.prio.down")}
         disabled={index === total - 1}
         onclick={() => onMove(index, index + 1)}>▼</button
       >
     </div>
 
-    <!-- Pastille de statut verte (en ligne) ou rouge (hors ligne) -->
     <span
       class="status-dot"
       class:online={isLive}
-      title={isLive ? "En ligne" : "Hors ligne"}
+      title={isLive ? t("channel.status.online") : t("channel.status.offline")}
     ></span>
 
     {#if channel.avatar_url}
@@ -189,44 +192,35 @@
       <div class="title-line">
         <button
           class="name-link"
-          title="Ouvrir la chaîne sur Twitch"
+          title={t("channel.open_tooltip")}
           onclick={() => openUrl(`https://twitch.tv/${channel.login}`)}
         >
           {channel.display_name}
         </button>
 
         {#if isLive && isWatching}
-          <span
-            class="badge watching-badge"
-            title="Couche 1 : heartbeats Spade minute-watched actifs (Points de chaîne & Drops)"
-          >
-            Visionnage actif (Points/Drops)
+          <span class="badge watching-badge" title={t("channel.badge.watching_tip")}>
+            {t("channel.badge.watching")}
           </span>
         {/if}
         {#if isLive && runtime?.irc_joined}
-          <span
-            class="badge irc-badge"
-            title="Couche 2 : présent dans le chat IRC (Watchtime bots tiers & Détection Giveaway)"
-          >
-            Présent chat (Watchtime/Giveaway)
+          <span class="badge irc-badge" title={t("channel.badge.chat_tip")}>
+            {t("channel.badge.chat")}
           </span>
         {/if}
         {#if isLive && runtime?.watch_streak_loan_active}
-          <span
-            class="badge streak-badge"
-            title="Prêt temporaire de slot Spade (7 min) pour valider la Watch Streak Twitch"
-          >
-            Watch Streak ({runtime.watch_streak_watched_minutes}/7 min)
+          <span class="badge streak-badge" title={t("channel.badge.streak_tip")}>
+            {t("channel.badge.streak", { cur: runtime.watch_streak_watched_minutes })}
           </span>
         {/if}
         {#if isLive && runtime?.has_active_drops}
-          <span class="badge drops-badge">DROPS</span>
+          <span class="badge drops-badge">{t("channel.badge.drops")}</span>
         {/if}
       </div>
 
       {#if isLive}
         <div class="meta">
-          <span class="game">{runtime?.game_name ?? "En direct"}</span>
+          <span class="game">{runtime?.game_name ?? t("channel.live.fallback")}</span>
           {#if runtime?.title}
             <span class="sep">•</span>
             <span class="stream-title" title={runtime.title}>{runtime.title}</span>
@@ -234,39 +228,46 @@
         </div>
         <div class="submeta">
           {#if runtime?.viewer_count != null}
-            <span>{formatNumber(runtime.viewer_count)} viewers</span>
+            <span>{t("channel.meta.viewers", { count: formatNumber(runtime.viewer_count) })}</span>
           {/if}
           {#if (runtime?.session_watched_minutes ?? 0) > 0}
-            <span>• Session : {runtime?.session_watched_minutes} min</span>
+            <span>• {t("channel.meta.session", { mins: runtime?.session_watched_minutes ?? 0 })}</span>
           {/if}
           {#if channel.watch_goal}
             <span>
-              • Objectif : {runtime?.watch_goal_accumulated_minutes ?? 0}/{channel.watch_goal.target_minutes} min
+              • {t("channel.meta.goal", {
+                cur: runtime?.watch_goal_accumulated_minutes ?? 0,
+                target: channel.watch_goal.target_minutes,
+              })}
               {runtime?.watch_goal_completed ? "✓" : ""}
             </span>
           {/if}
         </div>
       {:else}
         <div class="meta offline-text">
-          Hors ligne
+          {t("channel.status.offline")}
           {#if channel.watch_goal}
-            • Objectif : {runtime?.watch_goal_accumulated_minutes ?? 0}/{channel.watch_goal.target_minutes} min
+            • {t("channel.meta.goal", {
+              cur: runtime?.watch_goal_accumulated_minutes ?? 0,
+              target: channel.watch_goal.target_minutes,
+            })}
           {/if}
         </div>
       {/if}
     </div>
   </div>
 
-  <!-- Points de chaîne TOUJOURS affichés (en ligne ET hors ligne) -->
   <div class="right">
-    <div class="points-box" title="Solde de points de chaîne (affiché même hors ligne)">
+    <div class="points-box" title={t("channel.points.tooltip")}>
       <div class="points-val">
         {points !== null ? `${formatNumber(points)} pts` : "— pts"}
       </div>
       {#if sessionGain > 0}
         <div class="points-gain">+{formatNumber(sessionGain)} pts</div>
       {:else}
-        <div class="points-sub">{isLive ? "Live" : "Hors ligne"}</div>
+        <div class="points-sub">
+          {isLive ? t("channel.points.live") : t("channel.points.offline")}
+        </div>
       {/if}
     </div>
 
@@ -274,7 +275,7 @@
       <button
         class="chip"
         class:chip-on={channel.giveaway_monitor}
-        title="Activer/désactiver la détection giveaway chat IRC sur cette chaîne"
+        title={t("channel.chip.gw_tip")}
         onclick={toggleGiveawayMonitor}
       >
         GW: {channel.giveaway_monitor ? "ON" : "OFF"}
@@ -284,7 +285,7 @@
         class="chip"
         class:chip-on={effectiveAutoSend && channel.giveaway_monitor}
         disabled={!channel.giveaway_monitor}
-        title="Cliquer pour basculer Auto-envoi chat : Global -> ON -> OFF"
+        title={t("channel.chip.auto_tip")}
         onclick={cycleAutoSend}
       >
         {autoSendLabel()}
@@ -293,7 +294,7 @@
       <button
         class="chip"
         class:chip-on={channel.watch_goal !== null}
-        title="Définir un objectif de temps de visionnage"
+        title={t("channel.chip.goal_tip")}
         onclick={openGoalEditor}
       >
         ⏱
@@ -302,13 +303,13 @@
       <button
         class="chip"
         class:chip-on={channel.enabled}
-        title={channel.enabled ? "Désactiver cette chaîne" : "Activer cette chaîne"}
+        title={channel.enabled ? t("channel.chip.disable_tip") : t("channel.chip.enable_tip")}
         onclick={toggleEnabled}
       >
-        {channel.enabled ? "Actif" : "Inactif"}
+        {channel.enabled ? t("channel.chip.active") : t("channel.chip.inactive")}
       </button>
 
-      <button class="chip danger" title="Supprimer la chaîne" onclick={removeSelf}>
+      <button class="chip danger" title={t("channel.chip.remove_tip")} onclick={removeSelf}>
         ✕
       </button>
     </div>
@@ -318,21 +319,21 @@
 {#if editingGoal}
   <div class="goal-editor">
     <label>
-      Objectif (minutes) :
+      {t("channel.goal.minutes")}
       <input type="number" min="5" max="10000" bind:value={goalMinutes} />
     </label>
     <label>
-      Action à l'atteinte :
+      {t("channel.goal.action")}
       <select bind:value={goalAction}>
-        <option value="notify_and_switch">Notifier et basculer sur la chaîne suivante</option>
-        <option value="notify_only">Notifier uniquement</option>
+        <option value="notify_and_switch">{t("channel.goal.action_switch")}</option>
+        <option value="notify_only">{t("channel.goal.action_notify")}</option>
       </select>
     </label>
-    <button class="primary" onclick={saveGoal}>Enregistrer</button>
+    <button class="primary" onclick={saveGoal}>{t("channel.goal.save")}</button>
     {#if channel.watch_goal}
-      <button onclick={clearGoal}>Supprimer l'objectif</button>
+      <button onclick={clearGoal}>{t("channel.goal.clear")}</button>
     {/if}
-    <button onclick={() => (editingGoal = false)}>Annuler</button>
+    <button onclick={() => (editingGoal = false)}>{t("channel.goal.cancel")}</button>
   </div>
 {/if}
 

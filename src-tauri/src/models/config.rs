@@ -24,12 +24,27 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LanguageSetting {
+    Auto,
+    En,
+    Fr,
+}
+
+impl Default for LanguageSetting {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemConfig {
     pub autostart: bool,
     pub start_minimized_to_tray: bool,
     pub close_to_tray: bool,
+    pub language: LanguageSetting,
 }
 
 impl Default for SystemConfig {
@@ -38,6 +53,7 @@ impl Default for SystemConfig {
             autostart: false,
             start_minimized_to_tray: false,
             close_to_tray: true,
+            language: LanguageSetting::Auto,
         }
     }
 }

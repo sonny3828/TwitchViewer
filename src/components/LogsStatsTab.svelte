@@ -1,6 +1,7 @@
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { appStore } from "../lib/store.svelte";
+  import { i18n, t } from "../i18n/index.svelte";
   import type { LogCategory } from "../lib/types";
 
   let categoryFilter = $state<"all" | LogCategory>("all");
@@ -47,17 +48,17 @@
   function catLabel(c: LogCategory): string {
     switch (c) {
       case "points":
-        return "Points";
+        return t("logs.cat.points");
       case "drops":
-        return "Drops";
+        return t("logs.cat.drops");
       case "giveaways":
-        return "Giveaways";
+        return t("logs.cat.giveaways");
       case "live_status":
-        return "Live";
+        return t("logs.cat.live");
       case "error":
-        return "Erreur";
+        return t("logs.cat.error");
       default:
-        return "Système";
+        return t("logs.cat.system");
     }
   }
 </script>
@@ -65,56 +66,98 @@
 <section class="stats-tab">
   <div class="kpi-grid">
     <div class="kpi">
-      <span class="label">Points récoltés</span>
-      <strong class="val">+{todayStats.points_earned.toLocaleString("fr-FR")}</strong>
-      <span class="sub">Total : {totalStats.points_earned.toLocaleString("fr-FR")} pts ({totalStats.bonus_chests_claimed} coffres)</span>
+      <span class="label">{t("stats.points.label")}</span>
+      <strong class="val">
+        +{todayStats.points_earned.toLocaleString(i18n.localeTag)}
+      </strong>
+      <span class="sub">
+        {t("stats.points.sub", {
+          total: totalStats.points_earned.toLocaleString(i18n.localeTag),
+          chests: totalStats.bonus_chests_claimed,
+        })}
+      </span>
     </div>
 
     <div class="kpi">
-      <span class="label">Temps de visionnage</span>
+      <span class="label">{t("stats.watch.label")}</span>
       <strong class="val">{formatDuration(todayStats.minutes_watched)}</strong>
-      <span class="sub">Total : {formatDuration(totalStats.minutes_watched)}</span>
+      <span class="sub">
+        {t("stats.watch.sub", {
+          total: formatDuration(totalStats.minutes_watched),
+        })}
+      </span>
     </div>
 
     <div class="kpi">
-      <span class="label">Giveaways</span>
-      <strong class="val">{todayStats.giveaways_detected} / {todayStats.giveaways_participated}</strong>
-      <span class="sub">Détectés / Participés (Total : {totalStats.giveaways_detected} / {totalStats.giveaways_participated})</span>
+      <span class="label">{t("stats.giveaways.label")}</span>
+      <strong class="val">
+        {todayStats.giveaways_detected} / {todayStats.giveaways_participated}
+      </strong>
+      <span class="sub">
+        {t("stats.giveaways.sub", {
+          det: totalStats.giveaways_detected,
+          part: totalStats.giveaways_participated,
+        })}
+      </span>
     </div>
 
     <div class="kpi">
-      <span class="label">Twitch Drops</span>
+      <span class="label">{t("stats.drops.label")}</span>
       <strong class="val">{todayStats.drops_claimed}</strong>
-      <span class="sub">Total réclamés : {totalStats.drops_claimed}</span>
+      <span class="sub">
+        {t("stats.drops.sub", { total: totalStats.drops_claimed })}
+      </span>
     </div>
 
     <div class="kpi">
-      <span class="label">RAM Processus Rust</span>
-      <strong class="val">{snapshot?.memory.working_set_mb.toFixed(1) ?? "—"} Mo</strong>
-      <span class="sub">Privée : {snapshot?.memory.private_bytes_mb.toFixed(1) ?? "—"} Mo</span>
+      <span class="label">{t("stats.ram.label")}</span>
+      <strong class="val">
+        {snapshot
+          ? t("app.ram_unit", { mb: snapshot.memory.working_set_mb.toFixed(1) })
+          : "—"}
+      </strong>
+      <span class="sub">
+        {t("stats.ram.sub", {
+          mb: snapshot?.memory.private_bytes_mb.toFixed(1) ?? "—",
+        })}
+      </span>
     </div>
   </div>
 
   <div class="logs-panel">
     <div class="logs-header">
-      <h2>Journal d'activité en temps réel ({filteredLogs.length})</h2>
+      <h2>{t("logs.title", { count: filteredLogs.length })}</h2>
       <div class="filter-bar">
-        <button class:active={categoryFilter === "all"} onclick={() => (categoryFilter = "all")}>Tous</button>
-        <button class:active={categoryFilter === "points"} onclick={() => (categoryFilter = "points")}>Points</button>
-        <button class:active={categoryFilter === "drops"} onclick={() => (categoryFilter = "drops")}>Drops</button>
-        <button class:active={categoryFilter === "giveaways"} onclick={() => (categoryFilter = "giveaways")}>Giveaways</button>
-        <button class:active={categoryFilter === "live_status"} onclick={() => (categoryFilter = "live_status")}>Statuts Live</button>
-        <button class:active={categoryFilter === "error"} onclick={() => (categoryFilter = "error")}>Erreurs</button>
+        <button class:active={categoryFilter === "all"} onclick={() => (categoryFilter = "all")}>
+          {t("logs.filter.all")}
+        </button>
+        <button class:active={categoryFilter === "points"} onclick={() => (categoryFilter = "points")}>
+          {t("logs.filter.points")}
+        </button>
+        <button class:active={categoryFilter === "drops"} onclick={() => (categoryFilter = "drops")}>
+          {t("logs.filter.drops")}
+        </button>
+        <button class:active={categoryFilter === "giveaways"} onclick={() => (categoryFilter = "giveaways")}>
+          {t("logs.filter.giveaways")}
+        </button>
+        <button class:active={categoryFilter === "live_status"} onclick={() => (categoryFilter = "live_status")}>
+          {t("logs.filter.live")}
+        </button>
+        <button class:active={categoryFilter === "error"} onclick={() => (categoryFilter = "error")}>
+          {t("logs.filter.error")}
+        </button>
       </div>
     </div>
 
     <div class="log-list">
       {#if filteredLogs.length === 0}
-        <p class="empty-log">Aucun événement dans cette catégorie.</p>
+        <p class="empty-log">{t("logs.empty")}</p>
       {:else}
         {#each filteredLogs as log (log.id)}
           <div class="log-row" class:is-error={log.category === "error"}>
-            <span class="ts">{new Date(log.timestamp).toLocaleTimeString("fr-FR")}</span>
+            <span class="ts">
+              {new Date(log.timestamp).toLocaleTimeString(i18n.localeTag)}
+            </span>
             <span class="cat-badge cat-{log.category}">{catLabel(log.category)}</span>
             <span class="msg">{log.message}</span>
 
@@ -122,14 +165,14 @@
               <div class="gw-actions">
                 {#if log.giveaway_auto_sent !== null}
                   <span class="mode-badge" class:auto={log.giveaway_auto_sent}>
-                    {log.giveaway_auto_sent ? "Envoyé auto" : "Manuel"}
+                    {log.giveaway_auto_sent ? t("logs.gw.auto") : t("logs.gw.manual")}
                   </span>
                 {/if}
                 <button
                   class="open-btn"
                   onclick={() => openUrl(`https://twitch.tv/${log.channel_login}`)}
                 >
-                  Ouvrir le stream
+                  {t("logs.gw.open_stream")}
                 </button>
               </div>
             {/if}

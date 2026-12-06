@@ -1,0 +1,566 @@
+use serde::{Deserialize, Serialize};
+
+use crate::models::config::{LanguageSetting, WatchGoalAction};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    En,
+    Fr,
+}
+
+impl Lang {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Lang::En => 0,
+            Lang::Fr => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Lang::Fr,
+            _ => Lang::En,
+        }
+    }
+
+    pub fn resolve(setting: LanguageSetting) -> Self {
+        match setting {
+            LanguageSetting::En => Lang::En,
+            LanguageSetting::Fr => Lang::Fr,
+            LanguageSetting::Auto => detect_system_language(),
+        }
+    }
+}
+
+/// Detects the Windows OS user locale without external crates.
+/// Returns `Lang::Fr` if locale starts with `fr`, otherwise defaults to `Lang::En`.
+pub fn detect_system_language() -> Lang {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
+        if len > 1 {
+            let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]).to_lowercase();
+            if locale.starts_with("fr") {
+                return Lang::Fr;
+            }
+            return Lang::En;
+        }
+    }
+
+    if let Ok(env_lang) = std::env::var("LANG") {
+        if env_lang.to_lowercase().starts_with("fr") {
+            return Lang::Fr;
+        }
+    }
+    Lang::En
+}
+
+// ---------- System Tray ----------
+
+pub fn tray_open(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Open TwitchViewer",
+        Lang::Fr => "Ouvrir TwitchViewer",
+    }
+}
+
+pub fn tray_pause(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Pause",
+        Lang::Fr => "Mettre en pause",
+    }
+}
+
+pub fn tray_resume(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Resume",
+        Lang::Fr => "Reprendre",
+    }
+}
+
+pub fn tray_quit(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Quit completely",
+        Lang::Fr => "Quitter complètement",
+    }
+}
+
+pub fn tray_status_label(lang: Lang, paused: bool, watching_count: usize, irc_chats_count: usize) -> String {
+    match lang {
+        Lang::En => {
+            if paused {
+                "Status: Paused".to_string()
+            } else {
+                let w = if watching_count == 1 {
+                    "1 active watching".to_string()
+                } else {
+                    format!("{watching_count} active watching")
+                };
+                let c = if irc_chats_count == 1 {
+                    "1 monitored chat".to_string()
+                } else {
+                    format!("{irc_chats_count} monitored chats")
+                };
+                format!("{w} / {c}")
+            }
+        }
+        Lang::Fr => {
+            if paused {
+                "Statut : En pause".to_string()
+            } else {
+                let w = if watching_count <= 1 {
+                    format!("{watching_count} visionnage actif")
+                } else {
+                    format!("{watching_count} visionnages actifs")
+                };
+                let c = if irc_chats_count <= 1 {
+                    format!("{irc_chats_count} chat surveillé")
+                } else {
+                    format!("{irc_chats_count} chats surveillés")
+                };
+                format!("{w} / {c}")
+            }
+        }
+    }
+}
+
+pub fn tray_tooltip(lang: Lang, paused: bool, watching_count: usize, irc_chats_count: usize) -> String {
+    format!(
+        "TwitchViewer — {}",
+        tray_status_label(lang, paused, watching_count, irc_chats_count)
+    )
+}
+
+// ---------- Windows Toast Notifications ----------
+
+pub fn toast_open_stream(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Open stream",
+        Lang::Fr => "Ouvrir le stream",
+    }
+}
+
+pub fn toast_open_channel(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Open channel",
+        Lang::Fr => "Ouvrir la chaîne",
+    }
+}
+
+pub fn toast_open_inventory(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Open inventory",
+        Lang::Fr => "Ouvrir l'inventaire",
+    }
+}
+
+pub fn toast_open_generic(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Open",
+        Lang::Fr => "Ouvrir",
+    }
+}
+
+pub fn toast_giveaway_title(lang: Lang, channel_login: &str, command: &str) -> String {
+    match lang {
+        Lang::En => format!("Giveaway on {channel_login} — {command}"),
+        Lang::Fr => format!("Giveaway sur {channel_login} — {command}"),
+    }
+}
+
+pub fn toast_giveaway_body(lang: Lang, unique_users: usize, auto_sent: bool) -> String {
+    match (lang, auto_sent) {
+        (Lang::En, true) => format!(
+            "{unique_users} unique users • Command auto-sent — Click to follow/claim"
+        ),
+        (Lang::En, false) => format!(
+            "{unique_users} unique users • Giveaway detected — Click to participate"
+        ),
+        (Lang::Fr, true) => format!(
+            "{unique_users} utilisateurs uniques • Commande envoyée auto — Cliquez pour suivre/claim"
+        ),
+        (Lang::Fr, false) => format!(
+            "{unique_users} utilisateurs uniques • Giveaway détecté — Cliquez pour participer"
+        ),
+    }
+}
+
+pub fn toast_drop_claimed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Twitch Drop claimed!",
+        Lang::Fr => "Twitch Drop réclamé !",
+    }
+}
+
+pub fn toast_goal_reached_title(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("Watch goal reached — {login}"),
+        Lang::Fr => format!("Objectif atteint — {login}"),
+    }
+}
+
+pub fn toast_session_expired_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "TwitchViewer — Session expired",
+        Lang::Fr => "TwitchViewer — Session expirée",
+    }
+}
+
+pub fn toast_session_expired_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Your Twitch token has expired — please sign in again in TwitchViewer.",
+        Lang::Fr => "Ton token Twitch a expiré — reconnecte-toi dans TwitchViewer.",
+    }
+}
+
+// ---------- Activity Logs ----------
+
+pub fn log_engine_started(lang: Lang) -> String {
+    match lang {
+        Lang::En => "TwitchViewer started (Rust engine active).".to_string(),
+        Lang::Fr => "TwitchViewer démarré (moteur Rust actif).".to_string(),
+    }
+}
+
+pub fn log_paused_from_tray(lang: Lang, paused: bool) -> String {
+    match (lang, paused) {
+        (Lang::En, true) => "Engine paused from System Tray.".to_string(),
+        (Lang::En, false) => "Engine resumed from System Tray.".to_string(),
+        (Lang::Fr, true) => "Moteur mis en pause depuis le System Tray.".to_string(),
+        (Lang::Fr, false) => "Moteur repris depuis le System Tray.".to_string(),
+    }
+}
+
+pub fn log_paused_from_ui(lang: Lang, paused: bool) -> String {
+    match (lang, paused) {
+        (Lang::En, true) => "Engine paused.".to_string(),
+        (Lang::En, false) => "Engine resumed.".to_string(),
+        (Lang::Fr, true) => "Moteur mis en pause.".to_string(),
+        (Lang::Fr, false) => "Moteur repris.".to_string(),
+    }
+}
+
+pub fn log_session_restored(lang: Lang, user: &str) -> String {
+    match lang {
+        Lang::En => format!("Twitch session restored ({user})."),
+        Lang::Fr => format!("Session Twitch restaurée ({user})."),
+    }
+}
+
+pub fn log_device_login(lang: Lang, user: &str, read: bool, edit: bool) -> String {
+    match lang {
+        Lang::En => format!("Signed in to Twitch via Device Code ({user}) — IRC read: {read}, edit: {edit}."),
+        Lang::Fr => format!("Connecté à Twitch via Device Code ({user}) — IRC read: {read}, edit: {edit}."),
+    }
+}
+
+pub fn log_manual_login(lang: Lang, user: &str, read: bool, edit: bool) -> String {
+    match lang {
+        Lang::En => format!("Twitch OAuth token / auth-token imported ({user}) — IRC read: {read}, edit: {edit}."),
+        Lang::Fr => format!("Token OAuth / auth-token importé ({user}) — IRC read: {read}, edit: {edit}."),
+    }
+}
+
+pub fn log_logged_out(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Signed out of Twitch (credentials removed from Windows Credential Manager).".to_string(),
+        Lang::Fr => "Déconnecté du compte Twitch (identifiants supprimés du Coffre Windows).".to_string(),
+    }
+}
+
+pub fn log_channel_added(lang: Lang, display_name: &str) -> String {
+    match lang {
+        Lang::En => format!("Channel added: {display_name}"),
+        Lang::Fr => format!("Chaîne ajoutée : {display_name}"),
+    }
+}
+
+pub fn log_channel_removed(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("Channel removed: {login}"),
+        Lang::Fr => format!("Chaîne supprimée : {login}"),
+    }
+}
+
+pub fn log_stream_online(lang: Lang, display_name: &str, game: Option<&str>) -> String {
+    match lang {
+        Lang::En => format!(
+            "{display_name} went ONLINE ({}).",
+            game.unwrap_or("Unknown category")
+        ),
+        Lang::Fr => format!(
+            "{display_name} vient de passer EN LIGNE ({}).",
+            game.unwrap_or("Catégorie inconnue")
+        ),
+    }
+}
+
+pub fn log_stream_online_realtime(lang: Lang, display_name: &str) -> String {
+    match lang {
+        Lang::En => format!("{display_name} went ONLINE (real-time)."),
+        Lang::Fr => format!("{display_name} est passé EN LIGNE (temps réel)."),
+    }
+}
+
+pub fn log_stream_offline(lang: Lang, name: &str, realtime: bool) -> String {
+    match (lang, realtime) {
+        (Lang::En, true) => format!("{name} went offline (real-time)."),
+        (Lang::En, false) => format!("{name} is now offline."),
+        (Lang::Fr, true) => format!("{name} est passé hors ligne (temps réel)."),
+        (Lang::Fr, false) => format!("{name} est maintenant hors ligne."),
+    }
+}
+
+pub fn log_gql_sync_error(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::En => format!("GraphQL sync error: {err}"),
+        Lang::Fr => format!("Erreur synchronisation GraphQL : {err}"),
+    }
+}
+
+pub fn log_points_earned(lang: Lang, delta: i64, login: &str, reason: &str, balance: u64) -> String {
+    match lang {
+        Lang::En => format!("+{delta} pts on {login} ({reason}) — Balance: {balance} pts"),
+        Lang::Fr => format!("+{delta} pts sur {login} ({reason}) — Solde : {balance} pts"),
+    }
+}
+
+pub fn log_bonus_claimed(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("[Bonus] +50 pts claimed on {login}"),
+        Lang::Fr => format!("[Bonus] +50 pts réclamés sur {login}"),
+    }
+}
+
+pub fn log_bonus_failed(lang: Lang, login: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Bonus] Failed to claim chest on {login}: {err}"),
+        Lang::Fr => format!("[Bonus] Échec réclamation coffre sur {login} : {err}"),
+    }
+}
+
+pub fn log_drop_claimed(lang: Lang, benefit: &str, game: &str) -> String {
+    match lang {
+        Lang::En => format!("Drop auto-claimed: {benefit} ({game})"),
+        Lang::Fr => format!("Drop réclamé automatiquement : {benefit} ({game})"),
+    }
+}
+
+pub fn log_raid_joined(lang: Lang, target: &str) -> String {
+    match lang {
+        Lang::En => format!("Auto-joined raid to {target}."),
+        Lang::Fr => format!("Raid rejoint automatiquement vers {target}."),
+    }
+}
+
+pub fn log_moment_claimed(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("Moment auto-claimed on {login}."),
+        Lang::Fr => format!("Moment réclamé automatiquement sur {login}."),
+    }
+}
+
+pub fn log_watch_streak_started(lang: Lang, minutes: u32, login: &str) -> String {
+    match lang {
+        Lang::En => format!("[Watch Streak] Temporarily lent 1 slot ({minutes} min) to {login}."),
+        Lang::Fr => format!("[Watch Streak] Prêt temporaire d'un slot ({minutes} min) pour {login}."),
+    }
+}
+
+pub fn log_watch_streak_completed(lang: Lang, minutes: u32, login: &str) -> String {
+    match lang {
+        Lang::En => format!("[Watch Streak] Streak validated ({minutes} min) on {login} — returning slot."),
+        Lang::Fr => format!("[Watch Streak] Série validée ({minutes} min) sur {login} — restitution du slot."),
+    }
+}
+
+pub fn log_watch_goal_reached(lang: Lang, target_min: u32, login: &str, action: WatchGoalAction) -> String {
+    match (lang, action) {
+        (Lang::En, WatchGoalAction::NotifyAndSwitch) => {
+            format!("Watch goal of {target_min} min reached on {login} — automatically switching to next channel.")
+        }
+        (Lang::En, WatchGoalAction::NotifyOnly) => {
+            format!("Watch goal of {target_min} min reached on {login}.")
+        }
+        (Lang::Fr, WatchGoalAction::NotifyAndSwitch) => {
+            format!("Objectif de {target_min} min atteint sur {login} — bascule automatique vers la chaîne suivante.")
+        }
+        (Lang::Fr, WatchGoalAction::NotifyOnly) => {
+            format!("Objectif de {target_min} min atteint sur {login}.")
+        }
+    }
+}
+
+pub fn log_giveaway_missing_scope(lang: Lang, cmd: &str, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Auto-send unavailable for {cmd} on {channel}: OAuth token lacks chat:edit permission."),
+        Lang::Fr => format!("Auto-envoi impossible pour {cmd} sur {channel} : le token OAuth n'a pas la permission chat:edit."),
+    }
+}
+
+pub fn log_giveaway_detected_auto(lang: Lang, channel: &str, cmd: &str, users: usize, delay_secs: f64) -> String {
+    match lang {
+        Lang::En => format!("Giveaway detected on {channel}: {cmd} ({users} unique users) — auto-sending in {delay_secs:.1}s."),
+        Lang::Fr => format!("Giveaway détecté sur {channel} : {cmd} ({users} utilisateurs uniques) — envoi auto dans {delay_secs:.1}s."),
+    }
+}
+
+pub fn log_giveaway_detected_manual(lang: Lang, channel: &str, cmd: &str, users: usize) -> String {
+    match lang {
+        Lang::En => format!("Giveaway detected on {channel}: {cmd} ({users} unique users) — manual entry."),
+        Lang::Fr => format!("Giveaway détecté sur {channel} : {cmd} ({users} utilisateurs uniques) — participation manuelle."),
+    }
+}
+
+pub fn log_giveaway_privmsg_sent(lang: Lang, cmd: &str, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Command '{cmd}' sent in chat #{channel}."),
+        Lang::Fr => format!("Commande '{cmd}' envoyée dans le chat #{channel}."),
+    }
+}
+
+pub fn log_giveaway_sim_entry(lang: Lang, channel: &str, cmd: &str, users: usize) -> String {
+    match lang {
+        Lang::En => format!("[Simulation] Giveaway detected on {channel}: {cmd} ({users} unique users) — no real message sent."),
+        Lang::Fr => format!("[Simulation] Giveaway détecté sur {channel} : {cmd} ({users} utilisateurs uniques) — aucun message réel envoyé."),
+    }
+}
+
+pub fn log_test_toast(lang: Lang, channel: &str, cmd: &str, users: usize) -> String {
+    match lang {
+        Lang::En => format!("Test notification sent: {cmd} on {channel} ({users} users)"),
+        Lang::Fr => format!("Notification test envoyée : {cmd} sur {channel} ({users} utilisateurs)"),
+    }
+}
+
+pub fn sim_no_trigger(lang: Lang, cmd: &str, prefix: &str) -> String {
+    match lang {
+        Lang::En => format!("No detection triggered for '{cmd}' (check prefix '{prefix}' or blacklist)."),
+        Lang::Fr => format!("Aucune détection déclenchée pour '{cmd}' (vérifie le préfixe '{prefix}' ou la blacklist)."),
+    }
+}
+
+pub fn sim_triggered_ok(lang: Lang, cmd: &str, users: usize, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Simulation triggered: {cmd} ({users} unique users) on {channel} — Windows notification sent."),
+        Lang::Fr => format!("Détection simulée réussie : {cmd} ({users} utilisateurs uniques) sur {channel} — Notification Windows envoyée."),
+    }
+}
+
+// ---------- IRC NOTICE descriptions ----------
+
+pub fn describe_irc_notice(lang: Lang, msg_id: Option<&str>, fallback_msg: &str) -> String {
+    match (lang, msg_id) {
+        (Lang::En, Some("msg_followers_only")) => "Send blocked: chat is in followers-only mode.".to_string(),
+        (Lang::En, Some("msg_subsonly")) => "Send blocked: chat is in subscribers-only mode.".to_string(),
+        (Lang::En, Some("msg_slowmode")) => "Send blocked: slow mode is active.".to_string(),
+        (Lang::En, Some("msg_banned")) => "Send blocked: account is banned on this channel.".to_string(),
+        (Lang::En, Some("msg_timedout")) => "Send blocked: account is temporarily timed out.".to_string(),
+        (Lang::En, Some("msg_ratelimit")) => "Send blocked: IRC rate limit reached.".to_string(),
+        (Lang::En, Some("msg_verified_email")) => "Send blocked: verified email required on this channel.".to_string(),
+        (Lang::En, Some("msg_requires_verified_phone_number")) => "Send blocked: verified phone number required on this channel.".to_string(),
+        (Lang::En, Some("msg_duplicate")) => "Send skipped: identical message already sent recently.".to_string(),
+        (Lang::En, Some(other)) => format!("IRC NOTICE ({other}): {fallback_msg}"),
+        (Lang::En, None) => format!("IRC NOTICE: {fallback_msg}"),
+
+        (Lang::Fr, Some("msg_followers_only")) => "Envoi bloqué : chat réservé aux followers (followers-only).".to_string(),
+        (Lang::Fr, Some("msg_subsonly")) => "Envoi bloqué : chat réservé aux abonnés (subs-only).".to_string(),
+        (Lang::Fr, Some("msg_slowmode")) => "Envoi bloqué : mode lent actif (slow mode).".to_string(),
+        (Lang::Fr, Some("msg_banned")) => "Envoi bloqué : compte banni sur cette chaîne.".to_string(),
+        (Lang::Fr, Some("msg_timedout")) => "Envoi bloqué : compte temporairement exclu (timeout).".to_string(),
+        (Lang::Fr, Some("msg_ratelimit")) => "Envoi bloqué : limite de débit IRC atteinte (rate limit).".to_string(),
+        (Lang::Fr, Some("msg_verified_email")) => "Envoi bloqué : adresse e-mail vérifiée requise sur cette chaîne.".to_string(),
+        (Lang::Fr, Some("msg_requires_verified_phone_number")) => "Envoi bloqué : numéro de téléphone vérifié requis sur cette chaîne.".to_string(),
+        (Lang::Fr, Some("msg_duplicate")) => "Envoi ignoré : message identique déjà envoyé récemment.".to_string(),
+        (Lang::Fr, Some(other)) => format!("NOTICE IRC ({other}) : {fallback_msg}"),
+        (Lang::Fr, None) => format!("NOTICE IRC : {fallback_msg}"),
+    }
+}
+
+// ---------- User-facing IPC error messages ----------
+
+pub fn err_not_signed_in(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Sign in to your Twitch account first.".to_string(),
+        Lang::Fr => "Connecte-toi d'abord à ton compte Twitch.".to_string(),
+    }
+}
+
+pub fn err_empty_channel_login(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Twitch username cannot be empty.".to_string(),
+        Lang::Fr => "Le pseudo Twitch ne peut pas être vide.".to_string(),
+    }
+}
+
+pub fn err_channel_already_exists(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("Channel '{login}' is already in your list."),
+        Lang::Fr => format!("La chaîne '{login}' est déjà dans ta liste."),
+    }
+}
+
+pub fn err_channel_not_found(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Channel not found.".to_string(),
+        Lang::Fr => "Chaîne introuvable.".to_string(),
+    }
+}
+
+pub fn err_invalid_channel_name(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Invalid channel name.".to_string(),
+        Lang::Fr => "Nom de chaîne invalide.".to_string(),
+    }
+}
+
+pub fn err_token_too_short(lang: Lang) -> String {
+    match lang {
+        Lang::En => "The provided OAuth token or auth-token cookie is too short or empty.".to_string(),
+        Lang::Fr => "Le token ou cookie auth-token fourni semble trop court ou vide.".to_string(),
+    }
+}
+
+pub fn err_token_invalid(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Invalid or expired OAuth token / auth-token cookie.".to_string(),
+        Lang::Fr => "Token ou cookie auth-token invalide ou expiré.".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_labels_localized_properly() {
+        assert_eq!(
+            tray_status_label(Lang::En, false, 2, 5),
+            "2 active watching / 5 monitored chats"
+        );
+        assert_eq!(
+            tray_status_label(Lang::En, false, 1, 1),
+            "1 active watching / 1 monitored chat"
+        );
+        assert_eq!(tray_status_label(Lang::En, true, 0, 0), "Status: Paused");
+        assert_eq!(
+            tray_status_label(Lang::Fr, false, 2, 5),
+            "2 visionnages actifs / 5 chats surveillés"
+        );
+        assert_eq!(
+            tray_status_label(Lang::Fr, false, 1, 1),
+            "1 visionnage actif / 1 chat surveillé"
+        );
+        assert_eq!(tray_status_label(Lang::Fr, true, 0, 0), "Statut : En pause");
+    }
+
+    #[test]
+    fn resolve_explicit_languages() {
+        assert_eq!(Lang::resolve(LanguageSetting::En), Lang::En);
+        assert_eq!(Lang::resolve(LanguageSetting::Fr), Lang::Fr);
+    }
+}

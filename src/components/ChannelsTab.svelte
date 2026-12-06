@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import { t } from "../i18n/index.svelte";
   import ChannelRow from "./ChannelRow.svelte";
 
   let newLogin = $state("");
@@ -47,7 +48,7 @@
     try {
       const added = await api.addChannel(login);
       newLogin = "";
-      appStore.notify(`Chaîne ${added.display_name} ajoutée.`);
+      appStore.notify(t("channels.toast.added", { name: added.display_name }));
     } catch (err) {
       appStore.setError(err);
     } finally {
@@ -59,7 +60,7 @@
     refreshing = true;
     try {
       const n = await api.refreshAllChannelsNow();
-      appStore.notify(`${n} chaîne(s) actualisée(s) (statuts + points hors ligne).`);
+      appStore.notify(t("channels.toast.refreshed", { count: n }));
     } catch (err) {
       appStore.setError(err);
     } finally {
@@ -100,7 +101,7 @@
     <form class="add-form" onsubmit={handleAdd}>
       <input
         type="text"
-        placeholder="Ajouter une chaîne (pseudo Twitch)..."
+        placeholder={t("channels.add.placeholder")}
         bind:value={newLogin}
         disabled={!snapshot?.auth.authenticated || adding}
       />
@@ -109,7 +110,7 @@
         type="submit"
         disabled={!snapshot?.auth.authenticated || adding || !newLogin.trim()}
       >
-        {adding ? "Ajout..." : "+ Ajouter"}
+        {adding ? t("channels.add.busy") : t("channels.add.btn")}
       </button>
     </form>
 
@@ -117,49 +118,45 @@
       <input
         type="text"
         class="search"
-        placeholder="Rechercher..."
+        placeholder={t("channels.search.placeholder")}
         bind:value={search}
       />
       <button class:active={filter === "all"} onclick={() => (filter = "all")}>
-        Toutes ({channels.length})
+        {t("channels.filter.all", { count: channels.length })}
       </button>
       <button
         class:active={filter === "online"}
         onclick={() => (filter = "online")}
       >
-        En ligne ({onlineCount})
+        {t("channels.filter.online", { count: onlineCount })}
       </button>
       <button
         class:active={filter === "watching"}
         onclick={() => (filter = "watching")}
       >
-        Visionnage actif ({watchingCount})
+        {t("channels.filter.watching", { count: watchingCount })}
       </button>
       <button
         class:active={filter === "chat"}
         onclick={() => (filter = "chat")}
       >
-        Présent chat ({ircChatsCount})
+        {t("channels.filter.chat", { count: ircChatsCount })}
       </button>
       <button
         disabled={!snapshot?.auth.authenticated || refreshing}
         onclick={handleRefresh}
       >
-        {refreshing ? "Sync..." : "↻ Actualiser points"}
+        {refreshing ? t("channels.refresh.busy") : `↻ ${t("channels.refresh.btn")}`}
       </button>
     </div>
   </div>
 
   {#if !snapshot?.auth.authenticated}
-    <div class="empty-state">
-      Connecte ton compte Twitch pour ajouter des chaînes, consulter tes points (en ligne et hors ligne) et lancer la récolte automatique.
-    </div>
+    <div class="empty-state">{t("channels.empty.unauth")}</div>
   {:else if channels.length === 0}
-    <div class="empty-state">
-      Aucune chaîne configurée. Ajoute un pseudo Twitch ci-dessus pour commencer.
-    </div>
+    <div class="empty-state">{t("channels.empty.none")}</div>
   {:else if filteredChannels.length === 0}
-    <div class="empty-state">Aucune chaîne ne correspond au filtre actif.</div>
+    <div class="empty-state">{t("channels.empty.filtered")}</div>
   {:else}
     <div class="list" role="list">
       {#each filteredChannels as ch (ch.channel_id)}

@@ -42,6 +42,7 @@ windows = { version = "0.58", features = [
     "Data_Xml_Dom",
     "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",

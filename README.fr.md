@@ -58,7 +58,8 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 - **Notifications Windows natives cliquables** à chaque détection (y compris lorsque la WebView est fermée dans le System Tray) : indique la chaîne, la commande, le nombre d'utilisateurs uniques et l'état (*Giveaway détecté — Cliquez pour participer* ou *Commande envoyée auto — Cliquez pour suivre/claim*). Un clic ouvre directement `https://twitch.tv/<chaine>` dans le navigateur par défaut.
 - **Envoi automatique dans le chat (`PRIVMSG`)** : **désactivé par défaut**, activable globalement ou chaîne par chaîne, avec délai aléatoire humain (*jitter* de `2 à 7s`), vérification des scopes IRC (`chat:read` / `chat:edit`) et gestion détaillée des erreurs serveur `NOTICE` (*followers-only*, *subs-only*, *slow mode*, *timeout*, *banni*).
 
-### Intégration Windows
+### Intégration Windows & Interface bilingue native (EN / FR)
+- **Interface native Anglais / Français** : détection automatique de la langue du système Windows (`Auto (Système)`, `English`, `Français`) avec sélecteur instantané dans les Paramètres (sans redémarrage), traduisant 100 % de l'interface, le menu du System Tray, les notifications Windows natives et les logs d'activité.
 - Lancement au démarrage de Windows (`autostart`), démarrage minimisé directement dans le System Tray (0 processus WebView2 au démarrage).
 - Menu clic droit System Tray dynamique : *Ouvrir TwitchViewer*, *X visionnages actifs / Y chats surveillés*, *Mettre en pause / Reprendre*, *Quitter complètement*.
 - Import / Export complet de la configuration au format JSON (sans jamais exporter les identifiants OAuth).
@@ -154,6 +155,7 @@ Cliquez sur **Connexion Twitch** en haut à droite. Les identifiants sont chiffr
 - [x] Priorité Watch Streak (prêt temporaire d'un slot non-Drops pendant 7 min par session de live)
 - [x] Détecteur de giveaways IRC par fenêtre glissante, blacklist éditable, notifications Windows cliquables et auto-envoi optionnel avec jitter
 - [x] Intégration System Tray basse consommation (destruction WebView2 sur fermeture) et autostart Windows
+- [x] Support natif bilingue Anglais / Français (UI, System Tray, notifications Windows & logs)
 - [ ] Profils / listes de chaînes commutables
 - [ ] Statistiques avancées et historiques détaillés par chaîne
 - [ ] Thèmes et personnalisation de l'interface

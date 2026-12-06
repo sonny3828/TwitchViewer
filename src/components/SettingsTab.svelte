@@ -2,8 +2,10 @@
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import { i18n, t } from "../i18n/index.svelte";
   import type {
     GiveawayConfig,
+    LanguageSetting,
     SystemConfig,
     WatchingConfig,
   } from "../lib/types";
@@ -15,12 +17,23 @@
   let simCommand = $state("!giveaway");
   let simulating = $state(false);
 
+  async function changeLanguage(language: LanguageSetting) {
+    try {
+      const resolved = await api.setLanguage(language);
+      i18n.setLanguage(resolved);
+      await appStore.refresh();
+      appStore.notify(t("settings.toast.language_saved"));
+    } catch (e) {
+      appStore.setError(e);
+    }
+  }
+
   async function patchSystem(patch: Partial<SystemConfig>) {
     if (!snapshot) return;
     try {
       await api.updateSystemConfig({ ...snapshot.config.system, ...patch });
       await appStore.refresh();
-      appStore.notify("Paramètres système enregistrés.");
+      appStore.notify(t("settings.toast.system_saved"));
     } catch (e) {
       appStore.setError(e);
     }
@@ -30,7 +43,7 @@
     if (!snapshot) return;
     try {
       await api.updateWatchingConfig({ ...snapshot.config.watching, ...patch });
-      appStore.notify("Paramètres 2 couches enregistrés.");
+      appStore.notify(t("settings.toast.watching_saved"));
     } catch (e) {
       appStore.setError(e);
     }
@@ -43,7 +56,7 @@
         ...snapshot.config.giveaways,
         ...patch,
       });
-      appStore.notify("Paramètres giveaways enregistrés.");
+      appStore.notify(t("settings.toast.giveaways_saved"));
     } catch (e) {
       appStore.setError(e);
     }
@@ -90,7 +103,7 @@
       });
       if (path) {
         await api.exportConfigJson(path);
-        appStore.notify(`Configuration exportée : ${path}`);
+        appStore.notify(t("settings.toast.exported", { path }));
       }
     } catch (e) {
       appStore.setError(e);
@@ -106,7 +119,7 @@
       if (typeof path === "string") {
         await api.importConfigJson(path);
         await appStore.refresh();
-        appStore.notify("Configuration JSON importée avec succès.");
+        appStore.notify(t("settings.toast.imported"));
       }
     } catch (e) {
       appStore.setError(e);
@@ -116,16 +129,32 @@
 
 {#if snapshot}
   <section class="settings-tab">
-    <!-- 1. Système -->
+    <!-- 1. Language, System & Tray -->
     <div class="card">
-      <h2>Système &amp; System Tray</h2>
+      <h2>{t("settings.system.title")}</h2>
+
+      <div class="field-row lang-row">
+        <label>
+          <span>{t("settings.language.label")}</span>
+          <select
+            value={snapshot.config.system.language}
+            onchange={(e) =>
+              changeLanguage(e.currentTarget.value as LanguageSetting)}
+          >
+            <option value="auto">{t("settings.language.auto")}</option>
+            <option value="en">{t("settings.language.en")}</option>
+            <option value="fr">{t("settings.language.fr")}</option>
+          </select>
+        </label>
+      </div>
+
       <label class="toggle">
         <input
           type="checkbox"
           checked={snapshot.config.system.autostart}
           onchange={(e) => patchSystem({ autostart: e.currentTarget.checked })}
         />
-        <span>Lancer TwitchViewer au démarrage de Windows</span>
+        <span>{t("settings.system.autostart")}</span>
       </label>
       <label class="toggle">
         <input
@@ -134,7 +163,7 @@
           onchange={(e) =>
             patchSystem({ start_minimized_to_tray: e.currentTarget.checked })}
         />
-        <span>Démarrer minimisé dans le System Tray (0 Mo WebView au démarrage)</span>
+        <span>{t("settings.system.start_min")}</span>
       </label>
       <label class="toggle">
         <input
@@ -143,21 +172,21 @@
           onchange={(e) =>
             patchSystem({ close_to_tray: e.currentTarget.checked })}
         />
-        <span>Cliquer sur la croix (X) détruit la WebView et laisse le moteur dans le System Tray</span>
+        <span>{t("settings.system.close_tray")}</span>
       </label>
     </div>
 
-    <!-- 2. Architecture 2 niveaux (Visionnage Actif + Présence Chat IRC) -->
+    <!-- 2. 2-Tier Architecture -->
     <div class="card">
-      <h2>Architecture multi-chaînes à 2 niveaux &amp; Récolte</h2>
+      <h2>{t("settings.watching.title")}</h2>
       <p class="sub">
-        <strong>Couche 1 (Visionnage Actif — Spade)</strong> : plafonnée à 2 slots simultanés (limite serveur Twitch pour les points de chaîne, 1 campagne Drops active à la fois).<br />
-        <strong>Couche 2 (Présence Chat IRC multiplexée)</strong> : rejoint <strong>toutes</strong> les chaînes en ligne activées sans limite de 2 slots pour accumuler le watchtime des bots tiers (StreamElements, Wizebot, Streamlabs…) et détecter les giveaways.
+        {t("settings.watching.desc_tier1")}<br />
+        {t("settings.watching.desc_tier2")}
       </p>
 
       <div class="field-row">
         <label>
-          <span>Couche 1 — Slots de visionnage actif (Spade, max 2)</span>
+          <span>{t("settings.watching.slots_label")}</span>
           <select
             value={String(snapshot.config.watching.max_active_watching_slots)}
             onchange={(e) =>
@@ -165,13 +194,13 @@
                 max_active_watching_slots: Number(e.currentTarget.value) || 2,
               })}
           >
-            <option value="2">2 slots simultanés (Recommandé — limite Twitch)</option>
-            <option value="1">1 slot simultané</option>
+            <option value="2">{t("settings.watching.slots_2")}</option>
+            <option value="1">{t("settings.watching.slots_1")}</option>
           </select>
         </label>
 
         <label>
-          <span>Rafraîchissement points hors ligne (secondes)</span>
+          <span>{t("settings.watching.offline_refresh")}</span>
           <input
             type="number"
             min="60"
@@ -188,7 +217,7 @@
         </label>
 
         <label>
-          <span>Polling secours statuts live (secondes)</span>
+          <span>{t("settings.watching.live_poll")}</span>
           <input
             type="number"
             min="30"
@@ -215,7 +244,7 @@
                 irc_chat_presence_enabled: e.currentTarget.checked,
               })}
           />
-          <span>Couche 2 — Présence Chat IRC sur toutes les chaînes en ligne (watchtime bots tiers)</span>
+          <span>{t("settings.watching.irc_presence")}</span>
         </label>
 
         <label class="toggle">
@@ -227,7 +256,7 @@
                 prioritize_active_drops: e.currentTarget.checked,
               })}
           />
-          <span>Prioriser 1 chaîne avec campagne Twitch Drops active</span>
+          <span>{t("settings.watching.prio_drops")}</span>
         </label>
 
         <label class="toggle">
@@ -239,7 +268,7 @@
                 prioritize_watch_streaks: e.currentTarget.checked,
               })}
           />
-          <span>Priorité Watch Streak (prêt d'un slot 7 min par live pour valider +300/+450 pts)</span>
+          <span>{t("settings.watching.prio_streak")}</span>
         </label>
 
         <label class="toggle">
@@ -251,7 +280,7 @@
                 auto_claim_bonus_chests: e.currentTarget.checked,
               })}
           />
-          <span>Auto-claim des coffres bonus (+50 pts)</span>
+          <span>{t("settings.watching.auto_bonus")}</span>
         </label>
 
         <label class="toggle">
@@ -261,7 +290,7 @@
             onchange={(e) =>
               patchWatching({ auto_claim_drops: e.currentTarget.checked })}
           />
-          <span>Auto-claim des Twitch Drops à 100 %</span>
+          <span>{t("settings.watching.auto_drops")}</span>
         </label>
 
         <label class="toggle">
@@ -271,7 +300,7 @@
             onchange={(e) =>
               patchWatching({ auto_join_raids: e.currentTarget.checked })}
           />
-          <span>Participation automatique aux Raids</span>
+          <span>{t("settings.watching.auto_raids")}</span>
         </label>
 
         <label class="toggle">
@@ -281,14 +310,14 @@
             onchange={(e) =>
               patchWatching({ auto_claim_moments: e.currentTarget.checked })}
           />
-          <span>Réclamation automatique des Moments</span>
+          <span>{t("settings.watching.auto_moments")}</span>
         </label>
       </div>
     </div>
 
-    <!-- 3. Giveaways & Notifications Windows -->
+    <!-- 3. Giveaways & Windows Notifications -->
     <div class="card">
-      <h2>Détection Giveaways (Chat IRC) &amp; Notifications Windows</h2>
+      <h2>{t("settings.gw.title")}</h2>
 
       <div class="toggle-grid">
         <label class="toggle">
@@ -298,7 +327,7 @@
             onchange={(e) =>
               patchGiveaways({ enabled: e.currentTarget.checked })}
           />
-          <span>Activer la détection de giveaways (fenêtre glissante)</span>
+          <span>{t("settings.gw.enabled")}</span>
         </label>
 
         <label class="toggle">
@@ -308,7 +337,7 @@
             onchange={(e) =>
               patchGiveaways({ auto_send_global: e.currentTarget.checked })}
           />
-          <span>Auto-envoyer la commande détectée (global — désactivé par défaut)</span>
+          <span>{t("settings.gw.auto_send")}</span>
         </label>
 
         <label class="toggle">
@@ -320,7 +349,7 @@
                 windows_notifications: e.currentTarget.checked,
               })}
           />
-          <span>Notifications Windows natives cliquables (ouvre twitch.tv/&lt;chaine&gt;)</span>
+          <span>{t("settings.gw.win_notifs")}</span>
         </label>
 
         <label class="toggle">
@@ -332,13 +361,13 @@
                 detect_exact_short_keywords: e.currentTarget.checked,
               })}
           />
-          <span>Avancé : détecter aussi des mots-clés courts répétés sans préfixe</span>
+          <span>{t("settings.gw.exact_kw")}</span>
         </label>
       </div>
 
       <div class="field-row">
         <label>
-          <span>Préfixe commande</span>
+          <span>{t("settings.gw.prefix")}</span>
           <input
             type="text"
             maxlength="3"
@@ -351,7 +380,7 @@
         </label>
 
         <label>
-          <span>Seuil utilisateurs uniques (X)</span>
+          <span>{t("settings.gw.threshold")}</span>
           <input
             type="number"
             min="2"
@@ -365,7 +394,7 @@
         </label>
 
         <label>
-          <span>Fenêtre glissante (sec)</span>
+          <span>{t("settings.gw.window")}</span>
           <input
             type="number"
             min="5"
@@ -379,7 +408,7 @@
         </label>
 
         <label>
-          <span>Cooldown par commande (min)</span>
+          <span>{t("settings.gw.cooldown")}</span>
           <input
             type="number"
             min="1"
@@ -393,7 +422,7 @@
         </label>
 
         <label>
-          <span>Jitter min (ms)</span>
+          <span>{t("settings.gw.jitter_min")}</span>
           <input
             type="number"
             min="500"
@@ -408,7 +437,7 @@
         </label>
 
         <label>
-          <span>Jitter max (ms)</span>
+          <span>{t("settings.gw.jitter_max")}</span>
           <input
             type="number"
             min="500"
@@ -425,31 +454,46 @@
 
       <div class="sim-box">
         <span class="sub">
-          <strong>Tester la détection &amp; la notification Windows</strong> (injecte {snapshot.config.giveaways.min_unique_users} utilisateurs uniques simulés dans le détecteur réel, respecte la blacklist, sans envoyer de message IRC) :
+          <strong>{t("settings.gw.sim_title")}</strong>
+          {t("settings.gw.sim_desc", {
+            count: snapshot.config.giveaways.min_unique_users,
+          })}
         </span>
         <div class="sim-row">
-          <input type="text" placeholder="Chaîne" bind:value={simChannel} />
-          <input type="text" placeholder="Commande ex: !giveaway" bind:value={simCommand} />
+          <input
+            type="text"
+            placeholder={t("settings.gw.sim_channel")}
+            bind:value={simChannel}
+          />
+          <input
+            type="text"
+            placeholder={t("settings.gw.sim_command")}
+            bind:value={simCommand}
+          />
           <button
             class="primary"
             disabled={simulating}
             onclick={runGiveawaySimulation}
           >
-            {simulating ? "Simulation..." : "Simuler détection + Notification"}
+            {simulating ? t("settings.gw.sim_busy") : t("settings.gw.sim_btn")}
           </button>
         </div>
       </div>
 
       <div class="blacklist-block">
-        <span class="sub">Blacklist des commandes ignorées ({snapshot.config.giveaways.blacklist.length})</span>
+        <span class="sub">
+          {t("settings.gw.blacklist_title", {
+            count: snapshot.config.giveaways.blacklist.length,
+          })}
+        </span>
         <div class="bl-add">
           <input
             type="text"
-            placeholder="Ajouter ex: !songrequest"
+            placeholder={t("settings.gw.blacklist_placeholder")}
             bind:value={newBlacklistItem}
             onkeydown={(e) => e.key === "Enter" && addBlacklistCmd()}
           />
-          <button onclick={addBlacklistCmd}>Ajouter</button>
+          <button onclick={addBlacklistCmd}>{t("settings.gw.blacklist_add")}</button>
         </div>
         <div class="tag-list">
           {#each snapshot.config.giveaways.blacklist as cmd (cmd)}
@@ -462,15 +506,13 @@
       </div>
     </div>
 
-    <!-- 4. Configuration JSON -->
+    <!-- 4. JSON Configuration -->
     <div class="card">
-      <h2>Import / Export de la configuration</h2>
-      <p class="sub">
-        Exporte ou importe toute la configuration (chaînes, priorités, réglages giveaways &amp; blacklist) au format JSON. Les identifiants OAuth stockés dans le Coffre Windows ne sont jamais inclus dans l'export.
-      </p>
+      <h2>{t("settings.json.title")}</h2>
+      <p class="sub">{t("settings.json.desc")}</p>
       <div class="btn-row">
-        <button class="primary" onclick={exportConfig}>Exporter en JSON</button>
-        <button onclick={importConfig}>Importer depuis JSON</button>
+        <button class="primary" onclick={exportConfig}>{t("settings.json.export")}</button>
+        <button onclick={importConfig}>{t("settings.json.import")}</button>
       </div>
     </div>
   </section>
@@ -524,6 +566,10 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
     gap: 10px;
+  }
+
+  .lang-row {
+    max-width: 260px;
   }
 
   .field-row label {

@@ -2,6 +2,7 @@ use chrono::Utc;
 use tauri::{AppHandle, State};
 
 use crate::error::{AppError, AppResult};
+use crate::i18n;
 use crate::models::config::{ChannelConfig, GiveawayConfig, WatchGoalConfig, WatchingConfig};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
@@ -15,11 +16,10 @@ pub async fn add_channel(
     state: State<'_, AppState>,
     login: String,
 ) -> AppResult<ChannelConfig> {
+    let lang = state.lang();
     let clean = login.trim().trim_start_matches('@').to_lowercase();
     if clean.is_empty() {
-        return Err(AppError::InvalidConfig(
-            "Le pseudo Twitch ne peut pas être vide.".to_string(),
-        ));
+        return Err(AppError::InvalidConfig(i18n::err_empty_channel_login(lang)));
     }
 
     let session = state
@@ -27,7 +27,7 @@ pub async fn add_channel(
         .read()
         .await
         .clone()
-        .ok_or_else(|| AppError::Auth("Connecte-toi d'abord à ton compte Twitch.".to_string()))?;
+        .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
     {
         let cfg = state.config.read().await;
@@ -36,8 +36,8 @@ pub async fn add_channel(
             .iter()
             .any(|c| c.login.eq_ignore_ascii_case(&clean))
         {
-            return Err(AppError::InvalidConfig(format!(
-                "La chaîne '{clean}' est déjà dans ta liste."
+            return Err(AppError::InvalidConfig(i18n::err_channel_already_exists(
+                lang, &clean,
             )));
         }
     }
@@ -124,7 +124,7 @@ pub async fn add_channel(
         timestamp: Utc::now(),
         category: LogCategory::System,
         channel_login: Some(new_channel.login.clone()),
-        message: format!("Chaîne ajoutée : {}", new_channel.display_name),
+        message: i18n::log_channel_added(lang, &new_channel.display_name),
         giveaway_command: None,
         giveaway_auto_sent: None,
     };
@@ -165,12 +165,13 @@ pub async fn remove_channel(
     }
 
     if let Some(login) = removed_login {
+        let lang = state.lang();
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
             category: LogCategory::System,
             channel_login: Some(login.clone()),
-            message: format!("Chaîne supprimée : {login}"),
+            message: i18n::log_channel_removed(lang, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
         };
@@ -223,13 +224,14 @@ pub async fn update_channel_settings(
     watch_goal: Option<Option<WatchGoalConfig>>,
     reset_watch_goal_progress: Option<bool>,
 ) -> AppResult<ChannelConfig> {
+    let lang = state.lang();
     let updated = {
         let mut cfg = state.config.write().await;
         let ch = cfg
             .channels
             .iter_mut()
             .find(|c| c.channel_id == channel_id)
-            .ok_or_else(|| AppError::InvalidConfig("Chaîne introuvable.".to_string()))?;
+            .ok_or_else(|| AppError::InvalidConfig(i18n::err_channel_not_found(lang)))?;
 
         if let Some(v) = enabled {
             ch.enabled = v;
@@ -305,12 +307,13 @@ pub async fn refresh_all_channels_now(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<usize> {
+    let lang = state.lang();
     let session = state
         .session
         .read()
         .await
         .clone()
-        .ok_or_else(|| AppError::Auth("Non connecté à Twitch.".to_string()))?;
+        .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
     let logins: Vec<String> = state
         .config
@@ -383,12 +386,13 @@ pub async fn refresh_drops_now(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<usize> {
+    let lang = state.lang();
     let session = state
         .session
         .read()
         .await
         .clone()
-        .ok_or_else(|| AppError::Auth("Non connecté à Twitch.".to_string()))?;
+        .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
     let count = crate::engine::refresh_drops_and_autoclaim(&app, &session).await;
     Ok(count)
@@ -400,12 +404,13 @@ pub async fn claim_drop_now(
     state: State<'_, AppState>,
     drop_instance_id: String,
 ) -> AppResult<bool> {
+    let lang = state.lang();
     let session = state
         .session
         .read()
         .await
         .clone()
-        .ok_or_else(|| AppError::Auth("Non connecté à Twitch.".to_string()))?;
+        .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
     let claimed = state
         .gql

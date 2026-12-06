@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Ajouts
 - **Timer de visionnage par chaîne zéro-overhead** : le backend Rust stocke uniquement des timestamps Unix légers (`watching_since`, `irc_since`) et les secondes cumulées de session (aucun ticker par seconde en veille dans le System Tray) ; l'interface calcule et affiche en direct la durée écoulée (`14m 20s` / `01:14:20`) séparément pour le Visionnage actif et la Présence chat IRC uniquement lorsque la fenêtre est ouverte.
 - Commande Tauri dédiée `get_logs`, filtre **Système** dans l'onglet Logs et journaux diagnostiques clairs pour le démarrage/arrêt des slots actifs, les heartbeats Spade `minute-watched` (`HTTP 204` ou erreur détaillée) et les variations de points de chaîne GraphQL (`+X pts`).
@@ -32,8 +34,6 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Remplacement du champ déprécié `stream.tags` par `stream.freeformTags` dans les requêtes GraphQL batchées.
 - Ajout d'une frame Hermes v1 dédiée `authenticate` après `welcome` avant les abonnements aux topics utilisateur authentifiés (`community-points-user-v1`, `user-drop-events`) pour fiabiliser la réception temps réel des coffres bonus et gains de points.
 
----
-
 ## [1.0.0] - 2026-12-06
 
 ### Ajouts
@@ -48,5 +48,6 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sonny3828/TwitchViewer/releases/tag/v1.0.0

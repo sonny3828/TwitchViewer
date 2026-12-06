@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Added
 - **Zero-overhead per-channel watch timer**: backend stores only lightweight Unix timestamps (`watching_since`, `irc_since`) and accumulated session seconds (0 background per-second timers in System Tray); the UI renders live elapsed durations (`14m 20s` / `01:14:20`) separately for Active Watching and IRC Chat Presence only while the window is open.
 - Dedicated `get_logs` Tauri command, **System** log filter tab, and diagnostic engine logs for active slot start/stop, Spade `minute-watched` heartbeats (`HTTP 204` or detailed error), and GraphQL points balance deltas (`+X pts`).
@@ -23,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bilingual project documentation and workflow (`README.md` / `README.fr.md`, `CHANGELOG.md` / `CHANGELOG.fr.md`, `AGENTS.md`, bilingual `LICENSE`, and changelog-driven GitHub Actions release notes).
 
 ### Changed
-- Bonus chest auto-claim logs now use the unified format `[Bonus] +50 pts réclamés sur <channel>`, and claim failures are surfaced directly in the Logs tab.
+- Bonus chest auto-claim logs now use the unified format `[Bonus] +50 pts claimed on <channel>`, and claim failures are surfaced directly in the Logs tab.
 - License updated to bilingual **All Rights Reserved** (public source for transparency and personal use only; copying, modification, redistribution, commercial use, and resale strictly prohibited).
 
 ### Fixed
@@ -31,8 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Critical Spade URL discovery bug**: `spade.rs` previously matched the JavaScript reference `window.__twilightSettings.spade_url` inside Twitch HTML and cached `https://gql.twitch.tv/gql` as the Spade endpoint, causing all `minute-watched` heartbeats to fail silently (`HTTP 400`) and stalling channel points. Extraction now strictly matches JSON `"spade_url":"https://..."` inside `settings.<hash>.js` (resolving `https://spade.twitch.tv/track`, `HTTP 204`), rejects `gql.twitch.tv`, clears cache on any non-2xx error, and surfaces all Spade/GraphQL errors in the Logs tab.
 - Replaced deprecated `stream.tags` with `stream.freeformTags` in batched GraphQL channel queries.
 - Added an explicit Hermes v1 `authenticate` frame after `welcome` before subscribing to authenticated user topics (`community-points-user-v1`, `user-drop-events`) to improve real-time bonus chest and points event delivery.
-
----
 
 ## [1.0.0] - 2026-12-06
 
@@ -48,5 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sonny3828/TwitchViewer/releases/tag/v1.0.0

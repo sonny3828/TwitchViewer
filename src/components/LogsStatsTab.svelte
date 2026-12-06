@@ -1,10 +1,15 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
   import type { LogCategory } from "../lib/types";
 
   let categoryFilter = $state<"all" | LogCategory>("all");
+
+  onMount(() => {
+    appStore.refreshLogs();
+  });
 
   const snapshot = $derived(appStore.snapshot);
   const todayKey = new Date().toISOString().slice(0, 10);
@@ -142,6 +147,9 @@
         </button>
         <button class:active={categoryFilter === "live_status"} onclick={() => (categoryFilter = "live_status")}>
           {t("logs.filter.live")}
+        </button>
+        <button class:active={categoryFilter === "system"} onclick={() => (categoryFilter = "system")}>
+          {t("logs.filter.system")}
         </button>
         <button class:active={categoryFilter === "error"} onclick={() => (categoryFilter = "error")}>
           {t("logs.filter.error")}

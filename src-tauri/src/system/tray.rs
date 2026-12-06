@@ -135,7 +135,16 @@ pub fn ensure_main_window(app: &AppHandle) -> AppResult<()> {
     }
 
     let state = app.state::<AppState>();
-    state.webview_reopen_count.fetch_add(1, Ordering::Relaxed);
+    let reopen_num = state.webview_reopen_count.fetch_add(1, Ordering::Relaxed);
+
+    // On window reopen from System Tray, immediately refresh active channel points
+    // and bonus chests in the background so the UI shows up-to-date balances right away.
+    if reopen_num >= 1 {
+        let app_refresh = app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::engine::run_active_bonus_chest_fallback(&app_refresh).await;
+        });
+    }
 
     let window = WebviewWindowBuilder::new(
         app,

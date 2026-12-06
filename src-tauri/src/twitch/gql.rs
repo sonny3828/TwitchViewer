@@ -149,9 +149,8 @@ impl TwitchGqlClient {
                         id
                         name
                     }
-                    tags {
-                        id
-                        localizedName
+                    freeformTags {
+                        name
                     }
                 }
                 channel {
@@ -217,17 +216,13 @@ impl TwitchGqlClient {
                 let game_name = game.and_then(|g| str_field(g, "name"));
 
                 let has_drops_tag = stream
-                    .and_then(|s| s.get("tags"))
+                    .and_then(|s| s.get("freeformTags"))
                     .and_then(Value::as_array)
                     .map(|tags| {
                         tags.iter().any(|t| {
-                            let id_match = str_field(t, "id")
-                                .map(|tid| tid == "c2542d6d-cd10-4532-919b-3d19f30a768b")
-                                .unwrap_or(false);
-                            let name_match = str_field(t, "localizedName")
+                            str_field(t, "name")
                                 .map(|n| n.to_lowercase().contains("drop"))
-                                .unwrap_or(false);
-                            id_match || name_match
+                                .unwrap_or(false)
                         })
                     })
                     .unwrap_or(false);

@@ -8,6 +8,7 @@ import type {
   DevicePollResult,
   GiveawayConfig,
   LanguageSetting,
+  LogEntry,
   MemoryMetrics,
   ResolvedLanguage,
   SystemConfig,
@@ -18,6 +19,7 @@ import type {
 export const api = {
   // System & Lifecycle
   getFullSnapshot: () => invoke<AppSnapshot>("get_full_snapshot"),
+  getLogs: () => invoke<LogEntry[]>("get_logs"),
   getMemoryMetrics: () => invoke<MemoryMetrics>("get_memory_metrics"),
   setPaused: (paused: boolean) => invoke<boolean>("set_paused", { paused }),
   setLanguage: (language: LanguageSetting) =>

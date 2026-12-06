@@ -322,6 +322,48 @@ pub fn log_gql_sync_error(lang: Lang, err: &str) -> String {
     }
 }
 
+pub fn log_slot_started(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("[Watching] Active slot started on {login}."),
+        Lang::Fr => format!("[Visionnage] Slot actif démarré sur {login}."),
+    }
+}
+
+pub fn log_slot_stopped(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("[Watching] Active slot stopped on {login}."),
+        Lang::Fr => format!("[Visionnage] Slot actif arrêté sur {login}."),
+    }
+}
+
+pub fn log_spade_ok(lang: Lang, login: &str, status_code: u16) -> String {
+    match lang {
+        Lang::En => format!("[Spade] minute-watched heartbeat sent for {login} (HTTP {status_code})."),
+        Lang::Fr => format!("[Spade] Heartbeat minute-watched envoyé sur {login} (HTTP {status_code})."),
+    }
+}
+
+pub fn log_spade_error(lang: Lang, login: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Spade] minute-watched failed for {login}: {err}"),
+        Lang::Fr => format!("[Spade] Échec minute-watched sur {login} : {err}"),
+    }
+}
+
+pub fn log_points_gql_delta(lang: Lang, login: &str, delta: u64, balance: u64) -> String {
+    match lang {
+        Lang::En => format!("[Points] +{delta} pts on {login} (GraphQL sync) — Balance: {balance} pts"),
+        Lang::Fr => format!("[Points] +{delta} pts sur {login} (synchro GraphQL) — Solde : {balance} pts"),
+    }
+}
+
+pub fn log_bonus_poll_error(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Points] Active channels points/bonus refresh error: {err}"),
+        Lang::Fr => format!("[Points] Erreur rafraîchissement points/bonus actifs : {err}"),
+    }
+}
+
 pub fn log_points_earned(lang: Lang, delta: i64, login: &str, reason: &str, balance: u64) -> String {
     match lang {
         Lang::En => format!("+{delta} pts on {login} ({reason}) — Balance: {balance} pts"),

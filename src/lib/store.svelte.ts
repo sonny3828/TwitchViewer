@@ -53,8 +53,18 @@ class AppStore {
     }, 150);
   }
 
+  async refreshLogs() {
+    if (!this.snapshot) return;
+    try {
+      this.snapshot.logs = await api.getLogs();
+    } catch {
+      // ignore transient error
+    }
+  }
+
   async init() {
     await this.refresh();
+    await this.refreshLogs();
 
     this.unlisteners.push(
       await listen("tv://state-changed", () => {

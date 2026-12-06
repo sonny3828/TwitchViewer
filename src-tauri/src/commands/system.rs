@@ -51,6 +51,11 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
 }
 
 #[tauri::command]
+pub async fn get_logs(state: State<'_, AppState>) -> AppResult<Vec<LogEntry>> {
+    Ok(state.logs.read().await.iter().cloned().collect())
+}
+
+#[tauri::command]
 pub async fn get_memory_metrics() -> AppResult<MemoryMetrics> {
     Ok(current_process_memory())
 }

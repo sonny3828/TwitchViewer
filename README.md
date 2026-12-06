@@ -41,7 +41,7 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 - **Tier 2 — Multiplexed IRC Chat Presence**: a **single IRC WebSocket connection** (`wss://irc-ws.chat.twitch.tv:443`) issues `JOIN` for **all enabled live channels** in your list (no 2-slot cap) so third-party bots (**StreamElements**, **Wizebot**, **Streamlabs**…) accumulate watchtime/uptime, and automatically sends `PART` as soon as channels go offline. No chat history is retained in memory.
 
 ### Real-Time Monitoring & Offline Points
-- Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and session watch duration.
+- Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and **zero-overhead live watch timers** (`14m 20s` / `01:14:20`, distinguishing Active Watching vs. IRC Chat Presence, computed purely in the UI from Rust Unix timestamps).
 - **Channel points balance displayed permanently, including for offline channels**, alongside session gains (`+450 pts`).
 - Optional per-channel watch-time goals (notify only, or notify and automatically switch to the next priority channel).
 

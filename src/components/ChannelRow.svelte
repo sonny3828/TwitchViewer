@@ -13,6 +13,7 @@
     channel: ChannelConfig;
     runtime: ChannelRuntimeState | undefined;
     globalAutoSend: boolean;
+    nowSec: number;
     index: number;
     total: number;
     onMove: (from: number, to: number) => void;
@@ -25,6 +26,7 @@
     channel,
     runtime,
     globalAutoSend,
+    nowSec,
     index,
     total,
     onMove,
@@ -46,6 +48,36 @@
       ? globalAutoSend
       : channel.giveaway_auto_send,
   );
+
+  const activeWatchSecs = $derived.by(() => {
+    if (!isLive || !runtime) return 0;
+    const base = runtime.watching_accumulated_secs ?? 0;
+    const live =
+      runtime.watching_since !== null
+        ? Math.max(0, nowSec - runtime.watching_since)
+        : 0;
+    return base + live;
+  });
+
+  const ircPresenceSecs = $derived.by(() => {
+    if (!isLive || !runtime) return 0;
+    const base = runtime.irc_accumulated_secs ?? 0;
+    const live =
+      runtime.irc_since !== null ? Math.max(0, nowSec - runtime.irc_since) : 0;
+    return base + live;
+  });
+
+  function formatElapsed(totalSecs: number): string {
+    const s = Math.max(0, Math.floor(totalSecs));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    if (hrs > 0) {
+      return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+    }
+    return `${mins}m ${pad(secs)}s`;
+  }
 
   function autoSendLabel(): string {
     if (channel.giveaway_auto_send === null) {
@@ -230,8 +262,15 @@
           {#if runtime?.viewer_count != null}
             <span>{t("channel.meta.viewers", { count: formatNumber(runtime.viewer_count) })}</span>
           {/if}
-          {#if (runtime?.session_watched_minutes ?? 0) > 0}
-            <span>• {t("channel.meta.session", { mins: runtime?.session_watched_minutes ?? 0 })}</span>
+          {#if activeWatchSecs > 0 || isWatching}
+            <span class="timer-pill timer-watch">
+              ⏱ {t("channel.timer.watching", { time: formatElapsed(activeWatchSecs) })}
+            </span>
+          {/if}
+          {#if ircPresenceSecs > 0 || runtime?.irc_joined}
+            <span class="timer-pill timer-chat">
+              💬 {t("channel.timer.chat", { time: formatElapsed(ircPresenceSecs) })}
+            </span>
           {/if}
           {#if channel.watch_goal}
             <span>
@@ -507,8 +546,28 @@
     font-size: 11px;
     color: var(--text-muted);
     display: flex;
+    align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+  }
+
+  .timer-pill {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .timer-watch {
+    color: #d8b4fe;
+    border-color: rgba(145, 70, 255, 0.5);
+  }
+
+  .timer-chat {
+    color: #7dd3fc;
+    border-color: rgba(56, 189, 248, 0.45);
   }
 
   .offline-text {

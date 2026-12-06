@@ -41,7 +41,7 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 - **Couche 2 — Présence chat IRC multiplexée** : une **unique connexion WebSocket IRC** (`wss://irc-ws.chat.twitch.tv:443`) effectue un `JOIN` sur **toutes les chaînes en ligne activées** dans votre liste (sans limite de 2 slots) pour accumuler le watchtime/uptime des bots tiers (**StreamElements**, **Wizebot**, **Streamlabs**…), puis un `PART` automatique dès qu'elles passent hors ligne. Aucun historique de messages n'est conservé en mémoire.
 
 ### Monitoring en temps réel & points hors ligne
-- Pastille de statut **En ligne** (verte) / **Hors ligne** (rouge), catégorie, titre, nombre de viewers et durée de session.
+- Pastille de statut **En ligne** (verte) / **Hors ligne** (rouge), catégorie, titre, nombre de viewers et **timers de visionnage en direct zéro-overhead** (`14m 20s` / `01:14:20`, distinguant Visionnage actif et Présence chat IRC, calculés côté UI uniquement à partir de timestamps Unix Rust).
 - **Compteur de points de chaîne affiché en permanence**, **y compris pour les chaînes hors ligne**, avec affichage du gain de session (`+450 pts`).
 - Objectifs de temps de visionnage configurables par chaîne (notification ou notification + bascule automatique vers la chaîne suivante).
 

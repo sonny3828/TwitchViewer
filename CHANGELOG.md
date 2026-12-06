@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Zero-overhead per-channel watch timer**: backend stores only lightweight Unix timestamps (`watching_since`, `irc_since`) and accumulated session seconds (0 background per-second timers in System Tray); the UI renders live elapsed durations (`14m 20s` / `01:14:20`) separately for Active Watching and IRC Chat Presence only while the window is open.
+- Dedicated `get_logs` Tauri command, **System** log filter tab, and diagnostic engine logs for active slot start/stop, Spade `minute-watched` heartbeats (`HTTP 204` or detailed error), and GraphQL points balance deltas (`+X pts`).
+- Automatic active-channel points & bonus chest GraphQL refresh triggered immediately whenever the window is reopened from the System Tray.
 - **Built-in English / French (EN / FR) localization**: automatic Windows OS locale detection (`auto`, `en`, `fr`) with an instant Language switcher in Settings (zero restart required), zero-dependency typed frontend dictionaries (`src/i18n/`), and zero-overhead Rust backend i18n (`src-tauri/src/i18n.rs`) covering 100% of the UI, System Tray menu & tooltip, native clickable Windows Toast notifications, activity logs, and error messages.
 - **Watch Streak Priority** (`prioritize_watch_streaks`, enabled by default in Settings): when all active Spade slots are occupied and another enabled channel goes live, the scheduler temporarily lends 1 non-Drops slot for **7 minutes** (once per live broadcast session) to validate its Twitch Watch Streak (+300 to +450 pts), then automatically restores the slot to the previous priority channel without ever interrupting an active Twitch Drop.
 - Live `Watch Streak (X/7 min)` badge on channel rows while a Watch Streak slot loan is in progress.
@@ -24,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - License updated to bilingual **All Rights Reserved** (public source for transparency and personal use only; copying, modification, redistribution, commercial use, and resale strictly prohibited).
 
 ### Fixed
+- **Critical Spade URL discovery bug**: `spade.rs` previously matched the JavaScript reference `window.__twilightSettings.spade_url` inside Twitch HTML and cached `https://gql.twitch.tv/gql` as the Spade endpoint, causing all `minute-watched` heartbeats to fail silently (`HTTP 400`) and stalling channel points. Extraction now strictly matches JSON `"spade_url":"https://..."` inside `settings.<hash>.js` (resolving `https://spade.twitch.tv/track`, `HTTP 204`), rejects `gql.twitch.tv`, clears cache on any non-2xx error, and surfaces all Spade/GraphQL errors in the Logs tab.
+- Replaced deprecated `stream.tags` with `stream.freeformTags` in batched GraphQL channel queries.
 - Added an explicit Hermes v1 `authenticate` frame after `welcome` before subscribing to authenticated user topics (`community-points-user-v1`, `user-drop-events`) to improve real-time bonus chest and points event delivery.
 
 ---

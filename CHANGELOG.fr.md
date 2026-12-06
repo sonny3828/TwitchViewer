@@ -12,6 +12,9 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Ajouts
+- **Timer de visionnage par chaîne zéro-overhead** : le backend Rust stocke uniquement des timestamps Unix légers (`watching_since`, `irc_since`) et les secondes cumulées de session (aucun ticker par seconde en veille dans le System Tray) ; l'interface calcule et affiche en direct la durée écoulée (`14m 20s` / `01:14:20`) séparément pour le Visionnage actif et la Présence chat IRC uniquement lorsque la fenêtre est ouverte.
+- Commande Tauri dédiée `get_logs`, filtre **Système** dans l'onglet Logs et journaux diagnostiques clairs pour le démarrage/arrêt des slots actifs, les heartbeats Spade `minute-watched` (`HTTP 204` ou erreur détaillée) et les variations de points de chaîne GraphQL (`+X pts`).
+- Rafraîchissement GraphQL automatique des points et coffres bonus des chaînes actives dès la réouverture de la fenêtre depuis le System Tray.
 - **Traduction intégrée Anglais / Français (EN / FR)** : détection automatique de la langue Windows (`auto`, `en`, `fr`) avec sélecteur instantané dans les Paramètres (sans redémarrage), dictionnaires frontend typés sans dépendance (`src/i18n/`) et module i18n backend Rust ultra-léger (`src-tauri/src/i18n.rs`) couvrant 100 % de l'interface, le menu et l'infobulle du System Tray, les notifications Windows natives cliquables, les logs d'activité et les messages d'erreur.
 - **Priorité Watch Streak** (`prioritize_watch_streaks`, activée par défaut dans les Paramètres) : lorsque les 2 slots Spade sont déjà occupés et qu'une autre chaîne activée passe en ligne, l'ordonnanceur lui prête temporairement 1 slot non-Drops pendant **7 minutes** (une seule fois par session de live) afin de valider sa Watch Streak Twitch (+300 à +450 pts), puis rend automatiquement le slot à la chaîne prioritaire précédente sans jamais interrompre un Twitch Drop actif.
 - Badge en direct `Watch Streak (X/7 min)` sur les lignes de chaînes lorsqu'un prêt de slot Watch Streak est en cours.
@@ -24,6 +27,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Licence mise à jour en **All Rights Reserved** bilingue (code source visible uniquement à des fins de transparence et d'usage personnel ; copie, modification, redistribution, utilisation commerciale et revente strictement interdites).
 
 ### Corrections
+- **Bug critique de résolution de l'URL Spade** : `spade.rs` capturait auparavant l'expression JavaScript `window.__twilightSettings.spade_url` dans le HTML de Twitch et mettait en cache `https://gql.twitch.tv/gql` comme endpoint Spade, provoquant l'échec silencieux (`HTTP 400`) de tous les heartbeats `minute-watched` et bloquant la montée des points. L'extraction cible désormais strictement la clé JSON `"spade_url":"https://..."` dans `settings.<hash>.js` (`https://spade.twitch.tv/track`, `HTTP 204`), rejette `gql.twitch.tv`, invalide le cache sur toute erreur non-2xx et journalise toutes les erreurs Spade/GraphQL dans l'onglet Logs.
+- Remplacement du champ déprécié `stream.tags` par `stream.freeformTags` dans les requêtes GraphQL batchées.
 - Ajout d'une frame Hermes v1 dédiée `authenticate` après `welcome` avant les abonnements aux topics utilisateur authentifiés (`community-points-user-v1`, `user-drop-events`) pour fiabiliser la réception temps réel des coffres bonus et gains de points.
 
 ---

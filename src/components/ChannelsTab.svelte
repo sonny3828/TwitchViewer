@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, onDestroy } from "svelte";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { t } from "../i18n/index.svelte";
@@ -10,6 +11,21 @@
   let search = $state("");
   let filter = $state<"all" | "online" | "watching" | "chat">("all");
   let draggedIndex = $state<number | null>(null);
+  let nowSec = $state(Math.floor(Date.now() / 1000));
+  let clockTimer: number | null = null;
+
+  onMount(() => {
+    clockTimer = window.setInterval(() => {
+      nowSec = Math.floor(Date.now() / 1000);
+    }, 1000);
+  });
+
+  onDestroy(() => {
+    if (clockTimer !== null) {
+      window.clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  });
 
   const snapshot = $derived(appStore.snapshot);
   const channels = $derived(snapshot?.config.channels ?? []);
@@ -165,6 +181,7 @@
           channel={ch}
           runtime={runtimeMap[ch.channel_id]}
           globalAutoSend={snapshot.config.giveaways.auto_send_global}
+          {nowSec}
           index={realIdx}
           total={channels.length}
           onMove={moveChannel}

@@ -212,10 +212,14 @@ async fn run_batched_gql_sync(
                         });
                     }
 
-                    // Reset Watch Streak progress if a new broadcast session started or stream went offline
+                    // Reset Watch Streak & watch timer if a new broadcast session started or stream went offline
                     if !snap.is_live || entry.broadcast_id != snap.broadcast_id {
                         entry.watch_streak_watched_minutes = 0;
                         entry.watch_streak_loan_active = false;
+                        entry.watching_since = None;
+                        entry.watching_accumulated_secs = 0;
+                        entry.irc_since = None;
+                        entry.irc_accumulated_secs = 0;
                     }
 
                     entry.is_live = snap.is_live;
@@ -234,7 +238,17 @@ async fn run_batched_gql_sync(
                     if let Some(bal) = snap.points_balance {
                         if let Some(prev) = entry.points_balance {
                             if bal > prev {
-                                entry.points_session_gain += bal - prev;
+                                let delta = bal - prev;
+                                entry.points_session_gain += delta;
+                                status_logs.push(LogEntry {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    timestamp: now,
+                                    category: LogCategory::Points,
+                                    channel_login: Some(snap.login.clone()),
+                                    message: i18n::log_points_gql_delta(lang, &snap.login, delta, bal),
+                                    giveaway_command: None,
+                                    giveaway_auto_sent: None,
+                                });
                             }
                         }
                         entry.points_balance = Some(bal);
@@ -300,12 +314,9 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
     count
 }
 
-async fn run_active_bonus_chest_fallback(app: &AppHandle) {
+pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.paused.load(Ordering::Relaxed) {
-        return;
-    }
-    if !state.config.read().await.watching.auto_claim_bonus_chests {
         return;
     }
     let Some(session) = state.session.read().await.clone() else {
@@ -325,6 +336,7 @@ async fn run_active_bonus_chest_fallback(app: &AppHandle) {
         return;
     }
 
+    let lang = state.lang();
     match state
         .gql
         .fetch_active_channel_points_context(&session, &active_logins)
@@ -333,15 +345,29 @@ async fn run_active_bonus_chest_fallback(app: &AppHandle) {
         Ok(items) => {
             let now = Utc::now();
             let mut claims: Vec<(String, String)> = Vec::new();
+            let mut delta_logs: Vec<LogEntry> = Vec::new();
+            let mut total_delta: u64 = 0;
+
             {
                 let mut rt_map = state.channels_runtime.write().await;
                 let mut cache = state.cache.write().await;
-                for (ch_id, _login, balance, claim_id) in items {
+                for (ch_id, login, balance, claim_id) in items {
                     if let Some(rt) = rt_map.get_mut(&ch_id) {
                         if let Some(bal) = balance {
                             if let Some(prev) = rt.points_balance {
                                 if bal > prev {
-                                    rt.points_session_gain += bal - prev;
+                                    let delta = bal - prev;
+                                    rt.points_session_gain += delta;
+                                    total_delta += delta;
+                                    delta_logs.push(LogEntry {
+                                        id: uuid::Uuid::new_v4().to_string(),
+                                        timestamp: now,
+                                        category: LogCategory::Points,
+                                        channel_login: Some(login.clone()),
+                                        message: i18n::log_points_gql_delta(lang, &login, delta, bal),
+                                        giveaway_command: None,
+                                        giveaway_auto_sent: None,
+                                    });
                                 }
                             }
                             rt.points_balance = Some(bal);
@@ -359,12 +385,32 @@ async fn run_active_bonus_chest_fallback(app: &AppHandle) {
                 let _ = state.storage.save_state_cache(&cache);
             }
 
+            if total_delta > 0 {
+                state.record_stat(|s| s.points_earned += total_delta).await;
+            }
+            for entry in delta_logs {
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+
             for (ch_id, claim_id) in claims {
                 claim_bonus_chest_if_enabled(app, &session, &ch_id, &claim_id).await;
             }
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         Err(err) => {
             tracing::warn!("Active bonus chest GQL fallback failed: {err}");
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: None,
+                message: i18n::log_bonus_poll_error(lang, &err.to_string()),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
         }
     }
 }
@@ -402,6 +448,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         return;
     }
 
+    let lang = state.lang();
     let mut succeeded_channels: Vec<(String, String)> = Vec::new();
     for (channel_id, broadcast_id, login) in watched_targets {
         match state
@@ -409,11 +456,33 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             .send_minute_watched(&channel_id, &broadcast_id, &login, &session.user_id)
             .await
         {
-            Ok(()) => {
+            Ok(status_code) => {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_spade_ok(lang, &login, status_code),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
                 succeeded_channels.push((channel_id, login));
             }
             Err(err) => {
                 tracing::warn!("Spade heartbeat failed for {login}: {err}");
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_spade_error(lang, &login, &err.to_string()),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             }
         }
     }
@@ -572,6 +641,10 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     };
     let mut hermes_desired: HashSet<String> = HashSet::new();
     let mut newly_loaned_login: Option<String> = None;
+    let mut slot_transition_logs: Vec<LogEntry> = Vec::new();
+    let lang = state.lang();
+    let now = Utc::now();
+    let now_ts = now.timestamp();
 
     {
         let mut rt_map = state.channels_runtime.write().await;
@@ -580,20 +653,59 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                 hermes_desired.insert(ch.channel_id.clone());
             }
             if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
-                rt.is_watching = selected_slots.contains(&ch.channel_id);
+                let was_watching = rt.is_watching;
+                let now_watching = selected_slots.contains(&ch.channel_id);
+                rt.is_watching = now_watching;
+
+                if now_watching && !was_watching {
+                    rt.watching_since = Some(now_ts);
+                    slot_transition_logs.push(LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: now,
+                        category: LogCategory::System,
+                        channel_login: Some(rt.login.clone()),
+                        message: i18n::log_slot_started(lang, &rt.login),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    });
+                } else if !now_watching && was_watching {
+                    if let Some(since) = rt.watching_since.take() {
+                        rt.watching_accumulated_secs += (now_ts - since).max(0) as u64;
+                    }
+                    slot_transition_logs.push(LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: now,
+                        category: LogCategory::System,
+                        channel_login: Some(rt.login.clone()),
+                        message: i18n::log_slot_stopped(lang, &rt.login),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    });
+                }
+
                 let is_loan = loan_ch_id.as_deref() == Some(ch.channel_id.as_str());
                 if is_loan && !rt.watch_streak_loan_active {
                     newly_loaned_login = Some(rt.login.clone());
                 }
                 rt.watch_streak_loan_active = is_loan;
+
                 if paused || !has_session || !irc_desired.contains(&ch.login.to_lowercase()) {
+                    if rt.irc_joined {
+                        if let Some(since) = rt.irc_since.take() {
+                            rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
+                        }
+                    }
                     rt.irc_joined = false;
                 }
             }
         }
     }
 
-    let lang = state.lang();
+    for entry in slot_transition_logs {
+        state.push_log(entry.clone()).await;
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    }
+
     if let Some(login) = newly_loaned_login {
         let entry = LogEntry {
             id: uuid::Uuid::new_v4().to_string(),
@@ -657,6 +769,10 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                     if entry.broadcast_id != snap.broadcast_id {
                                         entry.watch_streak_watched_minutes = 0;
                                         entry.watch_streak_loan_active = false;
+                                        entry.watching_since = None;
+                                        entry.watching_accumulated_secs = 0;
+                                        entry.irc_since = None;
+                                        entry.irc_accumulated_secs = 0;
                                     }
                                     entry.is_live = true;
                                     entry.broadcast_id = snap.broadcast_id;
@@ -694,6 +810,10 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     entry.broadcast_id = None;
                     entry.watch_streak_watched_minutes = 0;
                     entry.watch_streak_loan_active = false;
+                    entry.watching_since = None;
+                    entry.watching_accumulated_secs = 0;
+                    entry.irc_since = None;
+                    entry.irc_accumulated_secs = 0;
                     Some(entry.login.clone())
                 } else {
                     None
@@ -841,7 +961,13 @@ async fn handle_irc_event(
         }
         IrcEvent::Disconnected(_) => {
             state.irc_connected.store(false, Ordering::Relaxed);
+            let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.irc_joined {
+                    if let Some(since) = rt.irc_since.take() {
+                        rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
+                    }
+                }
                 rt.irc_joined = false;
             }
             let lang = state.lang();
@@ -851,8 +977,12 @@ async fn handle_irc_event(
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::Joined(ch) => {
+            let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
                 if rt.login.eq_ignore_ascii_case(&ch) {
+                    if !rt.irc_joined {
+                        rt.irc_since = Some(now_ts);
+                    }
                     rt.irc_joined = true;
                 }
             }
@@ -864,8 +994,14 @@ async fn handle_irc_event(
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::Parted(ch) => {
+            let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
                 if rt.login.eq_ignore_ascii_case(&ch) {
+                    if rt.irc_joined {
+                        if let Some(since) = rt.irc_since.take() {
+                            rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
+                        }
+                    }
                     rt.irc_joined = false;
                 }
             }

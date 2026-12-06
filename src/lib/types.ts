@@ -113,6 +113,10 @@ export interface ChannelRuntimeState {
   watch_goal_accumulated_minutes: number;
   watch_goal_completed: boolean;
   irc_joined: boolean;
+  watching_since: number | null;
+  watching_accumulated_secs: number;
+  irc_since: number | null;
+  irc_accumulated_secs: number;
   watch_streak_loan_active: boolean;
   watch_streak_watched_minutes: number;
   watch_streak_completed_broadcast_id: string | null;

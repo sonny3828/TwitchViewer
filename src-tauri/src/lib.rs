@@ -166,6 +166,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::get_full_snapshot,
+            commands::system::get_logs,
             commands::system::get_memory_metrics,
             commands::system::set_paused,
             commands::system::set_language,

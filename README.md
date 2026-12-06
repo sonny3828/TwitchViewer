@@ -4,7 +4,7 @@
 [![Build Windows](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-Svelte%205-24292e?style=flat)](https://v2.tauri.app/)
 [![Plateforme](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
-[![Licence MIT](https://img.shields.io/github/license/sonny3828/TwitchViewer?style=flat&label=Licence)](./LICENSE)
+[![License All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-8b1e24?style=flat)](./LICENSE)
 
 Application desktop Windows ultra-légère, écrite en **Rust + Tauri v2**, conçue pour automatiser en arrière-plan le suivi de vos chaînes Twitch, la récolte de points de chaîne, les Twitch Drops, le temps de visionnage et la détection de giveaways dans le chat.
 
@@ -72,7 +72,7 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 
 #### Sécurité, Windows SmartScreen & Vérification d'intégrité
 
-- **Avertissement Windows SmartScreen** : lors du premier lancement, Windows peut afficher l'écran *« Windows a protégé votre ordinateur »*. Ce projet étant open-source et gratuit, les binaires ne sont pas signés par un certificat de signature de code commercial payant ; il ne s'agit pas d'une détection de virus. Cliquez simplement sur **Informations complémentaires** puis **Exécuter quand même**.
+- **Avertissement Windows SmartScreen** : lors du premier lancement, Windows peut afficher l'écran *« Windows a protégé votre ordinateur »*. Le logiciel étant distribué gratuitement par un développeur indépendant (sans certificat de signature de code commercial payant), Windows affiche cet avertissement par défaut ; il ne s'agit pas d'une détection de virus. Cliquez simplement sur **Informations complémentaires** puis **Exécuter quand même**.
 - **Vérification d'intégrité SHA-256** : chaque release contient un fichier `SHA256SUMS.txt` ainsi que le tableau des empreintes générées par GitHub Actions. Vous pouvez vérifier localement votre fichier téléchargé via PowerShell :
   ```powershell
   Get-FileHash .\TwitchViewer-1.0.0-x64-portable.exe -Algorithm SHA256
@@ -153,10 +153,12 @@ Cliquez sur **Connexion Twitch** en haut à droite. Deux méthodes sont disponib
 
 ## 7. Avertissement (Disclaimer)
 
-Ce projet est un outil open-source indépendant, non affilié à Twitch Interactive, Inc. L'automatisation d'interactions sur Twitch — en particulier l'option d'**envoi automatique de commandes dans le chat** (désactivée par défaut) — doit être utilisée avec discernement et sous votre entière responsabilité vis-à-vis des [Conditions d'Utilisation de Twitch](https://www.twitch.tv/p/legal/terms-of-service/) et des règles propres à chaque chaîne.
+Ce projet est un outil indépendant, non affilié à Twitch Interactive, Inc. L'automatisation d'interactions sur Twitch — en particulier l'option d'**envoi automatique de commandes dans le chat** (désactivée par défaut) — doit être utilisée avec discernement et sous votre entière responsabilité vis-à-vis des [Conditions d'Utilisation de Twitch](https://www.twitch.tv/p/legal/terms-of-service/) et des règles propres à chaque chaîne.
 
 ---
 
 ## Licence
 
-Distribué sous licence **MIT**. Voir le fichier [LICENSE](./LICENSE) pour plus de détails.
+**All Rights Reserved** — Copyright (c) 2026 `sonny3828`.
+
+Le code source est rendu visible publiquement **uniquement à des fins de transparence et d'usage personnel**. Toute copie, modification, redistribution, sous-licence, utilisation commerciale ou revente de tout ou partie de ce logiciel et de son code source est strictement interdite sans l'autorisation écrite préalable de l'auteur. Voir le fichier [LICENSE](./LICENSE) pour le texte complet.

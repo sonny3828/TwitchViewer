@@ -151,7 +151,7 @@ jobs:
           ---
 
           ### Note Windows SmartScreen
-          Lors du premier lancement, Windows peut afficher l'avertissement **« Windows a protégé votre ordinateur »** (SmartScreen). Ce projet étant open-source et gratuit, les binaires ne sont pas signés par un certificat commercial payant : il ne s'agit pas d'une détection de virus.
+          Lors du premier lancement, Windows peut afficher l'avertissement **« Windows a protégé votre ordinateur »** (SmartScreen). Ce logiciel étant distribué gratuitement par un développeur indépendant, les binaires ne sont pas signés par un certificat commercial payant : il ne s'agit pas d'une détection de virus.
           Pour lancer l'application : cliquez sur **Informations complémentaires** → **Exécuter quand même**.
 
           ### Analyse VirusTotal

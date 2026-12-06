@@ -233,6 +233,18 @@
         <label class="toggle">
           <input
             type="checkbox"
+            checked={snapshot.config.watching.prioritize_watch_streaks}
+            onchange={(e) =>
+              patchWatching({
+                prioritize_watch_streaks: e.currentTarget.checked,
+              })}
+          />
+          <span>Priorité Watch Streak (prêt d'un slot 7 min par live pour valider +300/+450 pts)</span>
+        </label>
+
+        <label class="toggle">
+          <input
+            type="checkbox"
             checked={snapshot.config.watching.auto_claim_bonus_chests}
             onchange={(e) =>
               patchWatching({

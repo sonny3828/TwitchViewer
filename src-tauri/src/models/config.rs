@@ -56,6 +56,10 @@ pub struct WatchingConfig {
     /// Tier 2 multiplexed IRC chat presence across ALL enabled live channels.
     pub irc_chat_presence_enabled: bool,
     pub prioritize_active_drops: bool,
+    /// Temporarily lends 1 non-Drops Spade slot for 7 minutes (once per live broadcast)
+    /// to newly live enabled channels so their Twitch Watch Streak is preserved (+300 to +450 pts).
+    #[serde(default = "default_true")]
+    pub prioritize_watch_streaks: bool,
     pub auto_claim_bonus_chests: bool,
     pub auto_claim_drops: bool,
     pub auto_join_raids: bool,
@@ -70,6 +74,7 @@ impl Default for WatchingConfig {
             max_active_watching_slots: 2,
             irc_chat_presence_enabled: true,
             prioritize_active_drops: true,
+            prioritize_watch_streaks: true,
             auto_claim_bonus_chests: true,
             auto_claim_drops: true,
             auto_join_raids: false,

@@ -160,6 +160,18 @@ pub fn spawn_hermes_client(
                                                 if let Some(sec) = val.pointer("/welcome/keepaliveSec").and_then(Value::as_u64) {
                                                     keepalive_timeout = Duration::from_secs(sec.max(15));
                                                 }
+                                                // Authenticate session on Hermes v1 before subscribing to user topics
+                                                let auth_frame = json!({
+                                                    "id": uuid::Uuid::new_v4().to_string(),
+                                                    "type": "authenticate",
+                                                    "timestamp": Utc::now().to_rfc3339(),
+                                                    "authenticate": {
+                                                        "token": active_session.access_token
+                                                    }
+                                                });
+                                                if write.send(Message::Text(auth_frame.to_string().into())).await.is_err() {
+                                                    break;
+                                                }
                                                 if sync_hermes_topics(
                                                     &mut write,
                                                     &active_session,

@@ -16,7 +16,10 @@ use crate::engine::automation::{
     handle_raid_if_enabled,
 };
 use crate::engine::giveaway::{compute_jitter_ms, describe_irc_notice, GiveawayDetector};
-use crate::engine::scheduler::{select_irc_presence_channels, select_watching_slots};
+use crate::engine::scheduler::{
+    select_irc_presence_channels, select_watching_slots, WatchingSlotAllocation,
+    WATCH_STREAK_LOAN_MINUTES,
+};
 use crate::models::config::WatchGoalAction;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
@@ -55,12 +58,14 @@ pub fn spawn_background_engine(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let detector = Arc::new(Mutex::new(GiveawayDetector::new()));
         let mut spade_tick = tokio::time::interval(Duration::from_secs(60));
+        let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
         let mut drops_tick = tokio::time::interval(Duration::from_secs(300));
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
 
-        // Skip immediate burst on first tick for 60s Spade heartbeat
+        // Skip immediate bursts on startup
         spade_tick.reset();
+        bonus_fallback_tick.reset();
 
         let mut last_full_gql_sync = Instant::now() - Duration::from_secs(3600);
         let mut last_live_sync = Instant::now() - Duration::from_secs(3600);
@@ -83,6 +88,10 @@ pub fn spawn_background_engine(app: AppHandle) {
 
                 _ = spade_tick.tick() => {
                     run_spade_heartbeat_tick(&app).await;
+                }
+
+                _ = bonus_fallback_tick.tick() => {
+                    run_active_bonus_chest_fallback(&app).await;
                 }
 
                 _ = poll_tick.tick() => {
@@ -201,6 +210,12 @@ async fn run_batched_gql_sync(
                         });
                     }
 
+                    // Reset Watch Streak progress if a new broadcast session started or stream went offline
+                    if !snap.is_live || entry.broadcast_id != snap.broadcast_id {
+                        entry.watch_streak_watched_minutes = 0;
+                        entry.watch_streak_loan_active = false;
+                    }
+
                     entry.is_live = snap.is_live;
                     entry.broadcast_id = snap.broadcast_id;
                     entry.game_id = snap.game_id;
@@ -282,6 +297,75 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
     count
 }
 
+async fn run_active_bonus_chest_fallback(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) {
+        return;
+    }
+    if !state.config.read().await.watching.auto_claim_bonus_chests {
+        return;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+
+    let active_logins: Vec<String> = state
+        .channels_runtime
+        .read()
+        .await
+        .values()
+        .filter(|rt| rt.is_watching && rt.is_live)
+        .map(|rt| rt.login.clone())
+        .collect();
+
+    if active_logins.is_empty() {
+        return;
+    }
+
+    match state
+        .gql
+        .fetch_active_channel_points_context(&session, &active_logins)
+        .await
+    {
+        Ok(items) => {
+            let now = Utc::now();
+            let mut claims: Vec<(String, String)> = Vec::new();
+            {
+                let mut rt_map = state.channels_runtime.write().await;
+                let mut cache = state.cache.write().await;
+                for (ch_id, _login, balance, claim_id) in items {
+                    if let Some(rt) = rt_map.get_mut(&ch_id) {
+                        if let Some(bal) = balance {
+                            if let Some(prev) = rt.points_balance {
+                                if bal > prev {
+                                    rt.points_session_gain += bal - prev;
+                                }
+                            }
+                            rt.points_balance = Some(bal);
+                            rt.points_updated_at = Some(now);
+                            let c = cache.channels.entry(ch_id.clone()).or_default();
+                            c.points_balance = Some(bal);
+                            c.points_updated_at = Some(now);
+                        }
+                        rt.available_claim_id = claim_id.clone();
+                    }
+                    if let Some(cid) = claim_id {
+                        claims.push((ch_id, cid));
+                    }
+                }
+                let _ = state.storage.save_state_cache(&cache);
+            }
+
+            for (ch_id, claim_id) in claims {
+                claim_bonus_chest_if_enabled(app, &session, &ch_id, &claim_id).await;
+            }
+        }
+        Err(err) => {
+            tracing::warn!("Active bonus chest GQL fallback failed: {err}");
+        }
+    }
+}
+
 async fn run_spade_heartbeat_tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.paused.load(Ordering::Relaxed) {
@@ -337,6 +421,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
 
     let mut need_reslot = false;
     let mut goal_notifications: Vec<(String, u32, WatchGoalAction)> = Vec::new();
+    let mut streak_completed_logs: Vec<String> = Vec::new();
 
     {
         let cfg = state.config.read().await;
@@ -346,6 +431,23 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         for (ch_id, login) in &succeeded_channels {
             if let Some(rt) = runtime.get_mut(ch_id) {
                 rt.session_watched_minutes += 1;
+
+                // Track Watch Streak minutes for the current live broadcast session
+                if let Some(ref bid) = rt.broadcast_id.clone() {
+                    let already_done = rt.watch_streak_completed_broadcast_id.as_deref()
+                        == Some(bid.as_str());
+                    if !already_done {
+                        rt.watch_streak_watched_minutes += 1;
+                        if rt.watch_streak_watched_minutes >= WATCH_STREAK_LOAN_MINUTES {
+                            rt.watch_streak_completed_broadcast_id = Some(bid.clone());
+                            if rt.watch_streak_loan_active {
+                                rt.watch_streak_loan_active = false;
+                                need_reslot = true;
+                                streak_completed_logs.push(login.clone());
+                            }
+                        }
+                    }
+                }
 
                 let ch_cfg = cfg.channels.iter().find(|c| &c.channel_id == ch_id);
                 if let Some(goal) = ch_cfg.and_then(|c| c.watch_goal.as_ref()) {
@@ -378,6 +480,22 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
     state
         .record_stat(|s| s.minutes_watched += minutes_delta)
         .await;
+
+    for login in streak_completed_logs {
+        let entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Points,
+            channel_login: Some(login.clone()),
+            message: format!(
+                "[Watch Streak] Série validée ({WATCH_STREAK_LOAN_MINUTES} min) sur {login} — restitution du slot."
+            ),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        };
+        state.push_log(entry.clone()).await;
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    }
 
     for (login, target_min, action) in goal_notifications {
         let msg = match action {
@@ -434,14 +552,16 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         )
     };
 
-    let selected_slots: HashSet<String> = if paused || !has_session {
-        HashSet::new()
+    let allocation: WatchingSlotAllocation = if paused || !has_session {
+        WatchingSlotAllocation::default()
     } else {
         let rt = state.channels_runtime.read().await;
         let drops = state.drops.read().await;
         let campaigns = state.active_campaigns.read().await;
         select_watching_slots(&channels, &rt, &drops, &campaigns, &watching_cfg)
     };
+    let selected_slots = allocation.active_slots;
+    let loan_ch_id = allocation.watch_streak_loan_channel_id;
 
     let watching_count = selected_slots.len();
     let irc_desired: HashSet<String> = if paused || !has_session {
@@ -456,6 +576,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         )
     };
     let mut hermes_desired: HashSet<String> = HashSet::new();
+    let mut newly_loaned_login: Option<String> = None;
 
     {
         let mut rt_map = state.channels_runtime.write().await;
@@ -465,11 +586,32 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
             }
             if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
                 rt.is_watching = selected_slots.contains(&ch.channel_id);
+                let is_loan = loan_ch_id.as_deref() == Some(ch.channel_id.as_str());
+                if is_loan && !rt.watch_streak_loan_active {
+                    newly_loaned_login = Some(rt.login.clone());
+                }
+                rt.watch_streak_loan_active = is_loan;
                 if paused || !has_session || !irc_desired.contains(&ch.login.to_lowercase()) {
                     rt.irc_joined = false;
                 }
             }
         }
+    }
+
+    if let Some(login) = newly_loaned_login {
+        let entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Points,
+            channel_login: Some(login.clone()),
+            message: format!(
+                "[Watch Streak] Prêt temporaire d'un slot ({WATCH_STREAK_LOAN_MINUTES} min) pour {login}."
+            ),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        };
+        state.push_log(entry.clone()).await;
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
     // Push desired channel sets to Hermes & single multiplexed IRC WebSocket
@@ -518,6 +660,10 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                             {
                                 let mut rt = state.channels_runtime.write().await;
                                 if let Some(entry) = rt.get_mut(&channel_id) {
+                                    if entry.broadcast_id != snap.broadcast_id {
+                                        entry.watch_streak_watched_minutes = 0;
+                                        entry.watch_streak_loan_active = false;
+                                    }
                                     entry.is_live = true;
                                     entry.broadcast_id = snap.broadcast_id;
                                     entry.game_id = snap.game_id;
@@ -554,6 +700,8 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     entry.is_live = false;
                     entry.is_watching = false;
                     entry.broadcast_id = None;
+                    entry.watch_streak_watched_minutes = 0;
+                    entry.watch_streak_loan_active = false;
                     Some(entry.login.clone())
                 } else {
                     None

@@ -263,14 +263,85 @@ impl TwitchGqlClient {
         Ok(results)
     }
 
+    /// Lightweight batched GQL fallback polling ONLY active watching channels (~1-2 ops)
+    /// to detect available bonus chests (`availableClaim.id`) and refresh points balance
+    /// every 2–3 minutes even if Hermes misses a push frame.
+    pub async fn fetch_active_channel_points_context(
+        &self,
+        session: &StoredSession,
+        logins: &[String],
+    ) -> AppResult<Vec<(String, String, Option<u64>, Option<String>)>> {
+        if logins.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let query = r#"query ChannelPointsContext($login: String!) {
+            user(login: $login) {
+                id
+                login
+                channel {
+                    self {
+                        communityPoints {
+                            balance
+                            availableClaim {
+                                id
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let ops: Vec<Value> = logins
+            .iter()
+            .map(|login| {
+                json!({
+                    "operationName": "ChannelPointsContext",
+                    "query": query,
+                    "variables": { "login": login.to_lowercase() }
+                })
+            })
+            .collect();
+
+        let responses = self.post_batch(session, &ops).await?;
+        let mut out = Vec::with_capacity(responses.len());
+
+        for resp in responses {
+            let Some(user) = resp
+                .get("data")
+                .and_then(|d| d.get("user"))
+                .filter(|u| !u.is_null())
+            else {
+                continue;
+            };
+            let Some(id) = str_field(user, "id").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let login = str_field(user, "login").unwrap_or_default().to_lowercase();
+            let cp = user
+                .get("channel")
+                .and_then(|c| c.get("self"))
+                .and_then(|s| s.get("communityPoints"));
+            let balance = cp.and_then(|c| c.get("balance")).and_then(Value::as_u64);
+            let claim_id = cp
+                .and_then(|c| c.get("availableClaim"))
+                .and_then(|a| str_field(a, "id"));
+            out.push((id, login, balance, claim_id));
+        }
+
+        Ok(out)
+    }
+
     /// Claims a channel points bonus chest (+50 pts).
+    /// Uses persisted query first, with automatic fallback to an inline GraphQL mutation
+    /// if Twitch rotates the persisted query hash.
     pub async fn claim_community_points(
         &self,
         session: &StoredSession,
         channel_id: &str,
         claim_id: &str,
     ) -> AppResult<Option<u64>> {
-        let payload = json!({
+        let persisted_payload = json!({
             "operationName": "ClaimCommunityPoints",
             "variables": {
                 "input": {
@@ -286,7 +357,43 @@ impl TwitchGqlClient {
             }
         });
 
-        let data = self.post_single(session, &payload).await?;
+        let mut data = self.post_single(session, &persisted_payload).await?;
+
+        let persisted_not_found = data
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|errs| {
+                errs.iter().any(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .map(|m| m.contains("PersistedQueryNotFound"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+
+        if persisted_not_found {
+            tracing::warn!("ClaimCommunityPoints persisted hash rejected; falling back to inline GraphQL mutation.");
+            let inline_payload = json!({
+                "operationName": "ClaimCommunityPoints",
+                "query": r#"mutation ClaimCommunityPoints($input: ClaimCommunityPointsInput!) {
+                    claimCommunityPoints(input: $input) {
+                        currentPoints
+                        error {
+                            code
+                        }
+                    }
+                }"#,
+                "variables": {
+                    "input": {
+                        "channelID": channel_id,
+                        "claimID": claim_id
+                    }
+                }
+            });
+            data = self.post_single(session, &inline_payload).await?;
+        }
+
         if let Some(err) = data
             .pointer("/data/claimCommunityPoints/error/code")
             .and_then(Value::as_str)
@@ -294,6 +401,14 @@ impl TwitchGqlClient {
             return Err(AppError::Twitch(format!(
                 "ClaimCommunityPoints refusé : {err}"
             )));
+        }
+        if let Some(errors) = data.get("errors").and_then(Value::as_array) {
+            if !errors.is_empty() {
+                return Err(AppError::Twitch(format!(
+                    "Erreur GQL ClaimCommunityPoints : {:?}",
+                    errors
+                )));
+            }
         }
 
         let new_balance = data

@@ -17,6 +17,7 @@ export interface WatchingConfig {
   max_active_watching_slots: number;
   irc_chat_presence_enabled: boolean;
   prioritize_active_drops: boolean;
+  prioritize_watch_streaks: boolean;
   auto_claim_bonus_chests: boolean;
   auto_claim_drops: boolean;
   auto_join_raids: boolean;
@@ -109,6 +110,9 @@ export interface ChannelRuntimeState {
   watch_goal_accumulated_minutes: number;
   watch_goal_completed: boolean;
   irc_joined: boolean;
+  watch_streak_loan_active: boolean;
+  watch_streak_watched_minutes: number;
+  watch_streak_completed_broadcast_id: string | null;
 }
 
 export interface DropProgressItem {

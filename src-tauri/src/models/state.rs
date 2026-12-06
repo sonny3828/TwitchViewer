@@ -138,6 +138,9 @@ pub struct ChannelRuntimeState {
     pub watch_goal_accumulated_minutes: u32,
     pub watch_goal_completed: bool,
     pub irc_joined: bool,
+    pub watch_streak_loan_active: bool,
+    pub watch_streak_watched_minutes: u32,
+    pub watch_streak_completed_broadcast_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

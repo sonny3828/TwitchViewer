@@ -69,7 +69,7 @@ pub async fn claim_bonus_chest_if_enabled(
                 timestamp: now,
                 category: LogCategory::Points,
                 channel_login: Some(channel_login.clone()),
-                message: format!("Coffre bonus réclamé (+50 pts) sur {channel_login}."),
+                message: format!("[Bonus] +50 pts réclamés sur {channel_login}"),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
@@ -79,6 +79,17 @@ pub async fn claim_bonus_chest_if_enabled(
         }
         Err(err) => {
             tracing::warn!("Bonus chest claim failed for {channel_login}: {err}");
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(channel_login.clone()),
+                message: format!("[Bonus] Échec réclamation coffre sur {channel_login} : {err}"),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
         }
     }
 }

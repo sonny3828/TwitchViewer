@@ -211,6 +211,14 @@
             Présent chat (Watchtime/Giveaway)
           </span>
         {/if}
+        {#if isLive && runtime?.watch_streak_loan_active}
+          <span
+            class="badge streak-badge"
+            title="Prêt temporaire de slot Spade (7 min) pour valider la Watch Streak Twitch"
+          >
+            Watch Streak ({runtime.watch_streak_watched_minutes}/7 min)
+          </span>
+        {/if}
         {#if isLive && runtime?.has_active_drops}
           <span class="badge drops-badge">DROPS</span>
         {/if}
@@ -465,6 +473,12 @@
     background: rgba(56, 189, 248, 0.15);
     color: #7dd3fc;
     border: 1px solid #38bdf8;
+  }
+
+  .streak-badge {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fcd34d;
+    border: 1px solid var(--amber);
   }
 
   .meta {

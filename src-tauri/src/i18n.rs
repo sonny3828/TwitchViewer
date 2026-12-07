@@ -765,10 +765,24 @@ pub fn log_update_check_failed(lang: Lang, err: &str) -> String {
     }
 }
 
-pub fn log_update_installing(lang: Lang, latest: &str) -> String {
+pub fn log_update_installing(lang: Lang, latest: &str, path: &str) -> String {
     match lang {
-        Lang::En => format!("[Updater] SHA-256 verified for v{latest}. Installing and restarting..."),
-        Lang::Fr => format!("[Mise à jour] SHA-256 vérifié pour v{latest}. Installation et redémarrage..."),
+        Lang::En => format!("[Updater] SHA-256 verified for v{latest}. Launching {path} and restarting..."),
+        Lang::Fr => format!("[Mise à jour] SHA-256 vérifié pour v{latest}. Lancement de {path} et redémarrage..."),
+    }
+}
+
+pub fn err_update_file_missing(lang: Lang, path: &str) -> String {
+    match lang {
+        Lang::En => format!("Downloaded update binary not found on disk: {path}"),
+        Lang::Fr => format!("Binaire de mise à jour introuvable sur le disque : {path}"),
+    }
+}
+
+pub fn err_update_spawn_failed(lang: Lang, exit_code: i32) -> String {
+    match lang {
+        Lang::En => format!("Update installer process exited immediately with code {exit_code}."),
+        Lang::Fr => format!("Le processus d'installation s'est arrêté immédiatement (code {exit_code})."),
     }
 }
 

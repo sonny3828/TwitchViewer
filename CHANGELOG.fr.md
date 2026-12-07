@@ -11,6 +11,9 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Erreur Windows Shell `'\\'` lors de la mise à jour intégrée (In-App Updater)** : nettoyage systématique de tous les chemins Windows (`clean_windows_path` supprimant les préfixes étendus `\\?\` / `\\?\UNC\` et les doubles `\\`), vérification de l'existence du binaire téléchargé avant exécution, et remplacement de l'appel inline `cmd.exe /C "... \"...\" ..."` (dont l'échappement `\"` de Rust provoquait l'erreur `Impossible de trouver '\\'`) par un script `.cmd` temporaire propre appelé via `cmd.exe /D /C call` avec arguments `%1`/`%2` sécurisés pour les modes Installé (NSIS/MSI) et Portable.
+
 ## [1.4.0] - 2026-12-07
 
 ### Ajouts

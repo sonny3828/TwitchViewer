@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **In-App Updater Windows `'\\'` Shell error**: sanitized all Windows executable and temp paths (`clean_windows_path`, stripping `\\?\` / `\\?\UNC\` extended prefixes and redundant `\\`), verified target file presence on disk before launch, and replaced the fragile inline `cmd.exe /C "... \"...\" ..."` invocation (whose MSVCRT `\"` escaping caused Windows Shell `Cannot find '\\'`) with a clean temporary `.cmd` helper invoked via `cmd.exe /D /C call` receiving `%1`/`%2` paths safely across both Installed (NSIS/MSI) and Portable self-update flows.
+
 ## [1.4.0] - 2026-12-07
 
 ### Added

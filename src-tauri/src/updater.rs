@@ -127,6 +127,36 @@ struct GithubAsset {
     size: u64,
 }
 
+/// Strips Windows extended-length UNC prefixes (`\\?\` and `\\?\UNC\`) and normalizes
+/// redundant duplicate backslashes so paths work safely with `Command`, batch scripts, and logs.
+pub fn clean_windows_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.to_string()
+    } else {
+        raw.into_owned()
+    };
+
+    // Collapse redundant double backslashes while preserving any leading `\\` network share prefix
+    let cleaned = if let Some(rest) = stripped.strip_prefix(r"\\") {
+        let mut norm = rest.to_string();
+        while norm.contains(r"\\") {
+            norm = norm.replace(r"\\", r"\");
+        }
+        format!(r"\\{norm}")
+    } else {
+        let mut norm = stripped;
+        while norm.contains(r"\\") {
+            norm = norm.replace(r"\\", r"\");
+        }
+        norm
+    };
+
+    PathBuf::from(cleaned)
+}
+
 /// Detects whether the current executable runs from a standard Windows installation
 /// directory (`AppData\Local\Programs`, `Program Files`, or alongside an NSIS uninstaller)
 /// versus standalone portable mode.
@@ -134,18 +164,20 @@ pub fn detect_install_mode() -> InstallMode {
     let Ok(exe_path) = std::env::current_exe() else {
         return InstallMode::Portable;
     };
-    detect_install_mode_for_path(&exe_path)
+    let clean = clean_windows_path(&exe_path);
+    detect_install_mode_for_path(&clean)
 }
 
 pub fn detect_install_mode_for_path(exe_path: &Path) -> InstallMode {
-    let lower = exe_path.to_string_lossy().to_lowercase();
+    let clean = clean_windows_path(exe_path);
+    let lower = clean.to_string_lossy().to_lowercase();
     if lower.contains(r"\appdata\local\programs\")
         || lower.contains(r"\program files\")
         || lower.contains(r"\program files (x86)\")
     {
         return InstallMode::Installed;
     }
-    if let Some(dir) = exe_path.parent() {
+    if let Some(dir) = clean.parent() {
         if dir.join("uninstall.exe").exists() || dir.join("Uninstall.exe").exists() {
             return InstallMode::Installed;
         }
@@ -158,7 +190,8 @@ pub fn cleanup_old_portable_binaries() {
     let Ok(exe_path) = std::env::current_exe() else {
         return;
     };
-    let Some(dir) = exe_path.parent() else {
+    let clean_exe = clean_windows_path(&exe_path);
+    let Some(dir) = clean_exe.parent() else {
         return;
     };
     let Ok(entries) = fs::read_dir(dir) else {
@@ -566,11 +599,11 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
         .ok_or_else(|| AppError::System(i18n::err_update_hash_not_listed(lang, &info.asset_name)))?;
 
     // 2. Stream download target binary into system temp directory while computing SHA-256
-    let temp_dir = std::env::temp_dir();
-    let temp_path = temp_dir.join(format!(
+    let temp_dir = clean_windows_path(&std::env::temp_dir());
+    let temp_path = clean_windows_path(&temp_dir.join(format!(
         "twitchviewer-update-{}-{}",
         info.latest_version, info.asset_name
-    ));
+    )));
     let _ = fs::remove_file(&temp_path);
 
     let bin_resp = state
@@ -650,35 +683,61 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
         let _ = state.storage.save_config(&cfg);
     }
 
+    // Verify target downloaded binary actually exists on disk before attempting launch
+    let clean_temp_path = clean_windows_path(&temp_path);
+    if !clean_temp_path.is_file() {
+        return Err(AppError::System(i18n::err_update_file_missing(
+            lang,
+            &clean_temp_path.to_string_lossy(),
+        )));
+    }
+
     emit_progress(app, "installing", 100, downloaded, total_bytes);
     push_updater_log(
         app,
         LogCategory::System,
-        i18n::log_update_installing(lang, &info.latest_version),
+        i18n::log_update_installing(
+            lang,
+            &info.latest_version,
+            &clean_temp_path.to_string_lossy(),
+        ),
     )
     .await;
 
     // 5. Apply update cleanly according to execution mode (Installed vs Portable)
-    let current_exe = std::env::current_exe()?;
-    match info.install_mode {
+    let current_exe = clean_windows_path(&std::env::current_exe()?);
+    let mut child = match info.install_mode {
         InstallMode::Installed => {
-            launch_silent_installer_and_relaunch(&temp_path, &current_exe)?;
+            launch_silent_installer_and_relaunch(&clean_temp_path, &current_exe)?
         }
         InstallMode::Portable => {
-            swap_portable_binary_and_relaunch(&temp_path, &current_exe)?;
+            swap_portable_binary_and_relaunch(&clean_temp_path, &current_exe)?
+        }
+    };
+
+    // Wait briefly (~300ms) to confirm the spawned child started cleanly before exiting
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if let Ok(Some(exit_status)) = child.try_wait() {
+        if !exit_status.success() {
+            return Err(AppError::System(i18n::err_update_spawn_failed(
+                lang,
+                exit_status.code().unwrap_or(-1),
+            )));
         }
     }
 
-    // Give IPC a brief moment to deliver the "installing" state before exiting cleanly
-    tokio::time::sleep(Duration::from_millis(250)).await;
     state.is_quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
 }
 
-fn launch_silent_installer_and_relaunch(installer_path: &Path, current_exe: &Path) -> AppResult<()> {
-    let installer_str = installer_path.to_string_lossy().to_string();
-    let exe_str = current_exe.to_string_lossy().to_string();
+fn launch_silent_installer_and_relaunch(
+    installer_path: &Path,
+    current_exe: &Path,
+) -> AppResult<std::process::Child> {
+    let clean_installer = clean_windows_path(installer_path);
+    let clean_exe = clean_windows_path(current_exe);
+    let installer_str = clean_installer.to_string_lossy().to_string();
     let is_msi = installer_str.to_lowercase().ends_with(".msi");
 
     #[cfg(windows)]
@@ -686,53 +745,71 @@ fn launch_silent_installer_and_relaunch(installer_path: &Path, current_exe: &Pat
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        // Wait ~2s for current TwitchViewer process to exit cleanly, run silent installer, then relaunch
-        let script = if is_msi {
-            format!(
-                "ping -n 3 127.0.0.1 >nul & msiexec /i \"{installer_str}\" /qn & start \"\" \"{exe_str}\""
-            )
-        } else {
-            format!(
-                "ping -n 3 127.0.0.1 >nul & \"{installer_str}\" /S & start \"\" \"{exe_str}\""
-            )
-        };
+        // Write a clean temporary .cmd helper that receives sanitized paths as %1 and %2
+        // (avoids Rust's `\"` quoting inside `cmd /C` strings which caused Windows Shell `\\` errors).
+        let temp_dir = clean_windows_path(&std::env::temp_dir());
+        let helper_bat = clean_windows_path(&temp_dir.join(format!(
+            "twitchviewer-apply-update-{}.cmd",
+            uuid::Uuid::new_v4()
+        )));
 
-        std::process::Command::new("cmd.exe")
-            .args(["/C", &script])
+        let install_line = if is_msi {
+            r#"msiexec /i "%~1" /qn"#
+        } else {
+            r#""%~1" /S"#
+        };
+        let bat_body = format!(
+            "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n{install_line}\r\nif exist \"%~2\" start \"\" \"%~2\"\r\ndel /f /q \"%~1\" >nul 2>&1\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n"
+        );
+        fs::write(&helper_bat, bat_body.as_bytes())?;
+
+        // Using `cmd.exe /D /C call <bat> <installer> <exe>` guarantees `cmd.exe` does NOT
+        // strip outer quotes when multiple paths contain spaces, and no argument contains quotes.
+        let child = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "call"])
+            .arg(&helper_bat)
+            .arg(&clean_installer)
+            .arg(&clean_exe)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()?;
+
+        Ok(child)
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (installer_str, exe_str, is_msi);
+        let _ = (clean_installer, clean_exe, is_msi);
+        Err(AppError::System("Windows-only installer".to_string()))
     }
-
-    Ok(())
 }
 
-fn swap_portable_binary_and_relaunch(downloaded_path: &Path, current_exe: &Path) -> AppResult<()> {
-    let old_path = PathBuf::from(format!("{}.old", current_exe.to_string_lossy()));
+fn swap_portable_binary_and_relaunch(
+    downloaded_path: &Path,
+    current_exe: &Path,
+) -> AppResult<std::process::Child> {
+    let clean_downloaded = clean_windows_path(downloaded_path);
+    let clean_exe = clean_windows_path(current_exe);
+    let old_path = PathBuf::from(format!("{}.old", clean_exe.to_string_lossy()));
     let _ = fs::remove_file(&old_path);
 
     // Windows allows renaming a currently running executable to .old
-    fs::rename(current_exe, &old_path)?;
+    fs::rename(&clean_exe, &old_path)?;
 
     // Move verified downloaded binary into place (copy+remove fallback for cross-drive moves)
-    let move_res = fs::rename(downloaded_path, current_exe).or_else(|_| {
-        fs::copy(downloaded_path, current_exe)?;
-        let _ = fs::remove_file(downloaded_path);
+    let move_res = fs::rename(&clean_downloaded, &clean_exe).or_else(|_| {
+        fs::copy(&clean_downloaded, &clean_exe)?;
+        let _ = fs::remove_file(&clean_downloaded);
         Ok::<(), std::io::Error>(())
     });
 
     if let Err(err) = move_res {
         // Roll back so the user is never left without an executable
-        let _ = fs::rename(&old_path, current_exe);
+        let _ = fs::rename(&old_path, &clean_exe);
         return Err(AppError::Io(err));
     }
 
-    std::process::Command::new(current_exe).spawn()?;
-    Ok(())
+    let child = std::process::Command::new(&clean_exe).spawn()?;
+    Ok(child)
 }
 
 /// Parses a standard `SHA256SUMS.txt` (`<hash>  <filename>`) and returns the lowercase 64-hex hash.
@@ -976,6 +1053,22 @@ Texte SmartScreen
                 r"D:\Portable\TwitchViewer-1.2.1-x64-portable.exe"
             )),
             InstallMode::Portable
+        );
+    }
+
+    #[test]
+    fn cleans_windows_unc_and_duplicate_backslashes() {
+        assert_eq!(
+            clean_windows_path(Path::new(r"\\?\C:\Users\Alice\AppData\Local\Programs\TwitchViewer\TwitchViewer.exe")),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local\Programs\TwitchViewer\TwitchViewer.exe")
+        );
+        assert_eq!(
+            clean_windows_path(Path::new(r"\\?\UNC\server\share\TwitchViewer.exe")),
+            PathBuf::from(r"\\server\share\TwitchViewer.exe")
+        );
+        assert_eq!(
+            clean_windows_path(Path::new(r"C:\Users\\Alice\\Temp\\setup.exe")),
+            PathBuf::from(r"C:\Users\Alice\Temp\setup.exe")
         );
     }
 }

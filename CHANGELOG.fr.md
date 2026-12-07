@@ -18,6 +18,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
   - **Moteur Rust de substitution des variables dynamiques** : remplace `{mention}` (avec `allowed_mentions` adapté), `{channel}`, `{channel_url}`, `{avatar_url}`, `{game}`, `{title}`, `{viewers}`, `{source}`, `{timestamp}`, ainsi que les variables par événement (`{keyword}`, `{confidence}`, `{author}`, `{message}`, `{points}`, `{total_points}`, `{raid_target}`, `{drop_name}`, `{campaign_name}`), tout en nettoyant automatiquement les lignes et champs vides pour éviter tout rejet Discord `HTTP 400`.
   - **Éditeur visuel & Aperçu Discord en direct** : accessible depuis chaque webhook dans les Paramètres avec barre de variables cliquables (insertion au curseur), gestionnaire complet de champs, bouton **Réinitialiser par défaut (EN)**, maquette Discord sombre fidèle en temps réel et bouton **Envoyer un test sur Discord** testant le template exact en cours d'édition.
 
+### Modifications
+- **Simplification de la gestion des 2 slots de visionnage & statut direct `CHAT` (suppression du menu déroulant par chaîne et de l'état « En attente »)** :
+  - Simplification de l'état de chaque chaîne à un simple `enabled: bool` (**Actif / En pause**) avec migration transparente des anciennes configurations 3 états (`paused` → `enabled = false`, `watch_and_chat`/`chat_only` → `enabled = true`).
+  - Ajout d'un sélecteur déroulant direct de chaîne en ligne et d'un bouton **Libérer (`×`)** directement dans les cartes **Slot 1** et **Slot 2** du bandeau supérieur (avec libération automatique en mode Manuel si un stream passe hors ligne et bascule Spade immédiate, tout en maintenant l'ancienne chaîne en statut `CHAT` IRC).
+  - Suppression complète du menu déroulant 3 états et du badge « En attente » : chaque carte de chaîne affiche désormais 4 statuts exclusifs clairs (**`SLOT 1`**, **`SLOT 2`**, **`CHAT`** pour toute autre chaîne active en ligne ou hors ligne, ou **`EN PAUSE`**), avec des boutons directs **`Slot 1`** / **`Slot 2`** en 1 clic et un simple bouton **Actif / En pause**.
+
 ## [1.6.0] - 2026-12-07
 
 ### Ajouts

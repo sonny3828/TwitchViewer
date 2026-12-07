@@ -3,11 +3,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
-  import {
-    effectiveChannelMode,
-    getHourlyPointsEstimate,
-    getSubBadgeInfo,
-  } from "../lib/points";
+  import { getHourlyPointsEstimate, getSubBadgeInfo } from "../lib/points";
   import type {
     ChannelConfig,
     ChannelRuntimeState,
@@ -22,7 +18,6 @@
   let search = $state("");
   let filter = $state<"all" | "online" | "sub" | "watching" | "chat">("all");
   let draggedIndex = $state<number | null>(null);
-  let pickingSlot = $state<1 | 2 | null>(null);
   let slotBusy = $state(false);
   let nowSec = $state(Math.floor(Date.now() / 1000));
   let clockTimer: number | null = null;
@@ -56,12 +51,6 @@
   // Single source of truth strictly from Rust backend (`snapshot.slot_1` & `snapshot.slot_2`)
   const slot1Login = $derived(snapshot?.slot_1?.toLowerCase() ?? null);
   const slot2Login = $derived(snapshot?.slot_2?.toLowerCase() ?? null);
-  const manualSlot1Login = $derived(
-    snapshot?.config.watching.manual_slot_1?.toLowerCase() ?? null,
-  );
-  const manualSlot2Login = $derived(
-    snapshot?.config.watching.manual_slot_2?.toLowerCase() ?? null,
-  );
 
   function findChannelByLogin(login: string | null): {
     channel: ChannelConfig;
@@ -79,12 +68,9 @@
     (slot1Login ? 1 : 0) + (slot2Login ? 1 : 0),
   );
 
-  const livePickerCandidates = $derived.by(() => {
-    return channels.filter((ch) => {
-      const rt = runtimeMap[ch.channel_id];
-      return Boolean(rt?.is_live);
-    });
-  });
+  const liveActiveChannels = $derived.by(() =>
+    channels.filter((ch) => ch.enabled && Boolean(runtimeMap[ch.channel_id]?.is_live)),
+  );
 
   const filteredChannels = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -124,7 +110,6 @@
   async function setSelectionMode(mode: SlotSelectionMode) {
     if (mode === slotSelectionMode || slotBusy) return;
     slotBusy = true;
-    pickingSlot = null;
     try {
       await api.setSlotSelectionMode(mode);
       appStore.notify(
@@ -142,7 +127,6 @@
   async function assignSlot(slot: 1 | 2, login: string | null, displayName?: string) {
     if (slotBusy) return;
     slotBusy = true;
-    pickingSlot = null;
     try {
       await api.assignWatchingSlot(slot, login);
       if (login) {
@@ -252,7 +236,7 @@
         {#each [1, 2] as slotNum (slotNum)}
           {@const slot = slotNum as 1 | 2}
           {@const info = slot === 1 ? slot1Info : slot2Info}
-          {@const manualLocked = slot === 1 ? manualSlot1Login : manualSlot2Login}
+          {@const currentLogin = slot === 1 ? slot1Login : slot2Login}
           {@const slotDisabledByCap = slot === 2 && maxSlots < 2}
           {@const subInfo = getSubBadgeInfo(info?.runtime)}
           {@const estimate = getHourlyPointsEstimate(info?.runtime, autoClaimBonusChests)}
@@ -268,113 +252,84 @@
               </span>
 
               {#if info}
-                <div class="slot-card-actions">
-                  <button
-                    class="slot-action"
-                    disabled={slotBusy}
-                    onclick={() => (pickingSlot = pickingSlot === slot ? null : slot)}
-                  >
-                    {t("slots.btn.change")}
-                  </button>
-                  <button
-                    class="slot-action subtle"
-                    disabled={slotBusy}
-                    onclick={() => assignSlot(slot, null)}
-                  >
-                    {t("slots.btn.release")}
-                  </button>
-                </div>
-              {:else if !slotDisabledByCap}
-                <div class="slot-card-actions">
-                  {#if livePickerCandidates.length > 0}
-                    <button
-                      class="slot-action"
-                      disabled={slotBusy}
-                      onclick={() => (pickingSlot = pickingSlot === slot ? null : slot)}
-                    >
-                      {t("slots.btn.assign")}
-                    </button>
-                  {/if}
-                  {#if slotSelectionMode === "manual" && manualLocked}
-                    <button
-                      class="slot-action subtle"
-                      disabled={slotBusy}
-                      onclick={() => assignSlot(slot, null)}
-                    >
-                      {t("slots.btn.release")}
-                    </button>
-                  {/if}
-                </div>
+                <button
+                  class="slot-release-btn"
+                  disabled={slotBusy}
+                  title={t("slots.btn.release_tip")}
+                  onclick={() => assignSlot(slot, null)}
+                >
+                  × {t("slots.btn.release")}
+                </button>
               {/if}
             </div>
 
             {#if slotDisabledByCap}
               <div class="slot-empty">{t("slots.card.disabled_cap")}</div>
-            {:else if info}
-              <div class="slot-body">
-                {#if info.channel.avatar_url}
-                  <img
-                    class="slot-avatar"
-                    src={info.channel.avatar_url}
-                    alt={info.channel.display_name}
-                  />
-                {:else}
-                  <div class="slot-avatar placeholder">
-                    {info.channel.display_name.slice(0, 2).toUpperCase()}
-                  </div>
-                {/if}
-                <div class="slot-meta">
-                  <div class="slot-name-row">
-                    <button
-                      class="slot-name-link"
-                      title={t("channel.open_tooltip")}
-                      onclick={() => openUrl(`https://twitch.tv/${info.channel.login}`)}
-                    >
-                      {info.channel.display_name}
-                    </button>
-                    {#if subInfo.isSubscribed}
-                      <span class="mini-badge sub-badge" title={subInfo.tooltip}>
-                        {subInfo.label}
+            {:else}
+              {#if info}
+                <div class="slot-body">
+                  {#if info.channel.avatar_url}
+                    <img
+                      class="slot-avatar"
+                      src={info.channel.avatar_url}
+                      alt={info.channel.display_name}
+                    />
+                  {:else}
+                    <div class="slot-avatar placeholder">
+                      {info.channel.display_name.slice(0, 2).toUpperCase()}
+                    </div>
+                  {/if}
+                  <div class="slot-meta">
+                    <div class="slot-name-row">
+                      <button
+                        class="slot-name-link"
+                        title={t("channel.open_tooltip")}
+                        onclick={() => openUrl(`https://twitch.tv/${info.channel.login}`)}
+                      >
+                        {info.channel.display_name}
+                      </button>
+                      {#if subInfo.isSubscribed}
+                        <span class="mini-badge sub-badge" title={subInfo.tooltip}>
+                          {subInfo.label}
+                        </span>
+                      {/if}
+                      <span class="mini-badge rate-badge" title={estimate.tooltip}>
+                        {t("channel.rate.pill", { rate: estimate.total })}
                       </span>
-                    {/if}
-                    <span class="mini-badge rate-badge" title={estimate.tooltip}>
-                      {t("channel.rate.pill", { rate: estimate.total })}
-                    </span>
-                  </div>
-                  <div class="slot-game">
-                    {info.runtime?.game_name ?? t("channel.live.fallback")}
+                    </div>
+                    <div class="slot-game">
+                      {info.runtime?.game_name ?? t("channel.live.fallback")}
+                    </div>
                   </div>
                 </div>
-              </div>
-            {:else if slotSelectionMode === "manual" && manualLocked}
-              <div class="slot-empty">
-                {t("slots.card.locked_offline", { login: manualLocked })}
-              </div>
-            {:else}
-              <div class="slot-empty">{t("slots.card.empty")}</div>
-            {/if}
+              {:else if slotSelectionMode === "auto"}
+                <div class="slot-empty">{t("slots.card.free")}</div>
+              {/if}
 
-            {#if pickingSlot === slot && !slotDisabledByCap}
+              <!-- Direct quick selector dropdown inside every slot card -->
               <div class="slot-picker">
-                {#if livePickerCandidates.length === 0}
-                  <span class="picker-none">{t("slots.picker.none_live")}</span>
+                {#if liveActiveChannels.length === 0}
+                  <span class="picker-none">{t("slots.card.no_live")}</span>
                 {:else}
                   <select
+                    disabled={slotBusy}
+                    value={currentLogin ?? ""}
                     onchange={(e) => {
                       const chosen = (e.currentTarget as HTMLSelectElement).value;
-                      if (!chosen) return;
+                      if (!chosen) {
+                        assignSlot(slot, null);
+                        return;
+                      }
                       const match = channels.find((c) => c.login.toLowerCase() === chosen);
                       assignSlot(slot, chosen, match?.display_name);
                     }}
                   >
-                    <option value="">{t("slots.picker.placeholder")}</option>
-                    {#each livePickerCandidates as cand (cand.channel_id)}
+                    <option value="">{t("slots.card.select_ph")}</option>
+                    {#each liveActiveChannels as cand (cand.channel_id)}
                       {@const candRt = runtimeMap[cand.channel_id]}
-                      {@const candMode = effectiveChannelMode(cand)}
                       <option value={cand.login.toLowerCase()}>
                         {cand.display_name}
                         {candRt?.game_name ? ` — ${candRt.game_name}` : ""}
-                        {candMode === "chat_only" ? ` (${t("channel.status.chat_only")})` : ""}
                       </option>
                     {/each}
                   </select>
@@ -461,8 +416,6 @@
           channel={ch}
           runtime={runtimeMap[ch.channel_id]}
           slotNumber={slotNumberFor(ch.login)}
-          {slot1Login}
-          {slot2Login}
           {maxSlots}
           globalAutoSend={snapshot.config.giveaways.auto_send_global}
           {autoClaimBonusChests}
@@ -606,23 +559,14 @@
     border-color: rgba(99, 102, 241, 0.55);
   }
 
-  .slot-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .slot-action {
+  .slot-release-btn {
     font-size: 10px;
     padding: 2px 7px;
     border-radius: 4px;
-  }
-
-  .slot-action.subtle {
     color: var(--text-muted);
   }
 
-  .slot-action.subtle:hover {
+  .slot-release-btn:hover {
     color: #fca5a5;
     border-color: var(--red);
   }
@@ -692,7 +636,7 @@
   .slot-empty {
     font-size: 12px;
     color: var(--text-muted);
-    padding: 4px 0;
+    padding: 2px 0;
   }
 
   .slot-picker select {

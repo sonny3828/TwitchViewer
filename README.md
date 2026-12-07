@@ -36,10 +36,9 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 
 ## 3. Core Features
 
-### 2-Tier Multi-Channel Architecture & Explicit 2-Slot Management
-- **Tier 1 — Active Watching (Spade `minute-watched`)**: explicit **Slot 1** and **Slot 2** banner at the top of the Channels tab with **Auto (Priorities)** vs. **Manual (Locked)** modes, 1-click **Watch** / **Put in Slot 1** / **Put in Slot 2** switching with immediate Spade heartbeats, and exclusive per-channel status badges (`SLOT 1`, `SLOT 2`, `WAITING`, `CHAT ONLY`, `PAUSED`, `OFFLINE`).
-- **Per-channel 3-state behavior**: choose **Watching + Chat** (default), **Chat only** (IRC giveaways & third-party bot watchtime without ever occupying a watching slot), or **Paused** independently for every channel.
-- **Tier 2 — Multiplexed IRC Chat Presence**: a **single IRC WebSocket connection** (`wss://irc-ws.chat.twitch.tv:443`) issues `JOIN` for **all live channels in Watching+Chat or Chat-only mode** (no 2-slot cap) so third-party bots (**StreamElements**, **Wizebot**, **Streamlabs**…) accumulate watchtime/uptime, and automatically sends `PART` as soon as channels go offline. No chat history is retained in memory.
+### 2-Tier Multi-Channel Architecture & Simplified 2-Slot Management
+- **Tier 1 — Active Watching (Spade `minute-watched`)**: explicit **Slot 1** and **Slot 2** banner at the top of the Channels tab with direct live-channel dropdown selectors, 1-click **Release (`×`)**, **Auto (Priorities)** vs. **Manual (Locked)** modes (auto-releasing when a stream goes offline), direct **`Slot 1` / `Slot 2`** buttons on every live channel card, and strictly 4 exclusive badges (`SLOT 1`, `SLOT 2`, `CHAT`, `PAUSED`).
+- **Tier 2 — Authenticated Multiplexed IRC Chat Presence**: every active (`enabled`) channel outside Slot 1 / Slot 2 automatically runs in **`CHAT`** mode on the authenticated IRC WebSocket (`wss://irc-ws.chat.twitch.tv:443`, online and offline via a 650 ms spaced `JOIN` queue) so third-party bots (**Nightbot**, **StreamElements**, **Wizebot**, **Streamlabs**…) track `!myuptime` / `!watchtime` continuously alongside giveaway and raid monitoring. No chat history is retained in memory.
 
 ### Real-Time Monitoring & Offline Points
 - Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and **zero-overhead live watch timers** (`14m 20s` / `01:14:20`, distinguishing Active Watching vs. IRC Chat Presence, computed purely in the UI from Rust Unix timestamps).

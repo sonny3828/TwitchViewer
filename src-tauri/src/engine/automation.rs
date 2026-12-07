@@ -248,8 +248,7 @@ pub async fn handle_raid_if_enabled(
         let ch = cfg.channels.iter().find(|c| c.channel_id == channel_id);
         (
             cfg.watching.auto_join_raids,
-            ch.map(|c| c.effective_mode() != crate::models::config::ChannelMode::Paused)
-                .unwrap_or(false),
+            ch.map(|c| c.is_enabled()).unwrap_or(false),
             ch.map(|c| c.login.clone()),
         )
     };

@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 use crate::error::{AppError, AppResult};
 use crate::i18n;
 use crate::models::config::{
-    ChannelConfig, ChannelMode, GiveawayConfig, SlotSelectionMode, WatchGoalConfig, WatchingConfig,
+    ChannelConfig, GiveawayConfig, SlotSelectionMode, WatchGoalConfig, WatchingConfig,
 };
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
@@ -60,7 +60,7 @@ pub async fn add_channel(
             avatar_url: profile.avatar_url.clone(),
             priority,
             enabled: true,
-            mode: Some(ChannelMode::WatchAndChat),
+            legacy_mode: None,
             giveaway_monitor: true,
             giveaway_auto_send: None,
             watch_goal: None,
@@ -240,7 +240,6 @@ pub async fn update_channel_settings(
     state: State<'_, AppState>,
     channel_id: String,
     enabled: Option<bool>,
-    mode: Option<ChannelMode>,
     giveaway_monitor: Option<bool>,
     giveaway_auto_send: Option<Option<bool>>,
     watch_goal: Option<Option<WatchGoalConfig>>,
@@ -253,14 +252,9 @@ pub async fn update_channel_settings(
             return Err(AppError::InvalidConfig(i18n::err_channel_not_found(lang)));
         };
 
-        if let Some(m) = mode {
-            cfg.channels[pos].set_mode(m);
-        } else if let Some(v) = enabled {
-            cfg.channels[pos].set_mode(if v {
-                ChannelMode::WatchAndChat
-            } else {
-                ChannelMode::Paused
-            });
+        if let Some(v) = enabled {
+            cfg.channels[pos].enabled = v;
+            cfg.channels[pos].legacy_mode = None;
         }
         if let Some(v) = giveaway_monitor {
             cfg.channels[pos].giveaway_monitor = v;
@@ -273,8 +267,7 @@ pub async fn update_channel_settings(
         }
 
         let login = cfg.channels[pos].login.clone();
-        let eff_mode = cfg.channels[pos].effective_mode();
-        if eff_mode != ChannelMode::WatchAndChat {
+        if !cfg.channels[pos].is_enabled() {
             if cfg
                 .watching
                 .manual_slot_1
@@ -315,27 +308,6 @@ pub async fn update_channel_settings(
 
     crate::engine::sync_all_sockets_and_slots(&app).await;
     Ok(updated)
-}
-
-#[tauri::command]
-pub async fn set_channel_mode(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    channel_id: String,
-    mode: ChannelMode,
-) -> AppResult<ChannelConfig> {
-    update_channel_settings(
-        app,
-        state,
-        channel_id,
-        None,
-        Some(mode),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
 }
 
 #[tauri::command]
@@ -406,9 +378,10 @@ pub async fn assign_watching_slot(
             else {
                 return Err(AppError::InvalidConfig(i18n::err_channel_not_found(lang)));
             };
-            // Ensure the chosen channel is eligible for active watching
-            if ch.effective_mode() != ChannelMode::WatchAndChat {
-                ch.set_mode(ChannelMode::WatchAndChat);
+            // Ensure the chosen channel is active (`enabled = true`)
+            if !ch.is_enabled() {
+                ch.enabled = true;
+                ch.legacy_mode = None;
             }
             let exact = ch.login.to_lowercase();
 

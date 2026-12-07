@@ -318,9 +318,12 @@ pub async fn import_config_json(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<AppConfig> {
-    let imported = state
+    let mut imported = state
         .storage
         .import_config_from_path(&PathBuf::from(path))?;
+    for ch in &mut imported.channels {
+        ch.normalize_legacy();
+    }
 
     let autostart = app.autolaunch();
     if imported.system.autostart {

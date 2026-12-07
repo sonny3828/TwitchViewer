@@ -70,7 +70,7 @@ impl Default for SystemConfig {
 pub enum SlotSelectionMode {
     /// Automatically fills Slot 1 & Slot 2 with the first 2 eligible live channels in saved priority order.
     Auto,
-    /// Keeps manually assigned channels locked to Slot 1 & Slot 2 as long as they remain live.
+    /// Keeps manually assigned channels locked to Slot 1 & Slot 2 while they remain live & active.
     Manual,
 }
 
@@ -80,28 +80,10 @@ impl Default for SlotSelectionMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelMode {
-    /// Eligible for the 2 active Spade watching slots + IRC chat presence (default).
-    WatchAndChat,
-    /// Joins IRC chat only (giveaways / 3rd-party bot watchtime), never occupies a watching slot.
-    ChatOnly,
-    /// Completely paused (neither Spade watching nor IRC chat).
-    Paused,
-}
-
-impl Default for ChannelMode {
-    fn default() -> Self {
-        Self::WatchAndChat
-    }
-}
-
 /// 2-tier multi-channel architecture:
-/// - Tier 1 (Active Watching / Spade `minute-watched`): capped at 2 concurrent streams by default
-///   (Twitch channel points limit; 1 active Drops campaign slot prioritized at a time).
-/// - Tier 2 (IRC Chat Presence / multiplexed `JOIN`): joins ALL live channels in `WatchAndChat` or
-///   `ChatOnly` mode with no 2-slot cap to accumulate third-party bot watchtime and monitor giveaways.
+/// - Tier 1 (Active Watching / Spade `minute-watched`): capped at 2 concurrent streams (`slot_1` & `slot_2`).
+/// - Tier 2 (Authenticated IRC Chat Presence): every active (`enabled`) channel joins IRC
+///   (online and offline) for third-party bot uptime (`!myuptime`), giveaways, and raids.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatchingConfig {
@@ -299,10 +281,10 @@ pub struct ChannelConfig {
     pub priority: usize,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Explicit 3-state behavior (`watch_and_chat`, `chat_only`, `paused`).
-    /// When absent in legacy configs, transparently derived from `enabled`.
-    #[serde(default)]
-    pub mode: Option<ChannelMode>,
+    /// Transparent migration field for legacy 3-state configs (`watch_and_chat`, `chat_only`, `paused`).
+    /// Never serialized back out; mapped automatically to `enabled` via `is_enabled()`.
+    #[serde(default, rename = "mode", skip_serializing)]
+    pub legacy_mode: Option<String>,
     #[serde(default = "default_true")]
     pub giveaway_monitor: bool,
     /// None = inherit global auto_send_global; Some(true/false) = per-channel override
@@ -311,22 +293,19 @@ pub struct ChannelConfig {
 }
 
 impl ChannelConfig {
-    pub fn effective_mode(&self) -> ChannelMode {
-        match self.mode {
-            Some(m) => m,
-            None => {
-                if self.enabled {
-                    ChannelMode::WatchAndChat
-                } else {
-                    ChannelMode::Paused
-                }
-            }
+    /// Effective active status (`true` = active, `false` = paused), transparently migrating
+    /// any legacy 3-state `mode` field (`paused` -> `false`, `watch_and_chat`/`chat_only` -> `true`).
+    pub fn is_enabled(&self) -> bool {
+        match self.legacy_mode.as_deref() {
+            Some("paused") => false,
+            Some("watch_and_chat") | Some("chat_only") => true,
+            _ => self.enabled,
         }
     }
 
-    pub fn set_mode(&mut self, mode: ChannelMode) {
-        self.mode = Some(mode);
-        self.enabled = mode != ChannelMode::Paused;
+    pub fn normalize_legacy(&mut self) {
+        self.enabled = self.is_enabled();
+        self.legacy_mode = None;
     }
 }
 

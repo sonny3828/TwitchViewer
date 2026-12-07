@@ -80,6 +80,9 @@ pub fn run() {
 
             let config_existed = data_dir.join(crate::storage::json_store::CONFIG_FILE).exists();
             let mut config = storage.load_config().unwrap_or_default();
+            for ch in &mut config.channels {
+                ch.normalize_legacy();
+            }
             let cache = storage.load_state_cache().unwrap_or_default();
             let stats = storage.load_stats().unwrap_or_default();
 
@@ -235,7 +238,6 @@ pub fn run() {
             commands::channels::remove_channel,
             commands::channels::reorder_channels,
             commands::channels::update_channel_settings,
-            commands::channels::set_channel_mode,
             commands::channels::set_slot_selection_mode,
             commands::channels::assign_watching_slot,
             commands::channels::update_watching_config,

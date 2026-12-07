@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Rust dynamic placeholder engine**: substitutes `{mention}` (with matching `allowed_mentions`), `{channel}`, `{channel_url}`, `{avatar_url}`, `{game}`, `{title}`, `{viewers}`, `{source}`, `{timestamp}`, plus event-specific `{keyword}`, `{confidence}`, `{author}`, `{message}`, `{points}`, `{total_points}`, `{raid_target}`, `{drop_name}`, `{campaign_name}`, and automatically strips empty lines/fields to prevent Discord `HTTP 400` rejections.
   - **Visual Message & Embed Editor + Live Discord Preview**: accessible from every webhook in Settings with clickable variable insertion pills, field manager (add/edit/inline/reorder/delete), **Reset to Default (EN)** button, faithful dark-theme Discord mockup preview, and **Send Test to Discord** sending the exact template currently being edited.
 
+### Changed
+- **Simplified 2-Slot Active Watching Management & Direct `CHAT` Status (Removed Per-Channel Mode Dropdown & "Waiting" State)**:
+  - Simplified each channel to a single `enabled: bool` (**Active / Paused**) state with transparent migration of any legacy 3-state `mode` config (`paused` -> `enabled = false`, `watch_and_chat`/`chat_only` -> `enabled = true`).
+  - Added direct live-channel dropdown selectors and 1-click **Release (`×`)** buttons inside both **Slot 1** and **Slot 2** cards in the top Active Watching banner (with automatic slot release in Manual mode if a stream goes offline, and immediate Spade switch onto the newly chosen channel while keeping the previous channel on IRC `CHAT`).
+  - Removed the per-channel 3-state dropdown and the `"WAITING"` status completely: every channel card now displays strictly 4 clear states (**`SLOT 1`**, **`SLOT 2`**, **`CHAT`** for all other active channels online or offline, or **`PAUSED`**), paired with direct 1-click **`Slot 1`** / **`Slot 2`** buttons and a clean **Active / Paused** toggle.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

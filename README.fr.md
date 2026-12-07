@@ -36,10 +36,9 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 
 ## 3. Fonctionnalités principales
 
-### Architecture multi-chaînes à 2 niveaux & Gestion explicite des 2 slots
-- **Couche 1 — Visionnage actif (Spade `minute-watched`)** : bandeau explicite **Slot 1** et **Slot 2** en haut de l'onglet Chaînes avec sélecteur **Auto (Priorités)** vs **Manuel (Verrouillé)**, bouton 1-clic **Regarder** / **Mettre en Slot 1** / **Mettre en Slot 2** avec bascule Spade immédiate et badges d'état exclusifs (`SLOT 1`, `SLOT 2`, `EN ATTENTE`, `CHAT SEUL`, `EN PAUSE`, `HORS LIGNE`).
-- **Comportement à 3 états par chaîne** : choisissez indépendamment **Visionnage + Chat** (défaut), **Chat uniquement** (giveaways IRC & watchtime bots tiers sans jamais occuper un slot de visionnage) ou **En pause**.
-- **Couche 2 — Présence chat IRC multiplexée** : une **unique connexion WebSocket IRC** (`wss://irc-ws.chat.twitch.tv:443`) effectue un `JOIN` sur **toutes les chaînes en ligne en mode Visionnage+Chat ou Chat uniquement** (sans limite de 2 slots) pour accumuler le watchtime/uptime des bots tiers (**StreamElements**, **Wizebot**, **Streamlabs**…), puis un `PART` automatique dès qu'elles passent hors ligne. Aucun historique de messages n'est conservé en mémoire.
+### Architecture multi-chaînes à 2 niveaux & Gestion simplifiée des 2 slots
+- **Couche 1 — Visionnage actif (Spade `minute-watched`)** : bandeau **Slot 1** et **Slot 2** en haut de l'onglet Chaînes avec sélecteur direct de chaîne en ligne dans chaque slot, bouton **Libérer (`×`)**, modes **Auto (Priorités)** vs **Manuel (Verrouillé)** (libération auto dès qu'un live se coupe), boutons directs **`Slot 1` / `Slot 2`** sur chaque chaîne en ligne et 4 badges exclusifs (`SLOT 1`, `SLOT 2`, `CHAT`, `EN PAUSE`).
+- **Couche 2 — Présence chat IRC authentifiée multiplexée** : toute chaîne active (`enabled`) hors Slot 1 / Slot 2 reste automatiquement en mode **`CHAT`** sur le WebSocket IRC authentifié (`wss://irc-ws.chat.twitch.tv:443`, en ligne et hors ligne via une file `JOIN` espacée de 650 ms) pour cumuler `!myuptime` / `!watchtime` auprès des bots tiers (**Nightbot**, **StreamElements**, **Wizebot**, **Streamlabs**…) et détecter les giveaways/raids. Aucun historique de messages n'est conservé en mémoire.
 
 ### Monitoring en temps réel & points hors ligne
 - Pastille de statut **En ligne** (verte) / **Hors ligne** (rouge), catégorie, titre, nombre de viewers et **timers de visionnage en direct zéro-overhead** (`14m 20s` / `01:14:20`, distinguant Visionnage actif et Présence chat IRC, calculés côté UI uniquement à partir de timestamps Unix Rust).

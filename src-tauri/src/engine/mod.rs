@@ -22,7 +22,7 @@ use crate::engine::scheduler::{
     WATCH_STREAK_LOAN_MINUTES,
 };
 use crate::i18n;
-use crate::models::config::{ChannelMode, WatchGoalAction, WebhookEventType};
+use crate::models::config::{SlotSelectionMode, WatchGoalAction, WebhookEventType};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
     AppState, ChannelRuntimeState, GiveawayRecord, LogCategory, LogEntry, MAX_RECENT_GIVEAWAYS,
@@ -352,7 +352,7 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
         let mut game_ids = HashSet::new();
         let mut logins = Vec::new();
         for ch in &cfg.channels {
-            if ch.effective_mode() == ChannelMode::Paused {
+            if !ch.is_enabled() {
                 continue;
             }
             ch_ids.insert(ch.channel_id.clone());
@@ -958,6 +958,46 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     let paused = state.paused.load(Ordering::Relaxed);
     let has_session = state.session.read().await.is_some();
 
+    // Auto-release any manual slot whose assigned stream has gone offline or been paused
+    {
+        let rt_map = state.channels_runtime.read().await;
+        let mut cfg = state.config.write().await;
+        if cfg.watching.slot_selection_mode == SlotSelectionMode::Manual {
+            let channels_ref = &cfg.channels;
+            let is_still_live_active = |login: &str| -> bool {
+                channels_ref.iter().any(|c| {
+                    c.login.eq_ignore_ascii_case(login)
+                        && c.is_enabled()
+                        && rt_map
+                            .get(&c.channel_id)
+                            .map(|r| r.is_live && r.broadcast_id.is_some())
+                            .unwrap_or(false)
+                })
+            };
+            let release_s1 = cfg
+                .watching
+                .manual_slot_1
+                .as_deref()
+                .map(|s1| !is_still_live_active(s1))
+                .unwrap_or(false);
+            let release_s2 = cfg
+                .watching
+                .manual_slot_2
+                .as_deref()
+                .map(|s2| !is_still_live_active(s2))
+                .unwrap_or(false);
+            if release_s1 {
+                cfg.watching.manual_slot_1 = None;
+            }
+            if release_s2 {
+                cfg.watching.manual_slot_2 = None;
+            }
+            if release_s1 || release_s2 {
+                let _ = state.storage.save_config(&cfg);
+            }
+        }
+    }
+
     let (channels, watching_cfg, giveaways_enabled) = {
         let cfg = state.config.read().await;
         (
@@ -1019,12 +1059,12 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     {
         let mut rt_map = state.channels_runtime.write().await;
         for ch in &channels {
-            let mode = ch.effective_mode();
-            if mode != ChannelMode::Paused {
+            let active = ch.is_enabled();
+            if active {
                 hermes_enabled.insert(ch.channel_id.clone());
             }
             if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
-                if !paused && has_session && mode != ChannelMode::Paused && rt.is_live {
+                if !paused && has_session && active && rt.is_live {
                     hermes_live.insert(ch.channel_id.clone());
                 }
                 if let Some(ref bid) = rt.broadcast_id {
@@ -1817,7 +1857,7 @@ async fn handle_irc_event(
                     .iter()
                     .find(|c| c.login.eq_ignore_ascii_case(&channel));
                 match ch {
-                    Some(c) if c.effective_mode() != ChannelMode::Paused && c.giveaway_monitor => {
+                    Some(c) if c.is_enabled() && c.giveaway_monitor => {
                         (cfg.giveaways.clone(), c.giveaway_auto_send)
                     }
                     _ => return,

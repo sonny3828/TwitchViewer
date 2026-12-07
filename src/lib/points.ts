@@ -1,10 +1,5 @@
 import { i18n, t } from "../i18n/index.svelte";
-import type { ChannelConfig, ChannelMode, ChannelRuntimeState } from "./types";
-
-export function effectiveChannelMode(ch: ChannelConfig): ChannelMode {
-  if (ch.mode) return ch.mode;
-  return ch.enabled ? "watch_and_chat" : "paused";
-}
+import type { ChannelRuntimeState } from "./types";
 
 export function getSubBadgeInfo(runtime: ChannelRuntimeState | undefined): {
   isSubscribed: boolean;

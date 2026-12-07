@@ -551,25 +551,48 @@ async fn refresh_drops_and_autoclaim_with_force(
         }
 
         if !ids_to_fetch.is_empty() {
-            if let Ok((extra_camps, extra_drops)) = state
+            match state
                 .gql
                 .fetch_drop_campaign_details_batch(session, &ids_to_fetch)
                 .await
             {
-                if force || cached_camps.is_empty() {
-                    *state.cached_campaign_details.write().await = (
-                        Some(Instant::now()),
-                        extra_camps.clone(),
-                        extra_drops.clone(),
-                    );
-                } else {
-                    let mut guard = state.cached_campaign_details.write().await;
-                    guard.0 = Some(Instant::now());
-                    guard.1.extend(extra_camps.clone());
-                    guard.2.extend(extra_drops.clone());
+                Ok((extra_camps, extra_drops)) => {
+                    if !extra_drops.is_empty() {
+                        if force || cached_camps.is_empty() {
+                            *state.cached_campaign_details.write().await = (
+                                Some(Instant::now()),
+                                extra_camps.clone(),
+                                extra_drops.clone(),
+                            );
+                        } else {
+                            let mut guard = state.cached_campaign_details.write().await;
+                            guard.0 = Some(Instant::now());
+                            guard.1.extend(extra_camps.clone());
+                            guard.2.extend(extra_drops.clone());
+                        }
+                    }
+                    dashboard_campaigns.extend(extra_camps);
+                    dashboard_drops.extend(extra_drops);
                 }
-                dashboard_campaigns.extend(extra_camps);
-                dashboard_drops.extend(extra_drops);
+                Err(err) => {
+                    tracing::warn!("DropCampaignDetails batch GraphQL error: {err}");
+                    if state.is_debug_mode() {
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Error,
+                            channel_login: None,
+                            message: i18n::log_drops_gql_error(
+                                lang,
+                                "DropCampaignDetails",
+                                &err.to_string(),
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: true,
+                        });
+                    }
+                }
             }
         }
         dashboard_campaigns.extend(cached_camps);

@@ -381,6 +381,22 @@ export interface DropProgressItem {
   requires_account_link: boolean;
 }
 
+export interface ActiveDropCampaign {
+  id: string;
+  name: string;
+  game_id: string | null;
+  game_name: string | null;
+  image_url: string | null;
+  account_link_url: string | null;
+  start_at: string | null;
+  end_at: string | null;
+  allowed_channel_ids: string[];
+  allowed_channel_logins?: string[];
+  allow_is_enabled: boolean;
+  is_account_connected: boolean;
+  requires_account_link: boolean;
+}
+
 export interface ClaimedDropRecord {
   drop_id: string;
   campaign_name: string;
@@ -456,6 +472,7 @@ export interface AppSnapshot {
   drops_auto_farm: DropsAutoFarmState;
   channels_runtime: Record<string, ChannelRuntimeState>;
   drops: DropProgressItem[];
+  active_campaigns?: ActiveDropCampaign[];
   claimed_drops_history: ClaimedDropRecord[];
   stats: StatsStore;
   logs: LogEntry[];

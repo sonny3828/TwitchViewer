@@ -166,11 +166,14 @@
       onclick={() => (activeTab = "drops")}
     >
       {t("app.tab.drops", {
-        count: new Set(
-          (snapshot?.drops ?? []).map(
+        count: new Set([
+          ...(snapshot?.drops ?? []).map(
             (d) => d.campaign_id || d.campaign_name || d.drop_id,
           ),
-        ).size,
+          ...(snapshot?.active_campaigns ?? [])
+            .map((c) => c.id || c.name)
+            .filter(Boolean),
+        ]).size,
       })}
     </button>
     <button

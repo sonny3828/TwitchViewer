@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Récupération complète de toutes les campagnes Drops actives via GraphQL inline (`ViewerDropsDashboard` & `DropCampaignDetails`)** :
+  - Suppression de la dépendance aux `sha256Hash` persistés obsolètes sur `ViewerDropsDashboard`, `DropCampaignDetails` et `Inventory` au profit de requêtes GraphQL inline vérifiées (incluant `game.boxArtURL`, `allow.channels`, `timeBasedDrops`, `isAccountConnected`, `accountLinkURL` et `gameEventDrops`), avec repli automatique en 2 étapes (inline complet -> résumé léger + `DropCampaignDetails` batché par paquets de 15) et cascade automatique `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Android` (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) -> `Session`.
+  - Fin de l'avalement silencieux des erreurs sur `DropCampaignDetails` (journalisation explicite en mode débogage) et interdiction de mettre en cache un résultat vide.
+  - Exposition de `active_campaigns` dans `AppSnapshot` et fusion avec `drops` dans `DropsTab.svelte` & `App.svelte` afin d'afficher **100 % des campagnes `ACTIVE` Twitch** avec le compteur exact (`Toutes (N)`).
+
 ### Ajouts
 - **Catalogue complet des campagnes Drops actives, cartes repliées par défaut, recherche & Auto-Farm en 1 clic (`Farmer` / `Stop` + bascule automatique)** :
   - Récupération de **l'intégralité des campagnes `ACTIVE`** sur Twitch via `ViewerDropsDashboard`, enrichies par lots (`DropCampaignDetails`, 20 campagnes par requête avec cache 10 min) puis fusionnées avec la progression/réclamation `Inventory`, au lieu de se limiter aux jeux suivis.

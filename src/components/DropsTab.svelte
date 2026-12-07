@@ -49,6 +49,7 @@
 
   const snapshot = $derived(appStore.snapshot);
   const drops = $derived(snapshot?.drops ?? []);
+  const activeCampaigns = $derived(snapshot?.active_campaigns ?? []);
   const history = $derived(snapshot?.claimed_drops_history ?? []);
   const autoFarm = $derived(snapshot?.drops_auto_farm ?? null);
 
@@ -75,7 +76,7 @@
   });
 
   const campaigns = $derived.by<GroupedDropCampaign[]>(() => {
-    if (drops.length === 0) return [];
+    if (drops.length === 0 && activeCampaigns.length === 0) return [];
 
     const byKey = new Map<string, DropProgressItem[]>();
     for (const item of drops) {
@@ -89,6 +90,17 @@
         bucket.push(item);
       } else {
         byKey.set(key, [item]);
+      }
+    }
+
+    const activeCampById = new Map(
+      activeCampaigns.filter((c) => c.id).map((c) => [c.id, c]),
+    );
+    // Guarantee every ACTIVE campaign from ViewerDropsDashboard appears even if it has 0 timeBasedDrops yet
+    for (const camp of activeCampaigns) {
+      const key = camp.id?.trim() || camp.name?.trim();
+      if (key && !byKey.has(key)) {
+        byKey.set(key, []);
       }
     }
 
@@ -112,16 +124,22 @@
       });
 
       const first = items[0];
-      const gameId = items.find((i) => i.game_id)?.game_id ?? null;
+      const meta = activeCampById.get(id);
+      const gameId =
+        items.find((i) => i.game_id)?.game_id ?? meta?.game_id ?? null;
       const rawGameName =
-        items.find((i) => i.game_name?.trim())?.game_name?.trim() ?? null;
+        items.find((i) => i.game_name?.trim())?.game_name?.trim() ??
+        meta?.game_name?.trim() ??
+        null;
       const hasExternalGame = Boolean(gameId || rawGameName);
       const gameName = rawGameName || t("drops.fallback_game");
       const name =
         items.find((i) => i.campaign_name?.trim())?.campaign_name?.trim() ||
+        meta?.name?.trim() ||
         gameName;
       const imageUrl =
         items.find((i) => i.campaign_image_url)?.campaign_image_url ??
+        meta?.image_url ??
         items.find((i) => i.image_url)?.image_url ??
         null;
       const description =
@@ -129,13 +147,13 @@
           .find((i) => i.campaign_description?.trim())
           ?.campaign_description?.trim() ?? null;
 
-      let startAt: string | null = null;
-      let endAt: string | null = null;
-      let isAccountConnected = false;
-      let requiresAccountLink = false;
-      let accountLinkUrl: string | null = null;
-      let allowIsEnabled = false;
-      const allowedSet = new Set<string>();
+      let startAt: string | null = meta?.start_at ?? null;
+      let endAt: string | null = meta?.end_at ?? null;
+      let isAccountConnected = Boolean(meta?.is_account_connected);
+      let requiresAccountLink = Boolean(meta?.requires_account_link);
+      let accountLinkUrl: string | null = meta?.account_link_url ?? null;
+      let allowIsEnabled = Boolean(meta?.allow_is_enabled);
+      const allowedSet = new Set<string>(meta?.allowed_channel_ids ?? []);
 
       for (const it of items) {
         if (it.start_at && (!startAt || it.start_at < startAt)) {
@@ -159,6 +177,9 @@
         for (const chId of it.allowed_channel_ids ?? []) {
           if (chId) allowedSet.add(chId);
         }
+      }
+      if (isAccountConnected) {
+        requiresAccountLink = false;
       }
       const allowedChannelIds = [...allowedSet];
 
@@ -190,17 +211,20 @@
         farmingChannels.push(autoFarm.channel_display_name);
       }
 
+      const campIdRef = first?.campaign_id || meta?.id || id;
+      const campNameRef = first?.campaign_name || meta?.name || name;
+
       for (const ch of configuredChannels) {
         const rt = runtimeMap[ch.channel_id];
         const isWatchedSlot = activeSlotLogins.has(ch.login.toLowerCase());
         const matchesCampaign =
           (rt?.active_drop_campaign_id &&
-            first.campaign_id &&
-            rt.active_drop_campaign_id === first.campaign_id) ||
+            campIdRef &&
+            rt.active_drop_campaign_id === campIdRef) ||
           (rt?.active_drop_campaign_name &&
-            first.campaign_name &&
+            campNameRef &&
             rt.active_drop_campaign_name.toLowerCase() ===
-              first.campaign_name.toLowerCase());
+              campNameRef.toLowerCase());
 
         if (isWatchedSlot && rt?.is_live && rt.has_active_drops && matchesCampaign) {
           if (

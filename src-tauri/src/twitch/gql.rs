@@ -14,8 +14,8 @@ use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
     ANDROID_USER_AGENT, CLIENT_ID_ANDROID, CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE,
     GQL_URL, HASH_CLAIM_COMMUNITY_POINTS, HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT,
-    HASH_DROPS_AVAILABLE, HASH_DROPS_CAMPAIGN_DETAILS, HASH_DROPS_DASHBOARD, HASH_DROPS_INVENTORY,
-    HASH_DROP_CURRENT_SESSION, HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
+    HASH_DROPS_AVAILABLE, HASH_DROPS_DASHBOARD, HASH_DROPS_INVENTORY, HASH_DROP_CURRENT_SESSION,
+    HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -232,6 +232,8 @@ struct GqlDropGame {
     id: Option<String>,
     name: Option<String>,
     display_name: Option<String>,
+    #[serde(rename = "boxArtURL")]
+    box_art_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -798,93 +800,98 @@ impl TwitchGqlClient {
         Ok(out)
     }
 
-    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops).
-    /// Tries TwitchDropsMiner's persisted `Inventory` query first, with automatic fallback to
-    /// an inline GraphQL query if Twitch rotates the hash.
+    /// Fetches the user's current Twitch Drops inventory (`dropCampaignsInProgress` and
+    /// `gameEventDrops`) using a direct inline GraphQL query with automatic `Web` / `Android` /
+    /// `Session` profile fallback (zero reliance on stale persisted query hashes).
     pub async fn fetch_drops_inventory(
         &self,
         session: &StoredSession,
     ) -> AppResult<Vec<DropProgressItem>> {
-        let persisted_payload = json!({
+        let inline_payload = json!({
             "operationName": "Inventory",
-            "variables": {
-                "fetchRewardCampaigns": false
-            },
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": HASH_DROPS_INVENTORY
-                }
-            }
-        });
-
-        let mut data = self
-            .post_drops_single(session, &persisted_payload, "Inventory")
-            .await?;
-
-        let needs_inline = is_persisted_query_rejected(&data)
-            || data
-                .pointer("/data/currentUser")
-                .map_or(true, Value::is_null);
-
-        if needs_inline {
-            let inline_payload = json!({
-                "operationName": "Inventory",
-                "query": r#"query Inventory {
-                    currentUser {
-                        id
-                        inventory {
-                            dropCampaignsInProgress {
+            "query": r#"query Inventory {
+                currentUser {
+                    id
+                    inventory {
+                        dropCampaignsInProgress {
+                            id
+                            name
+                            description
+                            status
+                            startAt
+                            endAt
+                            accountLinkURL
+                            imageURL
+                            self {
+                                isAccountConnected
+                            }
+                            game {
                                 id
                                 name
-                                status
-                                startAt
-                                endAt
-                                accountLinkURL
-                                imageURL
-                                self {
-                                    isAccountConnected
-                                }
-                                game {
+                                displayName
+                                boxArtURL
+                            }
+                            allow {
+                                isEnabled
+                                channels {
                                     id
                                     name
                                     displayName
                                 }
-                                allow {
-                                    isEnabled
-                                    channels {
+                            }
+                            timeBasedDrops {
+                                id
+                                name
+                                startAt
+                                endAt
+                                requiredMinutesWatched
+                                benefitEdges {
+                                    benefit {
                                         id
                                         name
-                                        displayName
+                                        imageAssetURL
                                     }
                                 }
-                                timeBasedDrops {
-                                    id
-                                    name
-                                    startAt
-                                    endAt
-                                    requiredMinutesWatched
-                                    benefitEdges {
-                                        benefit {
-                                            id
-                                            name
-                                            imageAssetURL
-                                        }
-                                    }
-                                    self {
-                                        currentMinutesWatched
-                                        dropInstanceID
-                                        isClaimed
-                                        hasPreconditionsMet
-                                    }
+                                self {
+                                    currentMinutesWatched
+                                    dropInstanceID
+                                    isClaimed
+                                    hasPreconditionsMet
                                 }
                             }
                         }
+                        gameEventDrops {
+                            id
+                            name
+                            totalCount
+                            lastAwardedAt
+                        }
                     }
-                }"#
+                }
+            }"#
+        });
+
+        let mut data = self
+            .post_drops_inline_cascade(session, &inline_payload, "Inventory", true)
+            .await?;
+
+        if data
+            .pointer("/data/currentUser")
+            .map_or(true, Value::is_null)
+        {
+            // Fallback to persisted Inventory query if inline was rejected on all profiles
+            let persisted_payload = json!({
+                "operationName": "Inventory",
+                "variables": { "fetchRewardCampaigns": false },
+                "extensions": {
+                    "persistedQuery": {
+                        "version": 1,
+                        "sha256Hash": HASH_DROPS_INVENTORY
+                    }
+                }
             });
             data = self
-                .post_drops_single(session, &inline_payload, "Inventory")
+                .post_drops_single(session, &persisted_payload, "Inventory")
                 .await?;
         }
 
@@ -979,17 +986,141 @@ impl TwitchGqlClient {
         Ok(parse_drop_current_session(&data))
     }
 
-    /// Fetches currently active Drop campaigns AND their time-based drops from Twitch Drops Dashboard
-    /// (`ViewerDropsDashboard`), trying the persisted query first with inline fallback.
+    /// Fetches ALL currently `ACTIVE` Drop campaigns on Twitch via a direct inline GraphQL query
+    /// (`currentUser { dropCampaigns { ... } }`, zero reliance on stale `sha256Hash` persisted queries).
+    ///
+    /// Uses a 2-stage strategy across `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Android`
+    /// (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) -> `Session`:
+    /// 1. Rich inline query including `timeBasedDrops`, `allow.channels`, `game.boxArtURL`, and `self`.
+    /// 2. Lightweight summary inline fallback if Twitch rejects the rich query due to query complexity
+    ///    (followed by batched `DropCampaignDetails` enrichment for every active campaign).
     pub async fn fetch_active_drop_campaigns(
         &self,
         session: &StoredSession,
     ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        let rich_inline_payload = json!({
+            "operationName": "ViewerDropsDashboard",
+            "query": r#"query ViewerDropsDashboard {
+                currentUser {
+                    id
+                    dropCampaigns {
+                        id
+                        name
+                        description
+                        status
+                        startAt
+                        endAt
+                        accountLinkURL
+                        imageURL
+                        self {
+                            isAccountConnected
+                        }
+                        game {
+                            id
+                            name
+                            displayName
+                            boxArtURL
+                        }
+                        allow {
+                            isEnabled
+                            channels {
+                                id
+                                name
+                                displayName
+                            }
+                        }
+                        timeBasedDrops {
+                            id
+                            name
+                            startAt
+                            endAt
+                            requiredMinutesWatched
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                        }
+                    }
+                }
+            }"#
+        });
+
+        let summary_inline_payload = json!({
+            "operationName": "ViewerDropsDashboard",
+            "query": r#"query ViewerDropsDashboard {
+                currentUser {
+                    id
+                    dropCampaigns {
+                        id
+                        name
+                        description
+                        status
+                        startAt
+                        endAt
+                        accountLinkURL
+                        imageURL
+                        self {
+                            isAccountConnected
+                        }
+                        game {
+                            id
+                            name
+                            displayName
+                            boxArtURL
+                        }
+                    }
+                }
+            }"#
+        });
+
+        let mut last_err: Option<AppError> = None;
+
+        for payload in [&rich_inline_payload, &summary_inline_payload] {
+            match self
+                .post_drops_inline_cascade(session, payload, "ViewerDropsDashboard", true)
+                .await
+            {
+                Ok(data) => {
+                    if let Err(err) = check_gql_errors(&data, "ViewerDropsDashboard") {
+                        last_err = Some(err);
+                        continue;
+                    }
+                    if let Some(campaigns_val) = data
+                        .pointer("/data/currentUser/dropCampaigns")
+                        .filter(|v| v.is_array())
+                    {
+                        let parsed = parse_drop_campaigns(
+                            campaigns_val,
+                            None,
+                            true,
+                            "ViewerDropsDashboard",
+                        )?;
+                        if !parsed.0.is_empty() || payload == &summary_inline_payload {
+                            return Ok(parsed);
+                        }
+                    } else if data
+                        .pointer("/data/currentUser")
+                        .map_or(true, Value::is_null)
+                    {
+                        last_err = Some(AppError::Twitch(
+                            "ViewerDropsDashboard GraphQL returned empty/null currentUser"
+                                .to_string(),
+                        ));
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        // Last-resort fallback to persisted query if both inline payloads failed
         let persisted_payload = json!({
             "operationName": "ViewerDropsDashboard",
-            "variables": {
-                "fetchRewardCampaigns": false
-            },
+            "variables": { "fetchRewardCampaigns": false },
             "extensions": {
                 "persistedQuery": {
                     "version": 1,
@@ -997,97 +1128,31 @@ impl TwitchGqlClient {
                 }
             }
         });
-
-        let mut data = self
+        if let Ok(data) = self
             .post_drops_single(session, &persisted_payload, "ViewerDropsDashboard")
-            .await?;
-
-        if is_persisted_query_rejected(&data)
-            || data
-                .pointer("/data/currentUser")
-                .map_or(true, Value::is_null)
+            .await
         {
-            let inline_payload = json!({
-                "operationName": "ViewerDropsDashboard",
-                "query": r#"query ViewerDropsDashboard {
-                    currentUser {
-                        id
-                        dropCampaigns {
-                            id
-                            name
-                            status
-                            startAt
-                            endAt
-                            accountLinkURL
-                            imageURL
-                            self {
-                                isAccountConnected
-                            }
-                            game {
-                                id
-                                name
-                                displayName
-                            }
-                            allow {
-                                isEnabled
-                                channels {
-                                    id
-                                    name
-                                    displayName
-                                }
-                            }
-                            timeBasedDrops {
-                                id
-                                name
-                                startAt
-                                endAt
-                                requiredMinutesWatched
-                                benefitEdges {
-                                    benefit {
-                                        id
-                                        name
-                                        imageAssetURL
-                                    }
-                                }
-                                self {
-                                    currentMinutesWatched
-                                    dropInstanceID
-                                    isClaimed
-                                    hasPreconditionsMet
-                                }
-                            }
-                        }
-                    }
-                }"#
-            });
-            data = self
-                .post_drops_single(session, &inline_payload, "ViewerDropsDashboard")
-                .await?;
+            check_gql_errors(&data, "ViewerDropsDashboard")?;
+            if let Some(campaigns_val) = data
+                .pointer("/data/currentUser/dropCampaigns")
+                .filter(|v| v.is_array())
+            {
+                return parse_drop_campaigns(campaigns_val, None, true, "ViewerDropsDashboard");
+            }
         }
 
-        check_gql_errors(&data, "ViewerDropsDashboard")?;
-
-        if data
-            .pointer("/data/currentUser")
-            .map_or(true, Value::is_null)
-        {
-            return Err(AppError::Twitch(
-                "ViewerDropsDashboard GraphQL returned empty/null currentUser".to_string(),
-            ));
-        }
-
-        let Some(campaigns_val) = data
-            .pointer("/data/currentUser/dropCampaigns")
-            .filter(|v| !v.is_null())
-        else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-
-        parse_drop_campaigns(campaigns_val, None, true, "ViewerDropsDashboard")
+        Err(last_err.unwrap_or_else(|| {
+            AppError::Twitch(
+                "ViewerDropsDashboard GraphQL returned no dropCampaigns across all profiles"
+                    .to_string(),
+            )
+        }))
     }
 
-    /// Fetches detailed campaign metadata (`timeBasedDrops`, `allow.channels`, `game`) for a single
-    /// active campaign ID via `DropCampaignDetails` when `ViewerDropsDashboard` omits drop tiers.
+    /// Fetches detailed campaign metadata (`timeBasedDrops`, `allow.channels`, `game`,
+    /// `isAccountConnected`, `accountLinkURL`) for a single active campaign ID via inline
+    /// `DropCampaignDetails`.
+    #[allow(dead_code)]
     pub async fn fetch_drop_campaign_details(
         &self,
         session: &StoredSession,
@@ -1097,107 +1162,14 @@ impl TwitchGqlClient {
         if cid.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-
-        let persisted_payload = json!({
-            "operationName": "DropCampaignDetails",
-            "variables": {
-                "dropID": cid,
-                "channelLogin": session.login.to_lowercase()
-            },
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": HASH_DROPS_CAMPAIGN_DETAILS
-                }
-            }
-        });
-
-        let mut data = self
-            .post_drops_single(session, &persisted_payload, "DropCampaignDetails")
-            .await?;
-
-        if is_persisted_query_rejected(&data)
-            || data
-                .pointer("/data/user/dropCampaign")
-                .map_or(true, Value::is_null)
-        {
-            let inline_payload = json!({
-                "operationName": "DropCampaignDetails",
-                "query": r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
-                    user(login: $channelLogin) {
-                        dropCampaign(id: $dropID) {
-                            id
-                            name
-                            status
-                            startAt
-                            endAt
-                            accountLinkURL
-                            imageURL
-                            self {
-                                isAccountConnected
-                            }
-                            game {
-                                id
-                                name
-                                displayName
-                            }
-                            allow {
-                                isEnabled
-                                channels {
-                                    id
-                                    name
-                                    displayName
-                                }
-                            }
-                            timeBasedDrops {
-                                id
-                                name
-                                startAt
-                                endAt
-                                requiredMinutesWatched
-                                benefitEdges {
-                                    benefit {
-                                        id
-                                        name
-                                        imageAssetURL
-                                    }
-                                }
-                                self {
-                                    currentMinutesWatched
-                                    dropInstanceID
-                                    isClaimed
-                                    hasPreconditionsMet
-                                }
-                            }
-                        }
-                    }
-                }"#,
-                "variables": {
-                    "dropID": cid,
-                    "channelLogin": session.login.to_lowercase()
-                }
-            });
-            data = self
-                .post_drops_single(session, &inline_payload, "DropCampaignDetails")
-                .await?;
-        }
-
-        check_gql_errors(&data, "DropCampaignDetails")?;
-
-        let Some(camp_val) = data
-            .pointer("/data/user/dropCampaign")
-            .filter(|v| !v.is_null())
-        else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-
-        let wrapped = Value::Array(vec![camp_val.clone()]);
-        parse_drop_campaigns(&wrapped, None, false, "DropCampaignDetails")
+        self.fetch_drop_campaign_details_batch(session, &[cid.to_string()])
+            .await
     }
 
-    /// Fetches `DropCampaignDetails` for many active campaigns in fast batched HTTP/2 POSTs
-    /// (up to 20 campaigns per request), falling back to inline batch queries if persisted hashes
-    /// are rejected.
+    /// Fetches `DropCampaignDetails` for many active campaigns in fast batched inline HTTP/2 POSTs
+    /// (15 campaigns per request, zero reliance on stale persisted query hashes).
+    /// Tries `Android` (bypasses Web Kasada `IntegrityCheckFailed` on `DropCampaignDetails`) then
+    /// `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Session`, and surfaces GraphQL errors explicitly.
     pub async fn fetch_drop_campaign_details_batch(
         &self,
         session: &StoredSession,
@@ -1226,6 +1198,7 @@ impl TwitchGqlClient {
                         id
                         name
                         displayName
+                        boxArtURL
                     }
                     allow {
                         isEnabled
@@ -1248,12 +1221,6 @@ impl TwitchGqlClient {
                                 imageAssetURL
                             }
                         }
-                        self {
-                            currentMinutesWatched
-                            dropInstanceID
-                            isClaimed
-                            hasPreconditionsMet
-                        }
                     }
                 }
             }
@@ -1261,58 +1228,76 @@ impl TwitchGqlClient {
 
         let mut all_campaigns = Vec::new();
         let mut all_drops = Vec::new();
+        let mut first_err: Option<AppError> = None;
 
-        for chunk in campaign_ids.chunks(20) {
-            let persisted_ops: Vec<Value> = chunk
+        for chunk in campaign_ids.chunks(15) {
+            let inline_ops: Vec<Value> = chunk
                 .iter()
                 .map(|cid| {
                     json!({
                         "operationName": "DropCampaignDetails",
+                        "query": inline_query,
                         "variables": {
                             "dropID": cid,
                             "channelLogin": login_lower
-                        },
-                        "extensions": {
-                            "persistedQuery": {
-                                "version": 1,
-                                "sha256Hash": HASH_DROPS_CAMPAIGN_DETAILS
-                            }
                         }
                     })
                 })
                 .collect();
 
-            let mut responses = match self
-                .post_drops_batch(session, &persisted_ops, "DropCampaignDetails")
-                .await
-            {
-                Ok(r) => r,
-                Err(_) => Vec::new(),
-            };
+            let body = Value::Array(inline_ops);
+            let mut responses: Vec<Value> = Vec::new();
+            let mut chunk_err: Option<AppError> = None;
 
-            let needs_inline = responses.len() != chunk.len()
-                || responses.iter().any(is_persisted_query_rejected);
-
-            if needs_inline {
-                let inline_ops: Vec<Value> = chunk
-                    .iter()
-                    .map(|cid| {
-                        json!({
-                            "operationName": "DropCampaignDetails",
-                            "query": inline_query,
-                            "variables": {
-                                "dropID": cid,
-                                "channelLogin": login_lower
-                            }
-                        })
-                    })
-                    .collect();
-                if let Ok(inline_res) = self
-                    .post_drops_batch(session, &inline_ops, "DropCampaignDetails")
+            for profile in [
+                GqlClientProfile::Android,
+                GqlClientProfile::Web,
+                GqlClientProfile::Session,
+            ] {
+                if profile == GqlClientProfile::Session
+                    && (session.client_id == CLIENT_ID_ANDROID
+                        || session.client_id == CLIENT_ID_WEB)
+                {
+                    continue;
+                }
+                match self
+                    .send_raw_with_backoff(session, profile, &body)
                     .await
                 {
-                    responses = inline_res;
+                    Ok((Value::Array(arr), _)) => {
+                        let any_valid = arr.iter().any(|item| {
+                            item.pointer("/data/user/dropCampaign")
+                                .is_some_and(|v| !v.is_null())
+                        });
+                        if any_valid {
+                            responses = arr;
+                            chunk_err = None;
+                            break;
+                        }
+                        if let Some(err_item) = arr.iter().find(|it| it.get("errors").is_some()) {
+                            if let Err(e) = check_gql_errors(err_item, "DropCampaignDetails") {
+                                chunk_err = Some(e);
+                            }
+                        }
+                    }
+                    Ok((other, _)) => {
+                        if let Err(e) = check_gql_errors(&other, "DropCampaignDetails") {
+                            chunk_err = Some(e);
+                        }
+                    }
+                    Err(e) => {
+                        chunk_err = Some(e);
+                    }
                 }
+            }
+
+            if responses.is_empty() {
+                if let Some(e) = chunk_err {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                continue;
             }
 
             let mut raw_camps = Vec::new();
@@ -1322,17 +1307,32 @@ impl TwitchGqlClient {
                     .filter(|v| !v.is_null())
                 {
                     raw_camps.push(camp_val.clone());
+                } else if let Err(e) = check_gql_errors(&item, "DropCampaignDetails") {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
                 }
             }
 
             if !raw_camps.is_empty() {
                 let wrapped = Value::Array(raw_camps);
-                if let Ok((camps, drops)) =
-                    parse_drop_campaigns(&wrapped, None, true, "DropCampaignDetails")
-                {
-                    all_campaigns.extend(camps);
-                    all_drops.extend(drops);
+                match parse_drop_campaigns(&wrapped, None, true, "DropCampaignDetails") {
+                    Ok((camps, drops)) => {
+                        all_campaigns.extend(camps);
+                        all_drops.extend(drops);
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
                 }
+            }
+        }
+
+        if all_campaigns.is_empty() && all_drops.is_empty() {
+            if let Some(err) = first_err {
+                return Err(err);
             }
         }
 
@@ -2537,6 +2537,79 @@ impl TwitchGqlClient {
     /// `Origin`/`Referer`/`Client-Integrity` headers) to bypass Kasada `IntegrityCheckFailed`
     /// rejections (TwitchDropsMiner method). Automatically retries with `GqlClientProfile::Session`
     /// if Android Client-Id is rejected (`401`/`403`) or returns a `null` `currentUser`.
+    /// Sends an inline Drops GraphQL query trying `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) first
+    /// (or `Android` first when `web_first == false`), automatically falling back across
+    /// `Web` -> `Android` -> `Session` whenever Twitch returns `IntegrityCheckFailed`, HTTP 401/403,
+    /// GraphQL errors, or `currentUser: null`.
+    async fn post_drops_inline_cascade(
+        &self,
+        session: &StoredSession,
+        body: &Value,
+        op_name: &str,
+        web_first: bool,
+    ) -> AppResult<Value> {
+        let profiles = if web_first {
+            [
+                GqlClientProfile::Web,
+                GqlClientProfile::Android,
+                GqlClientProfile::Session,
+            ]
+        } else {
+            [
+                GqlClientProfile::Android,
+                GqlClientProfile::Web,
+                GqlClientProfile::Session,
+            ]
+        };
+
+        let mut last_val: Option<Value> = None;
+        let mut last_err: Option<AppError> = None;
+
+        for profile in profiles {
+            if profile == GqlClientProfile::Session
+                && (session.client_id == CLIENT_ID_WEB || session.client_id == CLIENT_ID_ANDROID)
+            {
+                continue;
+            }
+            match self.send_raw_with_backoff(session, profile, body).await {
+                Ok((val, used_cid)) => {
+                    let has_errors = val
+                        .get("errors")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
+                    let null_user = val
+                        .pointer("/data/currentUser")
+                        .map_or(true, Value::is_null);
+                    let empty_dashboard = op_name == "ViewerDropsDashboard"
+                        && val
+                            .pointer("/data/currentUser/dropCampaigns")
+                            .and_then(Value::as_array)
+                            .map_or(true, Vec::is_empty);
+
+                    if !has_errors && !null_user && !empty_dashboard {
+                        return Ok(val);
+                    }
+                    tracing::debug!(
+                        "[GraphQL] {op_name} with Client-Id={used_cid} yielded has_errors={has_errors} null_user={null_user} empty_dashboard={empty_dashboard}; trying next profile."
+                    );
+                    last_val = Some(val);
+                }
+                Err(err) => {
+                    tracing::debug!("[GraphQL] {op_name} failed on profile {profile:?}: {err}");
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        if let Some(val) = last_val {
+            Ok(val)
+        } else {
+            Err(last_err.unwrap_or_else(|| {
+                AppError::Twitch(format!("{op_name} failed across all GraphQL client profiles"))
+            }))
+        }
+    }
+
     async fn post_drops_single(
         &self,
         session: &StoredSession,
@@ -3264,8 +3337,12 @@ fn parse_drop_campaigns(
         let game_name = camp.game.as_ref().and_then(|g| {
             non_empty(g.display_name.clone()).or_else(|| non_empty(g.name.clone()))
         });
+        let game_box_art_url = camp
+            .game
+            .as_ref()
+            .and_then(|g| non_empty(g.box_art_url.clone()));
         let has_game = camp.game.is_some() && (game_id.is_some() || game_name.is_some());
-        let camp_image_url = non_empty(camp.image_url);
+        let camp_image_url = non_empty(camp.image_url).or(game_box_art_url);
         let camp_description = non_empty(camp.description);
         let account_link_url = non_empty(camp.account_link_url);
         let is_account_connected_raw = camp

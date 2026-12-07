@@ -302,6 +302,7 @@ pub struct AppSnapshot {
     pub drops_auto_farm: DropsAutoFarmState,
     pub channels_runtime: HashMap<String, ChannelRuntimeState>,
     pub drops: Vec<DropProgressItem>,
+    pub active_campaigns: Vec<ActiveDropCampaign>,
     pub claimed_drops_history: Vec<ClaimedDropRecord>,
     pub stats: StatsStore,
     pub logs: Vec<LogEntry>,

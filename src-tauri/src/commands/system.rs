@@ -29,6 +29,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
     let drops_auto_farm = state.auto_farm.read().await.clone();
     let channels_runtime = state.channels_runtime.read().await.clone();
     let drops = state.drops.read().await.clone();
+    let active_campaigns = state.active_campaigns.read().await.clone();
     let claimed_drops_history = state.cache.read().await.claimed_drops_history.clone();
     let stats = state.stats.read().await.clone();
     let logs: Vec<LogEntry> = state.logs.read().await.iter().cloned().collect();
@@ -53,6 +54,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
         drops_auto_farm,
         channels_runtime,
         drops,
+        active_campaigns,
         claimed_drops_history,
         stats,
         logs,

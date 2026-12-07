@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Full Active Twitch Drops Catalog via Direct Inline GQL (`ViewerDropsDashboard` & `DropCampaignDetails`)**:
+  - Replaced stale persisted `sha256Hash` dependence on `ViewerDropsDashboard`, `DropCampaignDetails`, and `Inventory` with schema-verified inline GraphQL queries (including `game.boxArtURL`, `allow.channels`, `timeBasedDrops`, `isAccountConnected`, `accountLinkURL`, and `gameEventDrops`) using a 2-stage inline strategy (rich inline -> lightweight summary fallback + batched 15-op `DropCampaignDetails`) and automatic `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Android` (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) -> `Session` profile cascade.
+  - Stopped silently swallowing `DropCampaignDetails` batch errors (now explicitly logged in Debug Mode) and prevented caching empty detail responses.
+  - Exposed `active_campaigns` directly in `AppSnapshot` and merged them with `drops` in `DropsTab.svelte` & `App.svelte` so **100% of `ACTIVE` Twitch Drop campaigns** are always displayed with accurate campaign counts (`All (N)`).
+
 ### Added
 - **Full Active Twitch Drops Catalog, Collapsed-by-Default Campaign Cards, Search & 1-Click Auto-Farm (`Farm` / `Stop` + Auto-Switch)**:
   - Fetches **all** `ACTIVE` Twitch Drop campaigns via `ViewerDropsDashboard` enriched in batches (`DropCampaignDetails`, 20 campaigns per request with a 10-minute cache) and merged with real-time `Inventory` progress/claims, exposing the complete catalog to the Drops tab instead of only monitored games.

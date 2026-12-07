@@ -51,6 +51,7 @@ pub const HASH_DROPS_INVENTORY: &str =
     "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404";
 pub const HASH_DROPS_DASHBOARD: &str =
     "c16bb890cc8ce7647a96ee69cd313d423a378a3dedadf630a1017cde18975feb";
+#[allow(dead_code)]
 pub const HASH_DROPS_CAMPAIGN_DETAILS: &str =
     "039277bf98f3130929262cc7c6efd9c141ca3749cb6dca442fc8ead9a53f77c1";
 pub const HASH_DROPS_AVAILABLE: &str =

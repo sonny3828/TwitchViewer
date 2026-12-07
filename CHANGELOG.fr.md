@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Pipeline Twitch Drops, campagnes de badges (`game: null`) & Auto-Claim** :
+  - **Fiabilisation Spade `minute-watched`** : génération et conservation d'un `device_id` et d'un `client_session_id` stables (32 caractères) pour la session, envoi complet des headers attendus (`Client-Id`, `X-Device-Id`, `Authorization`, `User-Agent`, `Origin`, `Referer`), rafraîchissement à la volée de `broadcast_id` et `game` juste avant chaque heartbeat (détection immédiate des redémarrages de stream), omission propre de `game` / `game_id` pour les campagnes de badges sans jeu (jamais `"0"` ni chaîne vide), vérification stricte HTTP `204 No Content` et logs détaillés des 2 slots Spade actifs (`[Spade] Slot 1 : <channel> (broadcast_id=...)`) ainsi que de toute erreur dans l'onglet Logs.
+  - **Onglet Drops vide & campagnes de badges (`game: null`)** : remplacement des hashes persistés obsolètes (`PersistedQueryNotFound` sur `Inventory` et `ViewerDropsDashboard`) par des requêtes GraphQL inline validées avec désérialisation tolérante (`#[serde(default)]` sur `game`, `accountLinkURL`, `imageURL`, `timeBasedDrops`, `startAt`, `endAt`), ajout de la récupération `channel.viewerDropCampaigns` sur les chaînes live surveillées, fusion dédupliquée de toutes les campagnes actives/en cours (y compris les badges sans jeu avec libellé de repli `"Événement Twitch"` / `"Twitch"`), synchronisation initiale dès la connexion + rafraîchissement périodique toutes les 4 minutes, et journalisation explicite de toute erreur GraphQL ou `serde_json` dans l'onglet Logs.
+  - **Synchronisation temps réel Hermes v1 & Auto-Claim multi-paliers** : rechargement GraphQL complet automatique lorsqu'un événement `drop-progress` arrive pour un `drop_id` absent localement ou atteint 100 % sans `dropInstanceID`, ajout du fallback en mutation GraphQL inline sur `DropsPage_ClaimDropRewards` (dont le hash persisté renvoyait `PersistedQueryNotFound`), journalisation du nom exact du badge/drop réclamé ou de tout échec, dispatch vers les Webhooks Discord et rechargement post-claim pour débloquer immédiatement les paliers 2+ des badges.
+
 ## [1.5.0] - 2026-12-07
 
 ### Ajouts

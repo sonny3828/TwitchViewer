@@ -28,13 +28,10 @@ pub const DEFAULT_USER_AGENT: &str =
 /// Maximum operations sent in a single batched GraphQL POST (Twitch hard limit is 35).
 pub const GQL_MAX_BATCH_SIZE: usize = 25;
 
-/// Persisted query SHA-256 hashes used by Twitch first-party GQL mutations/queries.
+/// Persisted query SHA-256 hashes used by Twitch first-party GQL mutations/queries
+/// (inline GraphQL fallbacks are used automatically whenever Twitch rotates a hash).
 pub const HASH_CLAIM_COMMUNITY_POINTS: &str =
     "46aaeebe02c99afdf4fc97c7c0cba964124bf6b0af229395f1f6d1feed05b3d0";
-pub const HASH_DROPS_INVENTORY: &str =
-    "379214011900201f4421a4533b41664189d8b35e733b14515654e9214957e508";
-pub const HASH_VIEWER_DROPS_DASHBOARD: &str =
-    "5a4da2ab3d5b47c9f9ce864e727b2cb346af1e3ea8b897fe8f704a97ff017619";
 pub const HASH_CLAIM_DROP_REWARDS: &str =
     "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e872bb04019c5308b8a";
 pub const HASH_JOIN_RAID: &str =

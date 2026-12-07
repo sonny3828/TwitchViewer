@@ -2,17 +2,33 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use reqwest::Client;
-use serde_json::json;
+use rand::Rng;
+use reqwest::{Client, StatusCode};
+use serde_json::{json, Map, Value};
 use tokio::sync::RwLock;
 
 use crate::error::{AppError, AppResult};
-use crate::twitch::constants::SPADE_FALLBACK_URL;
+use crate::twitch::constants::{DEFAULT_USER_AGENT, SPADE_FALLBACK_URL};
+
+/// Parameters required to send a valid Twitch Spade `minute-watched` beacon.
+#[derive(Debug, Clone)]
+pub struct SpadeMinuteWatchedParams<'a> {
+    pub channel_id: &'a str,
+    pub broadcast_id: &'a str,
+    pub channel_login: &'a str,
+    pub user_id: &'a str,
+    pub client_id: &'a str,
+    pub access_token: Option<&'a str>,
+    pub game_id: Option<&'a str>,
+    pub game_name: Option<&'a str>,
+}
 
 #[derive(Clone)]
 pub struct SpadeClient {
     http: Client,
     cached_spade_url: Arc<RwLock<Option<String>>>,
+    device_id: Arc<String>,
+    client_session_id: Arc<String>,
 }
 
 impl SpadeClient {
@@ -20,7 +36,17 @@ impl SpadeClient {
         Self {
             http,
             cached_spade_url: Arc::new(RwLock::new(None)),
+            device_id: Arc::new(generate_alphanumeric_id(32)),
+            client_session_id: Arc::new(generate_hex_id(32)),
         }
+    }
+
+    pub fn device_id(&self) -> &str {
+        self.device_id.as_str()
+    }
+
+    pub fn client_session_id(&self) -> &str {
+        self.client_session_id.as_str()
     }
 
     /// Resolves and caches Twitch's Spade tracking URL lazily from `settings.<hash>.js`.
@@ -43,52 +69,71 @@ impl SpadeClient {
 
     /// Sends a single `minute-watched` beacon event to Twitch's Spade collector
     /// (`application/x-www-form-urlencoded` with `data=<base64(json)>`).
-    /// Returns the HTTP status code (`204` or `200`) on success.
-    pub async fn send_minute_watched(
-        &self,
-        channel_id: &str,
-        broadcast_id: &str,
-        channel_login: &str,
-        user_id: &str,
-    ) -> AppResult<u16> {
-        if channel_id.trim().is_empty() || broadcast_id.trim().is_empty() {
+    /// Strictly expects HTTP `204 No Content` as confirmation from Twitch.
+    pub async fn send_minute_watched(&self, params: SpadeMinuteWatchedParams<'_>) -> AppResult<u16> {
+        let channel_id = params.channel_id.trim();
+        let broadcast_id = params.broadcast_id.trim();
+        let channel_login = params.channel_login.trim();
+
+        if channel_id.is_empty() || broadcast_id.is_empty() || channel_login.is_empty() {
             return Err(AppError::Twitch(format!(
-                "Missing channel_id or broadcast_id for {channel_login}"
+                "Missing channel_id, broadcast_id or channel_login for '{}'",
+                params.channel_login
             )));
         }
-        let uid_num = user_id.trim().parse::<u64>().unwrap_or(0);
+        let uid_num = params.user_id.trim().parse::<u64>().unwrap_or(0);
         if uid_num == 0 {
             return Err(AppError::Twitch(format!(
-                "Invalid numeric user_id '{user_id}' for Spade minute-watched"
+                "Invalid numeric user_id '{}' for Spade minute-watched",
+                params.user_id
             )));
         }
 
         let spade_url = self.resolve_spade_url(channel_login).await;
-        let encoded = build_minute_watched_payload(channel_id, broadcast_id, channel_login, user_id);
+        let encoded = build_minute_watched_payload(
+            channel_id,
+            broadcast_id,
+            channel_login,
+            params.user_id,
+            self.device_id(),
+            self.client_session_id(),
+            params.game_id,
+            params.game_name,
+        );
 
-        let resp = self
+        let mut req = self
             .http
             .post(&spade_url)
-            .form(&[("data", encoded.as_str())])
-            .send()
-            .await?;
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("X-Device-Id", self.device_id())
+            .header("Origin", "https://www.twitch.tv")
+            .header("Referer", format!("https://www.twitch.tv/{channel_login}"));
+
+        if !params.client_id.trim().is_empty() {
+            req = req.header("Client-Id", params.client_id.trim());
+        }
+        if let Some(token) = params.access_token.map(str::trim).filter(|t| !t.is_empty()) {
+            req = req.header("Authorization", format!("OAuth {token}"));
+        }
+
+        let resp = req.form(&[("data", encoded.as_str())]).send().await?;
 
         let status = resp.status();
         let code = status.as_u16();
-        if status.is_success() || code == 204 {
+        if status == StatusCode::NO_CONTENT {
             Ok(code)
         } else {
-            // Clear cached URL on ANY non-2xx so a stale or misresolved endpoint is never stuck
+            // Clear cached URL on ANY non-204 so a stale or misresolved endpoint is never stuck
             *self.cached_spade_url.write().await = None;
             let body_snippet = resp
                 .text()
                 .await
                 .unwrap_or_default()
                 .chars()
-                .take(120)
+                .take(160)
                 .collect::<String>();
             Err(AppError::Twitch(format!(
-                "HTTP {code} from {spade_url}{}",
+                "Expected HTTP 204 from {spade_url}, got HTTP {code}{}",
                 if body_snippet.is_empty() {
                     String::new()
                 } else {
@@ -100,7 +145,16 @@ impl SpadeClient {
 
     async fn discover_spade_url(&self, channel_login: &str) -> Option<String> {
         let page_url = format!("https://www.twitch.tv/{channel_login}");
-        let html = self.http.get(&page_url).send().await.ok()?.text().await.ok()?;
+        let html = self
+            .http
+            .get(&page_url)
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .send()
+            .await
+            .ok()?
+            .text()
+            .await
+            .ok()?;
 
         // 1. Check for a strict JSON property `"spade_url":"https://..."` directly in HTML
         if let Some(direct) = extract_json_spade_url(&html) {
@@ -112,6 +166,7 @@ impl SpadeClient {
         let js_body = self
             .http
             .get(&settings_js)
+            .header("User-Agent", DEFAULT_USER_AGENT)
             .send()
             .await
             .ok()?
@@ -123,31 +178,84 @@ impl SpadeClient {
     }
 }
 
+/// Builds the base64-encoded JSON array expected by Twitch's Spade collector.
+///
+/// Omits `game` and `game_id` completely when the stream has no valid category
+/// (`None`, empty, or `"0"`), which is critical for Twitch badge campaigns without a game.
+#[allow(clippy::too_many_arguments)]
 pub fn build_minute_watched_payload(
     channel_id: &str,
     broadcast_id: &str,
     channel_login: &str,
     user_id: &str,
+    device_id: &str,
+    client_session_id: &str,
+    game_id: Option<&str>,
+    game_name: Option<&str>,
 ) -> String {
     let uid_num = user_id.trim().parse::<u64>().unwrap_or(0);
+    let mut props = Map::new();
+    props.insert("broadcast_id".into(), Value::String(broadcast_id.trim().to_string()));
+    props.insert("channel_id".into(), Value::String(channel_id.trim().to_string()));
+    props.insert("channel".into(), Value::String(channel_login.trim().to_string()));
+    props.insert("client_session_id".into(), Value::String(client_session_id.to_string()));
+    props.insert("device_id".into(), Value::String(device_id.to_string()));
+    props.insert("hidden".into(), Value::Bool(false));
+    props.insert("live".into(), Value::Bool(true));
+    props.insert("location".into(), Value::String("channel".to_string()));
+    props.insert("logged_in".into(), Value::Bool(true));
+    props.insert("muted".into(), Value::Bool(false));
+    props.insert("player".into(), Value::String("site".to_string()));
+    props.insert("user_id".into(), Value::Number(uid_num.into()));
+
+    if let Some(gid) = sanitize_game_id(game_id) {
+        props.insert("game_id".into(), Value::String(gid.to_string()));
+    }
+    if let Some(gname) = sanitize_game_name(game_name) {
+        props.insert("game".into(), Value::String(gname.to_string()));
+    }
+
     let payload = json!([
         {
             "event": "minute-watched",
-            "properties": {
-                "broadcast_id": broadcast_id,
-                "channel_id": channel_id,
-                "channel": channel_login,
-                "hidden": false,
-                "live": true,
-                "location": "channel",
-                "logged_in": true,
-                "muted": false,
-                "player": "site",
-                "user_id": uid_num
-            }
+            "properties": Value::Object(props)
         }
     ]);
     BASE64_STANDARD.encode(payload.to_string().as_bytes())
+}
+
+fn sanitize_game_id(game_id: Option<&str>) -> Option<&str> {
+    let trimmed = game_id?.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn sanitize_game_name(game_name: Option<&str>) -> Option<&str> {
+    let trimmed = game_name?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn generate_alphanumeric_id(len: usize) -> String {
+    const CHARSET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let mut rng = rand::thread_rng();
+    (0..len)
+        .map(|_| CHARSET[rng.gen_range(0..CHARSET.len())] as char)
+        .collect()
+}
+
+fn generate_hex_id(len: usize) -> String {
+    const CHARSET: &[u8] = b"0123456789abcdef";
+    let mut rng = rand::thread_rng();
+    (0..len)
+        .map(|_| CHARSET[rng.gen_range(0..CHARSET.len())] as char)
+        .collect()
 }
 
 fn is_valid_spade_url(url: &str) -> bool {
@@ -211,7 +319,16 @@ mod tests {
 
     #[test]
     fn encodes_valid_base64_minute_watched_payload() {
-        let encoded = build_minute_watched_payload("111", "222", "streamer", "333");
+        let encoded = build_minute_watched_payload(
+            "111",
+            "222",
+            "streamer",
+            "333",
+            "dev12345678901234567890123456789",
+            "sess1234567890abcdef1234567890ab",
+            Some("490377"),
+            Some("Sea of Thieves"),
+        );
         let decoded = BASE64_STANDARD.decode(encoded).unwrap();
         let val: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
         assert_eq!(val[0]["event"], "minute-watched");
@@ -219,10 +336,67 @@ mod tests {
         assert_eq!(val[0]["properties"]["broadcast_id"], "222");
         assert_eq!(val[0]["properties"]["channel"], "streamer");
         assert_eq!(val[0]["properties"]["user_id"], 333);
+        assert_eq!(
+            val[0]["properties"]["device_id"],
+            "dev12345678901234567890123456789"
+        );
+        assert_eq!(
+            val[0]["properties"]["client_session_id"],
+            "sess1234567890abcdef1234567890ab"
+        );
+        assert_eq!(val[0]["properties"]["game_id"], "490377");
+        assert_eq!(val[0]["properties"]["game"], "Sea of Thieves");
         assert_eq!(val[0]["properties"]["hidden"], false);
         assert_eq!(val[0]["properties"]["live"], true);
         assert_eq!(val[0]["properties"]["logged_in"], true);
         assert_eq!(val[0]["properties"]["player"], "site");
+    }
+
+    #[test]
+    fn omits_game_and_zero_game_id_for_badge_campaigns_without_game() {
+        let encoded = build_minute_watched_payload(
+            "111",
+            "222",
+            "streamer",
+            "333",
+            "dev12345678901234567890123456789",
+            "sess1234567890abcdef1234567890ab",
+            Some("0"),
+            Some("   "),
+        );
+        let decoded = BASE64_STANDARD.decode(encoded).unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+        let props = val[0]["properties"].as_object().unwrap();
+        assert!(!props.contains_key("game_id"));
+        assert!(!props.contains_key("game"));
+
+        let encoded_none = build_minute_watched_payload(
+            "111",
+            "222",
+            "streamer",
+            "333",
+            "dev12345678901234567890123456789",
+            "sess1234567890abcdef1234567890ab",
+            None,
+            None,
+        );
+        let decoded_none = BASE64_STANDARD.decode(encoded_none).unwrap();
+        let val_none: serde_json::Value = serde_json::from_slice(&decoded_none).unwrap();
+        let props_none = val_none[0]["properties"].as_object().unwrap();
+        assert!(!props_none.contains_key("game_id"));
+        assert!(!props_none.contains_key("game"));
+    }
+
+    #[test]
+    fn generates_stable_32_char_session_identifiers() {
+        let client = SpadeClient::new(Client::new());
+        assert_eq!(client.device_id().len(), 32);
+        assert_eq!(client.client_session_id().len(), 32);
+        assert!(client.device_id().chars().all(|c| c.is_ascii_alphanumeric()));
+        assert!(client
+            .client_session_id()
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

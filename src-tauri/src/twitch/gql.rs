@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -10,8 +11,7 @@ use crate::error::{AppError, AppResult};
 use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
     CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
-    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_DROPS_INVENTORY, HASH_JOIN_RAID,
-    HASH_VIEWER_DROPS_DASHBOARD,
+    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_JOIN_RAID,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -83,31 +83,144 @@ pub struct ActiveChannelPointsItem {
     pub sub_tier: Option<u8>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ActiveStreamSnapshot {
+    pub channel_id: String,
+    pub login: String,
+    pub is_live: bool,
+    pub broadcast_id: Option<String>,
+    pub game_id: Option<String>,
+    pub game_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DropProgressItem {
     pub drop_id: String,
     pub drop_instance_id: Option<String>,
     pub campaign_id: String,
     pub campaign_name: String,
+    #[serde(default)]
     pub game_id: Option<String>,
-    pub game_name: String,
+    #[serde(default)]
+    pub game_name: Option<String>,
     pub benefit_name: String,
+    #[serde(default)]
     pub image_url: Option<String>,
+    #[serde(default)]
+    pub account_link_url: Option<String>,
     pub current_minutes: u32,
     pub required_minutes: u32,
     pub is_claimed: bool,
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub end_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
+    #[serde(default)]
+    pub allow_is_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveDropCampaign {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub game_id: Option<String>,
-    pub game_name: String,
+    #[serde(default)]
+    pub game_name: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub end_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
+    #[serde(default)]
+    pub allow_is_enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropGame {
+    id: Option<String>,
+    name: Option<String>,
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropChannel {
+    id: Option<String>,
+    #[allow(dead_code)]
+    name: Option<String>,
+    #[allow(dead_code)]
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropAllow {
+    is_enabled: Option<bool>,
+    channels: Option<Vec<GqlDropChannel>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropBenefit {
+    #[allow(dead_code)]
+    id: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "imageAssetURL")]
+    image_asset_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropBenefitEdge {
+    benefit: Option<GqlDropBenefit>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropSelfEdge {
+    current_minutes_watched: Option<u32>,
+    #[serde(rename = "dropInstanceID")]
+    drop_instance_id: Option<String>,
+    is_claimed: Option<bool>,
+    #[allow(dead_code)]
+    has_preconditions_met: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlTimeBasedDrop {
+    id: Option<String>,
+    name: Option<String>,
+    start_at: Option<String>,
+    end_at: Option<String>,
+    required_minutes_watched: Option<u32>,
+    benefit_edges: Option<Vec<GqlDropBenefitEdge>>,
+    #[serde(rename = "self")]
+    self_edge: Option<GqlDropSelfEdge>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlDropCampaign {
+    id: Option<String>,
+    name: Option<String>,
+    status: Option<String>,
+    start_at: Option<String>,
+    end_at: Option<String>,
+    #[serde(rename = "accountLinkURL")]
+    account_link_url: Option<String>,
+    #[serde(rename = "imageURL")]
+    image_url: Option<String>,
+    game: Option<GqlDropGame>,
+    allow: Option<GqlDropAllow>,
+    time_based_drops: Option<Vec<GqlTimeBasedDrop>>,
 }
 
 #[derive(Clone)]
@@ -485,172 +598,371 @@ impl TwitchGqlClient {
         Ok(new_balance)
     }
 
-    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops).
+    /// Lightweight batched check for the 1–2 active watching channels right before
+    /// sending Spade `minute-watched` heartbeats, guaranteeing fresh `broadcast_id`,
+    /// live status, and valid `game_id`/`game_name` even after stream restarts.
+    pub async fn fetch_active_stream_metadata(
+        &self,
+        session: &StoredSession,
+        logins: &[String],
+    ) -> AppResult<Vec<ActiveStreamSnapshot>> {
+        if logins.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let query = r#"query ActiveStreamMeta($login: String!) {
+            user(login: $login) {
+                id
+                login
+                stream {
+                    id
+                    type
+                    game {
+                        id
+                        name
+                    }
+                }
+            }
+        }"#;
+
+        let ops: Vec<Value> = logins
+            .iter()
+            .map(|login| {
+                json!({
+                    "operationName": "ActiveStreamMeta",
+                    "query": query,
+                    "variables": { "login": login.to_lowercase() }
+                })
+            })
+            .collect();
+
+        let responses = self.post_batch(session, &ops).await?;
+        let mut out = Vec::with_capacity(responses.len());
+
+        for resp in responses {
+            let Some(user) = resp
+                .get("data")
+                .and_then(|d| d.get("user"))
+                .filter(|u| !u.is_null())
+            else {
+                continue;
+            };
+            let Some(channel_id) = str_field(user, "id").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let login = str_field(user, "login").unwrap_or_default().to_lowercase();
+            let stream = user.get("stream").filter(|s| !s.is_null());
+            let is_live = stream
+                .and_then(|s| str_field(s, "type"))
+                .map(|t| t.eq_ignore_ascii_case("live"))
+                .unwrap_or_else(|| stream.is_some());
+            let broadcast_id = stream.and_then(|s| str_field(s, "id")).filter(|s| !s.is_empty());
+            let game = stream
+                .and_then(|s| s.get("game"))
+                .filter(|g| !g.is_null());
+            let game_id = game.and_then(|g| str_field(g, "id")).filter(|s| !s.is_empty());
+            let game_name = game.and_then(|g| str_field(g, "name")).filter(|s| !s.is_empty());
+
+            out.push(ActiveStreamSnapshot {
+                channel_id,
+                login,
+                is_live,
+                broadcast_id,
+                game_id,
+                game_name,
+            });
+        }
+
+        Ok(out)
+    }
+
+    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops),
+    /// using an inline GraphQL query tolerant to `game: null` badge campaigns and surfacing
+    /// any GraphQL or JSON deserialization errors explicitly.
     pub async fn fetch_drops_inventory(
         &self,
         session: &StoredSession,
     ) -> AppResult<Vec<DropProgressItem>> {
         let payload = json!({
             "operationName": "Inventory",
-            "variables": {
-                "fetchRewardCampaigns": false
-            },
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": HASH_DROPS_INVENTORY
+            "query": r#"query Inventory {
+                currentUser {
+                    id
+                    inventory {
+                        dropCampaignsInProgress {
+                            id
+                            name
+                            status
+                            startAt
+                            endAt
+                            accountLinkURL
+                            imageURL
+                            game {
+                                id
+                                name
+                                displayName
+                            }
+                            allow {
+                                isEnabled
+                                channels {
+                                    id
+                                    name
+                                    displayName
+                                }
+                            }
+                            timeBasedDrops {
+                                id
+                                name
+                                startAt
+                                endAt
+                                requiredMinutesWatched
+                                benefitEdges {
+                                    benefit {
+                                        id
+                                        name
+                                        imageAssetURL
+                                    }
+                                }
+                                self {
+                                    currentMinutesWatched
+                                    dropInstanceID
+                                    isClaimed
+                                    hasPreconditionsMet
+                                }
+                            }
+                        }
+                    }
                 }
-            }
+            }"#
         });
 
         let data = self.post_single(session, &payload).await?;
-        let mut items = Vec::new();
+        check_gql_errors(&data, "Inventory")?;
 
-        let campaigns = data
-            .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
-            .and_then(Value::as_array);
-
-        if let Some(campaigns) = campaigns {
-            for camp in campaigns {
-                let campaign_id = str_field(camp, "id").unwrap_or_default();
-                let campaign_name = str_field(camp, "name").unwrap_or_default();
-                let game_id = camp.pointer("/game/id").and_then(Value::as_str).map(String::from);
-                let game_name = camp
-                    .pointer("/game/displayName")
-                    .or_else(|| camp.pointer("/game/name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Jeu inconnu")
-                    .to_string();
-                let end_at = str_field(camp, "endAt")
-                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
-
-                let allowed_channel_ids: Vec<String> = camp
-                    .pointer("/allow/channels")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|c| str_field(c, "id"))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                if let Some(drops) = camp.get("timeBasedDrops").and_then(Value::as_array) {
-                    for drop in drops {
-                        let drop_id = str_field(drop, "id").unwrap_or_default();
-                        let required_minutes = drop
-                            .get("requiredMinutesWatched")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as u32;
-                        let current_minutes = drop
-                            .pointer("/self/currentMinutesWatched")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as u32;
-                        let is_claimed = drop
-                            .pointer("/self/isClaimed")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let drop_instance_id = drop
-                            .pointer("/self/dropInstanceID")
-                            .and_then(Value::as_str)
-                            .map(String::from);
-
-                        let benefit = drop
-                            .get("benefitEdges")
-                            .and_then(Value::as_array)
-                            .and_then(|arr| arr.first())
-                            .and_then(|e| e.get("benefit"));
-                        let benefit_name = benefit
-                            .and_then(|b| str_field(b, "name"))
-                            .or_else(|| str_field(drop, "name"))
-                            .unwrap_or_else(|| "Twitch Drop".to_string());
-                        let image_url = benefit.and_then(|b| str_field(b, "imageAssetURL"));
-
-                        items.push(DropProgressItem {
-                            drop_id,
-                            drop_instance_id,
-                            campaign_id: campaign_id.clone(),
-                            campaign_name: campaign_name.clone(),
-                            game_id: game_id.clone(),
-                            game_name: game_name.clone(),
-                            benefit_name,
-                            image_url,
-                            current_minutes,
-                            required_minutes,
-                            is_claimed,
-                            end_at,
-                            allowed_channel_ids: allowed_channel_ids.clone(),
-                        });
-                    }
-                }
-            }
+        if data
+            .pointer("/data/currentUser")
+            .map_or(true, Value::is_null)
+        {
+            return Err(AppError::Twitch(
+                "Inventory GraphQL returned empty/null currentUser".to_string(),
+            ));
         }
 
+        let Some(campaigns_val) = data
+            .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
+            .filter(|v| !v.is_null())
+        else {
+            return Ok(Vec::new());
+        };
+
+        let (_, items) = parse_drop_campaigns(campaigns_val, None, false, "Inventory")?;
         Ok(items)
     }
 
-    /// Fetches currently active Drop campaigns from Twitch Drops Dashboard.
+    /// Fetches currently active Drop campaigns AND their time-based drops from Twitch Drops Dashboard
+    /// (`ViewerDropsDashboard`), supporting `game: null` Twitch badge campaigns cleanly.
     pub async fn fetch_active_drop_campaigns(
         &self,
         session: &StoredSession,
-    ) -> AppResult<Vec<ActiveDropCampaign>> {
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
         let payload = json!({
             "operationName": "ViewerDropsDashboard",
-            "variables": {
-                "fetchRewardCampaigns": false
-            },
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": HASH_VIEWER_DROPS_DASHBOARD
+            "query": r#"query ViewerDropsDashboard {
+                currentUser {
+                    id
+                    dropCampaigns {
+                        id
+                        name
+                        status
+                        startAt
+                        endAt
+                        accountLinkURL
+                        imageURL
+                        game {
+                            id
+                            name
+                            displayName
+                        }
+                        allow {
+                            isEnabled
+                            channels {
+                                id
+                                name
+                                displayName
+                            }
+                        }
+                        timeBasedDrops {
+                            id
+                            name
+                            startAt
+                            endAt
+                            requiredMinutesWatched
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                            self {
+                                currentMinutesWatched
+                                dropInstanceID
+                                isClaimed
+                                hasPreconditionsMet
+                            }
+                        }
+                    }
                 }
-            }
+            }"#
         });
 
         let data = self.post_single(session, &payload).await?;
-        let mut out = Vec::new();
-        if let Some(campaigns) = data
-            .pointer("/data/currentUser/dropCampaigns")
-            .and_then(Value::as_array)
-        {
-            for camp in campaigns {
-                let status = str_field(camp, "status").unwrap_or_default();
-                if !status.eq_ignore_ascii_case("ACTIVE") {
-                    continue;
-                }
-                let id = str_field(camp, "id").unwrap_or_default();
-                let name = str_field(camp, "name").unwrap_or_default();
-                let game_id = camp.pointer("/game/id").and_then(Value::as_str).map(String::from);
-                let game_name = camp
-                    .pointer("/game/displayName")
-                    .or_else(|| camp.pointer("/game/name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Jeu inconnu")
-                    .to_string();
-                let end_at = str_field(camp, "endAt")
-                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
+        check_gql_errors(&data, "ViewerDropsDashboard")?;
 
-                out.push(ActiveDropCampaign {
-                    id,
-                    name,
-                    game_id,
-                    game_name,
-                    end_at,
-                    allowed_channel_ids: Vec::new(),
-                });
+        if data
+            .pointer("/data/currentUser")
+            .map_or(true, Value::is_null)
+        {
+            return Err(AppError::Twitch(
+                "ViewerDropsDashboard GraphQL returned empty/null currentUser".to_string(),
+            ));
+        }
+
+        let Some(campaigns_val) = data
+            .pointer("/data/currentUser/dropCampaigns")
+            .filter(|v| !v.is_null())
+        else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+
+        parse_drop_campaigns(campaigns_val, None, true, "ViewerDropsDashboard")
+    }
+
+    /// Queries `user.channel.viewerDropCampaigns` in a single batched POST for live monitored
+    /// channels — crucial for discovering channel-specific or `game: null` Twitch badge campaigns
+    /// immediately when watching starts, even before `dropCampaignsInProgress` lists them.
+    pub async fn fetch_channel_drop_campaigns(
+        &self,
+        session: &StoredSession,
+        logins: &[String],
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        if logins.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let query = r#"query ChannelDropCampaigns($login: String!) {
+            user(login: $login) {
+                id
+                login
+                channel {
+                    viewerDropCampaigns {
+                        id
+                        name
+                        status
+                        startAt
+                        endAt
+                        accountLinkURL
+                        imageURL
+                        game {
+                            id
+                            name
+                            displayName
+                        }
+                        allow {
+                            isEnabled
+                            channels {
+                                id
+                                name
+                                displayName
+                            }
+                        }
+                        timeBasedDrops {
+                            id
+                            name
+                            startAt
+                            endAt
+                            requiredMinutesWatched
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                            self {
+                                currentMinutesWatched
+                                dropInstanceID
+                                isClaimed
+                                hasPreconditionsMet
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let mut all_campaigns = Vec::new();
+        let mut all_drops = Vec::new();
+
+        for chunk in logins.chunks(GQL_MAX_BATCH_SIZE) {
+            let ops: Vec<Value> = chunk
+                .iter()
+                .map(|login| {
+                    json!({
+                        "operationName": "ChannelDropCampaigns",
+                        "query": query,
+                        "variables": { "login": login.to_lowercase() }
+                    })
+                })
+                .collect();
+
+            let responses = self.post_batch(session, &ops).await?;
+            for resp in responses {
+                check_gql_errors(&resp, "ChannelDropCampaigns")?;
+                let Some(user) = resp
+                    .get("data")
+                    .and_then(|d| d.get("user"))
+                    .filter(|u| !u.is_null())
+                else {
+                    continue;
+                };
+                let ch_id = str_field(user, "id").filter(|s| !s.is_empty());
+                let Some(campaigns_val) = user
+                    .pointer("/channel/viewerDropCampaigns")
+                    .filter(|v| !v.is_null())
+                else {
+                    continue;
+                };
+                let (camps, drops) = parse_drop_campaigns(
+                    campaigns_val,
+                    ch_id.as_deref(),
+                    true,
+                    "ChannelDropCampaigns",
+                )?;
+                all_campaigns.extend(camps);
+                all_drops.extend(drops);
             }
         }
-        Ok(out)
+
+        Ok((all_campaigns, all_drops))
     }
 
     /// Claims a completed Twitch Drop reward using its `dropInstanceID`.
+    /// Tries the persisted query first and automatically falls back to an inline GraphQL
+    /// mutation when Twitch rejects or rotates the persisted query hash (`PersistedQueryNotFound`).
     pub async fn claim_drop_reward(
         &self,
         session: &StoredSession,
         drop_instance_id: &str,
     ) -> AppResult<bool> {
-        let payload = json!({
+        let drop_instance_id = drop_instance_id.trim();
+        if drop_instance_id.is_empty() {
+            return Err(AppError::Twitch(
+                "DropsPage_ClaimDropRewards: missing dropInstanceID".to_string(),
+            ));
+        }
+
+        let persisted_payload = json!({
             "operationName": "DropsPage_ClaimDropRewards",
             "variables": {
                 "input": {
@@ -665,19 +977,43 @@ impl TwitchGqlClient {
             }
         });
 
-        let data = self.post_single(session, &payload).await?;
-        if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-            if !errors.is_empty() {
-                return Err(AppError::Twitch(format!(
-                    "Échec réclamation Drop : {:?}",
-                    errors
-                )));
-            }
+        let mut data = self.post_single(session, &persisted_payload).await?;
+
+        let persisted_failed = is_persisted_query_rejected(&data);
+        let empty_data_no_errors = data.get("errors").is_none()
+            && data.pointer("/data/claimDropRewards").is_none();
+
+        if persisted_failed || empty_data_no_errors {
+            tracing::warn!(
+                "DropsPage_ClaimDropRewards persisted hash rejected or empty; falling back to inline GraphQL mutation."
+            );
+            let inline_payload = json!({
+                "operationName": "DropsPage_ClaimDropRewards",
+                "query": r#"mutation DropsPage_ClaimDropRewards($input: ClaimDropRewardsInput!) {
+                    claimDropRewards(input: $input) {
+                        status
+                    }
+                }"#,
+                "variables": {
+                    "input": {
+                        "dropInstanceID": drop_instance_id
+                    }
+                }
+            });
+            data = self.post_single(session, &inline_payload).await?;
         }
-        let status = data
+
+        check_gql_errors(&data, "DropsPage_ClaimDropRewards")?;
+
+        let Some(status) = data
             .pointer("/data/claimDropRewards/status")
             .and_then(Value::as_str)
-            .unwrap_or("ELIGIBLE_FOR_ALL");
+        else {
+            return Err(AppError::Twitch(
+                "DropsPage_ClaimDropRewards returned an empty/null status".to_string(),
+            ));
+        };
+
         Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED")
     }
 
@@ -1232,6 +1568,296 @@ fn compute_backoff_ms(attempt: u32, retry_after_secs: Option<u64>) -> u64 {
     (base + jitter).min(30_000)
 }
 
+fn check_gql_errors(data: &Value, op_name: &str) -> AppResult<()> {
+    if let Some(errors) = data.get("errors").and_then(Value::as_array) {
+        if !errors.is_empty() {
+            let messages: Vec<String> = errors
+                .iter()
+                .map(|e| {
+                    let msg = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Unknown GQL error");
+                    if let Some(code) = e.pointer("/extensions/code").and_then(Value::as_str) {
+                        format!("{msg} ({code})")
+                    } else {
+                        msg.to_string()
+                    }
+                })
+                .collect();
+            return Err(AppError::Twitch(format!(
+                "{op_name}: {}",
+                messages.join("; ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_persisted_query_rejected(data: &Value) -> bool {
+    data.get("errors")
+        .and_then(Value::as_array)
+        .map(|errs| {
+            errs.iter().any(|e| {
+                e.get("message")
+                    .and_then(Value::as_str)
+                    .map(|m| {
+                        m.contains("PersistedQueryNotFound")
+                            || m.contains("PersistedQueryNotSupported")
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn parse_rfc3339_opt(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    raw.and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn non_empty(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn parse_drop_campaigns(
+    campaigns_val: &Value,
+    extra_channel_id: Option<&str>,
+    active_only: bool,
+    op_name: &str,
+) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+    let raw_campaigns: Vec<GqlDropCampaign> = serde_json::from_value(campaigns_val.clone())
+        .map_err(|err| {
+            AppError::Twitch(format!(
+                "{op_name} JSON deserialization error: {err}"
+            ))
+        })?;
+
+    let mut active_campaigns = Vec::new();
+    let mut items = Vec::new();
+
+    for camp in raw_campaigns {
+        if active_only {
+            let status = camp.status.as_deref().unwrap_or("");
+            if !status.is_empty() && !status.eq_ignore_ascii_case("ACTIVE") {
+                continue;
+            }
+        }
+
+        let campaign_id = non_empty(camp.id).unwrap_or_default();
+        let campaign_name = non_empty(camp.name).unwrap_or_default();
+        let game_id = camp
+            .game
+            .as_ref()
+            .and_then(|g| non_empty(g.id.clone()))
+            .filter(|id| id != "0");
+        let game_name = camp.game.as_ref().and_then(|g| {
+            non_empty(g.display_name.clone()).or_else(|| non_empty(g.name.clone()))
+        });
+        let camp_image_url = non_empty(camp.image_url);
+        let account_link_url = non_empty(camp.account_link_url);
+        let start_at = parse_rfc3339_opt(camp.start_at.as_deref());
+        let end_at = parse_rfc3339_opt(camp.end_at.as_deref());
+
+        let allow_is_enabled = camp
+            .allow
+            .as_ref()
+            .and_then(|a| a.is_enabled)
+            .unwrap_or(false);
+        let mut allowed_channel_ids: Vec<String> = camp
+            .allow
+            .as_ref()
+            .and_then(|a| a.channels.as_ref())
+            .map(|channels| {
+                channels
+                    .iter()
+                    .filter_map(|c| non_empty(c.id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(extra_id) = extra_channel_id.filter(|s| !s.is_empty()) {
+            if !allowed_channel_ids.iter().any(|id| id == extra_id) {
+                allowed_channel_ids.push(extra_id.to_string());
+            }
+        }
+
+        active_campaigns.push(ActiveDropCampaign {
+            id: campaign_id.clone(),
+            name: campaign_name.clone(),
+            game_id: game_id.clone(),
+            game_name: game_name.clone(),
+            image_url: camp_image_url.clone(),
+            start_at,
+            end_at,
+            allowed_channel_ids: allowed_channel_ids.clone(),
+            allow_is_enabled,
+        });
+
+        for drop in camp.time_based_drops.unwrap_or_default() {
+            let drop_id = non_empty(drop.id).unwrap_or_default();
+            let required_minutes = drop.required_minutes_watched.unwrap_or(0);
+            let self_edge = drop.self_edge.unwrap_or_default();
+            let current_minutes = self_edge.current_minutes_watched.unwrap_or(0);
+            let is_claimed = self_edge.is_claimed.unwrap_or(false);
+            let drop_instance_id = non_empty(self_edge.drop_instance_id);
+
+            let first_benefit = drop
+                .benefit_edges
+                .as_ref()
+                .and_then(|edges| edges.first())
+                .and_then(|edge| edge.benefit.as_ref());
+
+            let benefit_name = first_benefit
+                .and_then(|b| non_empty(b.name.clone()))
+                .or_else(|| non_empty(drop.name))
+                .or_else(|| {
+                    if !campaign_name.is_empty() {
+                        Some(campaign_name.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "Twitch Drop".to_string());
+
+            let image_url = first_benefit
+                .and_then(|b| non_empty(b.image_asset_url.clone()))
+                .or_else(|| camp_image_url.clone());
+
+            let drop_start = parse_rfc3339_opt(drop.start_at.as_deref()).or(start_at);
+            let drop_end = parse_rfc3339_opt(drop.end_at.as_deref()).or(end_at);
+
+            items.push(DropProgressItem {
+                drop_id,
+                drop_instance_id,
+                campaign_id: campaign_id.clone(),
+                campaign_name: campaign_name.clone(),
+                game_id: game_id.clone(),
+                game_name: game_name.clone(),
+                benefit_name,
+                image_url,
+                account_link_url: account_link_url.clone(),
+                current_minutes,
+                required_minutes,
+                is_claimed,
+                start_at: drop_start,
+                end_at: drop_end,
+                allowed_channel_ids: allowed_channel_ids.clone(),
+                allow_is_enabled,
+            });
+        }
+    }
+
+    Ok((active_campaigns, items))
+}
+
+/// Merges and deduplicates active Twitch Drop items across:
+/// 1. `inventory` (`currentUser.inventory.dropCampaignsInProgress` — always shown),
+/// 2. `channel_drops` (`channel.viewerDropCampaigns` on live watched/monitored channels — always shown),
+/// 3. `dashboard_drops` (`ViewerDropsDashboard` active campaigns — included when already in progress,
+///    matching a monitored channel/game, or representing a global `game: null` Twitch badge campaign).
+pub fn merge_drop_progress_items(
+    inventory: Vec<DropProgressItem>,
+    channel_drops: Vec<DropProgressItem>,
+    dashboard_drops: Vec<DropProgressItem>,
+    monitored_channel_ids: &HashSet<String>,
+    monitored_game_ids: &HashSet<String>,
+) -> Vec<DropProgressItem> {
+    let mut merged: HashMap<String, DropProgressItem> = HashMap::new();
+
+    let mut upsert = |item: DropProgressItem| {
+        let key = if !item.drop_id.is_empty() {
+            format!("{}::{}", item.campaign_id, item.drop_id)
+        } else {
+            format!("{}::{}", item.campaign_id, item.benefit_name)
+        };
+        if let Some(existing) = merged.get_mut(&key) {
+            existing.current_minutes = existing.current_minutes.max(item.current_minutes);
+            existing.required_minutes = existing.required_minutes.max(item.required_minutes);
+            existing.is_claimed = existing.is_claimed || item.is_claimed;
+            if existing.drop_instance_id.is_none() {
+                existing.drop_instance_id = item.drop_instance_id;
+            }
+            if existing.image_url.is_none() {
+                existing.image_url = item.image_url;
+            }
+            if existing.account_link_url.is_none() {
+                existing.account_link_url = item.account_link_url;
+            }
+            if existing.game_id.is_none() {
+                existing.game_id = item.game_id;
+            }
+            if existing.game_name.is_none() {
+                existing.game_name = item.game_name;
+            }
+            if existing.campaign_name.is_empty() && !item.campaign_name.is_empty() {
+                existing.campaign_name = item.campaign_name;
+            }
+            if existing.end_at.is_none() {
+                existing.end_at = item.end_at;
+            }
+            if existing.start_at.is_none() {
+                existing.start_at = item.start_at;
+            }
+            existing.allow_is_enabled = existing.allow_is_enabled || item.allow_is_enabled;
+            for ch_id in item.allowed_channel_ids {
+                if !existing.allowed_channel_ids.iter().any(|c| c == &ch_id) {
+                    existing.allowed_channel_ids.push(ch_id);
+                }
+            }
+        } else {
+            merged.insert(key, item);
+        }
+    };
+
+    for item in inventory {
+        upsert(item);
+    }
+    for item in channel_drops {
+        upsert(item);
+    }
+    for item in dashboard_drops {
+        let matches_channel = item
+            .allowed_channel_ids
+            .iter()
+            .any(|id| monitored_channel_ids.contains(id));
+        let matches_game = item
+            .game_id
+            .as_ref()
+            .map(|gid| monitored_game_ids.contains(gid))
+            .unwrap_or(false);
+        let is_global_badge = item.game_id.is_none()
+            && (!item.allow_is_enabled || item.allowed_channel_ids.is_empty() || matches_channel);
+        let already_started = item.current_minutes > 0 || item.drop_instance_id.is_some();
+
+        if already_started || matches_channel || matches_game || is_global_badge {
+            upsert(item);
+        }
+    }
+
+    let mut list: Vec<DropProgressItem> = merged.into_values().collect();
+    list.sort_by(|a, b| {
+        let rank = |d: &DropProgressItem| -> u8 {
+            if !d.is_claimed && d.required_minutes > 0 && d.current_minutes >= d.required_minutes {
+                0 // Ready to claim first
+            } else if !d.is_claimed && d.current_minutes > 0 {
+                1 // Active in-progress
+            } else if !d.is_claimed {
+                2 // Available / watching
+            } else {
+                3 // Already claimed
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| b.current_minutes.cmp(&a.current_minutes))
+            .then_with(|| a.campaign_name.cmp(&b.campaign_name))
+            .then_with(|| a.required_minutes.cmp(&b.required_minutes))
+            .then_with(|| a.drop_id.cmp(&b.drop_id))
+    });
+    list
+}
+
 fn str_field(obj: &Value, key: &str) -> Option<String> {
     obj.get(key).and_then(Value::as_str).map(String::from)
 }
@@ -1337,5 +1963,140 @@ mod tests {
 
         let u_none = json!({ "self": { "subscriptionBenefit": null } });
         assert_eq!(parse_subscription_from_user_gql(&u_none), (false, None));
+    }
+
+    #[test]
+    fn parses_badge_campaign_with_null_game_and_optional_fields() {
+        let raw = json!([
+            {
+                "id": "camp-badge-1",
+                "name": "Twitch Global Badge Event",
+                "status": "ACTIVE",
+                "startAt": null,
+                "endAt": "2026-12-31T23:59:59Z",
+                "accountLinkURL": null,
+                "imageURL": "https://static-cdn.jtvnw.net/badge-campaign.png",
+                "game": null,
+                "allow": {
+                    "isEnabled": false,
+                    "channels": null
+                },
+                "timeBasedDrops": [
+                    {
+                        "id": "drop-badge-t1",
+                        "name": "Tier 1 Badge",
+                        "requiredMinutesWatched": 15,
+                        "benefitEdges": [
+                            {
+                                "benefit": {
+                                    "id": "ben-1",
+                                    "name": "Exclusive Event Badge",
+                                    "imageAssetURL": null
+                                }
+                            }
+                        ],
+                        "self": {
+                            "currentMinutesWatched": 3,
+                            "dropInstanceID": null,
+                            "isClaimed": false
+                        }
+                    }
+                ]
+            }
+        ]);
+
+        let (camps, items) = parse_drop_campaigns(&raw, Some("ch-42"), true, "Test").unwrap();
+        assert_eq!(camps.len(), 1);
+        assert_eq!(camps[0].game_id, None);
+        assert_eq!(camps[0].game_name, None);
+        assert_eq!(camps[0].allowed_channel_ids, vec!["ch-42".to_string()]);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].drop_id, "drop-badge-t1");
+        assert_eq!(items[0].game_id, None);
+        assert_eq!(items[0].game_name, None);
+        assert_eq!(items[0].benefit_name, "Exclusive Event Badge");
+        assert_eq!(
+            items[0].image_url.as_deref(),
+            Some("https://static-cdn.jtvnw.net/badge-campaign.png")
+        );
+        assert_eq!(items[0].current_minutes, 3);
+        assert_eq!(items[0].required_minutes, 15);
+    }
+
+    #[test]
+    fn merges_and_deduplicates_inventory_channel_and_dashboard_drops() {
+        let base_inv = DropProgressItem {
+            drop_id: "d1".into(),
+            drop_instance_id: None,
+            campaign_id: "c1".into(),
+            campaign_name: "Badge Campaign".into(),
+            game_id: None,
+            game_name: None,
+            benefit_name: "Cool Badge".into(),
+            image_url: None,
+            account_link_url: None,
+            current_minutes: 5,
+            required_minutes: 15,
+            is_claimed: false,
+            start_at: None,
+            end_at: None,
+            allowed_channel_ids: vec![],
+            allow_is_enabled: false,
+        };
+        let from_chan = DropProgressItem {
+            drop_id: "d1".into(),
+            drop_instance_id: Some("inst-1".into()),
+            campaign_id: "c1".into(),
+            campaign_name: "Badge Campaign".into(),
+            game_id: None,
+            game_name: None,
+            benefit_name: "Cool Badge".into(),
+            image_url: Some("https://img/badge.png".into()),
+            account_link_url: None,
+            current_minutes: 15,
+            required_minutes: 15,
+            is_claimed: false,
+            start_at: None,
+            end_at: None,
+            allowed_channel_ids: vec!["ch-1".into()],
+            allow_is_enabled: false,
+        };
+        let unrelated_game = DropProgressItem {
+            drop_id: "d-other".into(),
+            drop_instance_id: None,
+            campaign_id: "c-other".into(),
+            campaign_name: "Unrelated Game".into(),
+            game_id: Some("99999".into()),
+            game_name: Some("Other Game".into()),
+            benefit_name: "Skin".into(),
+            image_url: None,
+            account_link_url: None,
+            current_minutes: 0,
+            required_minutes: 60,
+            is_claimed: false,
+            start_at: None,
+            end_at: None,
+            allowed_channel_ids: vec![],
+            allow_is_enabled: false,
+        };
+
+        let monitored_channels: HashSet<String> = ["ch-1".to_string()].into_iter().collect();
+        let monitored_games: HashSet<String> = ["490377".to_string()].into_iter().collect();
+
+        let merged = merge_drop_progress_items(
+            vec![base_inv],
+            vec![from_chan],
+            vec![unrelated_game],
+            &monitored_channels,
+            &monitored_games,
+        );
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].drop_id, "d1");
+        assert_eq!(merged[0].current_minutes, 15);
+        assert_eq!(merged[0].drop_instance_id.as_deref(), Some("inst-1"));
+        assert_eq!(merged[0].image_url.as_deref(), Some("https://img/badge.png"));
+        assert_eq!(merged[0].allowed_channel_ids, vec!["ch-1".to_string()]);
     }
 }

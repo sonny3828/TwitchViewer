@@ -128,6 +128,7 @@ export const en = {
   "drops.btn.inventory": "Open Twitch Inventory",
   "drops.btn.refreshing": "Syncing...",
   "drops.btn.refresh": "Refresh Drops",
+  "drops.fallback_game": "Twitch",
   "drops.empty": "No Drops in progress detected right now. Active campaigns appear automatically as soon as an eligible channel is watched.",
   "drops.claimed": "Claimed",
   "drops.claim_now": "Claim",

@@ -2,7 +2,7 @@ pub mod automation;
 pub mod giveaway;
 pub mod scheduler;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,8 +30,10 @@ use crate::models::state::{
 use crate::storage::secrets::StoredSession;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
 use crate::system::tray::{emit_if_window_open, refresh_tray_state};
+use crate::twitch::gql::{merge_drop_progress_items, ActiveDropCampaign};
 use crate::twitch::irc::{spawn_irc_client, IrcCommand, IrcEvent};
 use crate::twitch::realtime::{spawn_hermes_client, RealtimeCommand, RealtimeEvent};
+use crate::twitch::spade::SpadeMinuteWatchedParams;
 
 /// Spawns the complete background automation engine:
 /// - Twitch Hermes real-time WebSocket
@@ -62,15 +64,17 @@ pub fn spawn_background_engine(app: AppHandle) {
         let mut spade_tick = tokio::time::interval(Duration::from_secs(60));
         let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
-        let mut drops_tick = tokio::time::interval(Duration::from_secs(300));
+        let mut drops_tick = tokio::time::interval(Duration::from_secs(240));
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
 
         // Skip immediate bursts on startup
         spade_tick.reset();
         bonus_fallback_tick.reset();
+        drops_tick.reset();
 
         let mut last_full_gql_sync = Instant::now() - Duration::from_secs(3600);
         let mut last_live_sync = Instant::now() - Duration::from_secs(3600);
+        let mut last_drops_sync = Instant::now() - Duration::from_secs(3600);
 
         let notify = app.state::<AppState>().engine_notify.clone();
 
@@ -78,12 +82,16 @@ pub fn spawn_background_engine(app: AppHandle) {
             tokio::select! {
                 _ = notify.notified() => {
                     sync_all_sockets_and_slots(&app).await;
-                    // Also trigger an immediate GQL sync if we just logged in or added channels
+                    // Also trigger an immediate GQL + Drops sync if we just logged in or added channels
                     if last_live_sync.elapsed() > Duration::from_secs(5) {
                         if let Some(session) = app.state::<AppState>().session.read().await.clone() {
                             run_batched_gql_sync(&app, &session, true).await;
                             last_live_sync = Instant::now();
                             last_full_gql_sync = Instant::now();
+                            if last_drops_sync.elapsed() > Duration::from_secs(60) {
+                                refresh_drops_and_autoclaim(&app, &session).await;
+                                last_drops_sync = Instant::now();
+                            }
                         }
                     }
                 }
@@ -124,6 +132,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                     let session = app.state::<AppState>().session.read().await.clone();
                     if let Some(session) = session {
                         refresh_drops_and_autoclaim(&app, &session).await;
+                        last_drops_sync = Instant::now();
                     }
                 }
 
@@ -316,16 +325,176 @@ async fn run_batched_gql_sync(
 
 pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSession) -> usize {
     let state = app.state::<AppState>();
-    let mut count = 0;
+    let lang = state.lang();
 
-    if let Ok(campaigns) = state.gql.fetch_active_drop_campaigns(session).await {
-        *state.active_campaigns.write().await = campaigns;
+    let (monitored_channel_ids, monitored_game_ids, live_logins) = {
+        let cfg = state.config.read().await;
+        let rt = state.channels_runtime.read().await;
+        let mut ch_ids = HashSet::new();
+        let mut game_ids = HashSet::new();
+        let mut logins = Vec::new();
+        for ch in &cfg.channels {
+            if !ch.enabled {
+                continue;
+            }
+            ch_ids.insert(ch.channel_id.clone());
+            if let Some(r) = rt.get(&ch.channel_id) {
+                if r.is_live {
+                    logins.push(r.login.clone());
+                    if let Some(ref gid) = r.game_id {
+                        if !gid.trim().is_empty() && gid != "0" {
+                            game_ids.insert(gid.clone());
+                        }
+                    }
+                }
+            }
+        }
+        (ch_ids, game_ids, logins)
+    };
+
+    let mut error_logs: Vec<LogEntry> = Vec::new();
+
+    let inventory_drops = match state.gql.fetch_drops_inventory(session).await {
+        Ok(items) => items,
+        Err(err) => {
+            tracing::warn!("Drops Inventory GraphQL error: {err}");
+            error_logs.push(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: None,
+                message: i18n::log_drops_gql_error(lang, "Inventory", &err.to_string()),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            });
+            Vec::new()
+        }
+    };
+
+    let (dashboard_campaigns, dashboard_drops) =
+        match state.gql.fetch_active_drop_campaigns(session).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::warn!("ViewerDropsDashboard GraphQL error: {err}");
+                error_logs.push(LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: None,
+                    message: i18n::log_drops_gql_error(
+                        lang,
+                        "ViewerDropsDashboard",
+                        &err.to_string(),
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                });
+                (Vec::new(), Vec::new())
+            }
+        };
+
+    let (channel_campaigns, channel_drops) = if !live_logins.is_empty() {
+        match state
+            .gql
+            .fetch_channel_drop_campaigns(session, &live_logins)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::warn!("ChannelDropCampaigns GraphQL error: {err}");
+                error_logs.push(LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: None,
+                    message: i18n::log_drops_gql_error(
+                        lang,
+                        "ChannelDropCampaigns",
+                        &err.to_string(),
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                });
+                (Vec::new(), Vec::new())
+            }
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    for entry in error_logs {
+        state.push_log(entry.clone()).await;
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
-    if let Ok(items) = state.gql.fetch_drops_inventory(session).await {
-        count = items.len();
-        *state.drops.write().await = items;
-        claim_ready_drops_if_enabled(app, session).await;
+    // Merge and deduplicate active campaigns for the scheduler
+    let mut merged_campaigns: HashMap<String, ActiveDropCampaign> = HashMap::new();
+    for camp in dashboard_campaigns.into_iter().chain(channel_campaigns) {
+        if camp.id.is_empty() {
+            continue;
+        }
+        merged_campaigns
+            .entry(camp.id.clone())
+            .and_modify(|existing| {
+                if existing.game_id.is_none() {
+                    existing.game_id = camp.game_id.clone();
+                }
+                if existing.game_name.is_none() {
+                    existing.game_name = camp.game_name.clone();
+                }
+                for ch_id in &camp.allowed_channel_ids {
+                    if !existing.allowed_channel_ids.contains(ch_id) {
+                        existing.allowed_channel_ids.push(ch_id.clone());
+                    }
+                }
+            })
+            .or_insert(camp);
+    }
+    *state.active_campaigns.write().await = merged_campaigns.into_values().collect();
+
+    let merged_drops = merge_drop_progress_items(
+        inventory_drops,
+        channel_drops,
+        dashboard_drops,
+        &monitored_channel_ids,
+        &monitored_game_ids,
+    );
+    let count = merged_drops.len();
+    *state.drops.write().await = merged_drops;
+
+    let claimed_any = claim_ready_drops_if_enabled(app, session).await;
+    if claimed_any {
+        // After claiming a tier (e.g., tier 1 of a multi-tier Twitch badge), re-fetch shortly
+        // so unlocked next-tier drops appear immediately in the Drops tab.
+        let app_clone = app.clone();
+        let sess_clone = session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let st = app_clone.state::<AppState>();
+            if let Ok(items) = st.gql.fetch_drops_inventory(&sess_clone).await {
+                let existing = st.drops.read().await.clone();
+                let (ch_ids, game_ids) = {
+                    let cfg = st.config.read().await;
+                    let rt = st.channels_runtime.read().await;
+                    let c: HashSet<String> = cfg
+                        .channels
+                        .iter()
+                        .filter(|ch| ch.enabled)
+                        .map(|ch| ch.channel_id.clone())
+                        .collect();
+                    let g: HashSet<String> = rt
+                        .values()
+                        .filter(|r| r.is_live)
+                        .filter_map(|r| r.game_id.clone())
+                        .collect();
+                    (c, g)
+                };
+                let updated =
+                    merge_drop_progress_items(items, Vec::new(), existing, &ch_ids, &game_ids);
+                *st.drops.write().await = updated;
+                emit_if_window_open(&app_clone, EVENT_STATE_CHANGED, ());
+            }
+        });
     }
 
     sync_all_sockets_and_slots(app).await;
@@ -455,19 +624,89 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
     // Recompute active slots right before sending heartbeats
     sync_all_sockets_and_slots(app).await;
 
-    let watched_targets: Vec<(String, String, String)> = {
+    let active_logins: Vec<String> = {
+        state
+            .channels_runtime
+            .read()
+            .await
+            .values()
+            .filter(|rt| rt.is_watching && rt.is_live)
+            .map(|rt| rt.login.clone())
+            .collect()
+    };
+
+    if active_logins.is_empty() {
+        return;
+    }
+
+    // Refresh fresh `broadcast_id`, live status, and `game_id`/`game_name` for the 1–2 active
+    // Spade slots right before sending, so restarted streams never send a stale `broadcast_id`.
+    if let Ok(fresh_streams) = state
+        .gql
+        .fetch_active_stream_metadata(&session, &active_logins)
+        .await
+    {
+        let mut slot_changed = false;
+        {
+            let mut rt_map = state.channels_runtime.write().await;
+            for snap in fresh_streams {
+                if let Some(entry) = rt_map.get_mut(&snap.channel_id) {
+                    if !snap.is_live || snap.broadcast_id.is_none() {
+                        entry.is_live = false;
+                        entry.is_watching = false;
+                        entry.broadcast_id = None;
+                        entry.watch_streak_watched_minutes = 0;
+                        entry.watch_streak_loan_active = false;
+                        entry.watching_since = None;
+                        entry.watching_accumulated_secs = 0;
+                        slot_changed = true;
+                    } else {
+                        if entry.broadcast_id != snap.broadcast_id {
+                            tracing::info!(
+                                "Refreshed broadcast_id for {}: {:?} -> {:?}",
+                                entry.login,
+                                entry.broadcast_id,
+                                snap.broadcast_id
+                            );
+                            entry.watch_streak_watched_minutes = 0;
+                            entry.watch_streak_loan_active = false;
+                            entry.watching_since = Some(Utc::now().timestamp());
+                            entry.watching_accumulated_secs = 0;
+                        }
+                        entry.is_live = true;
+                        entry.broadcast_id = snap.broadcast_id;
+                        entry.game_id = snap.game_id;
+                        entry.game_name = snap.game_name;
+                    }
+                }
+            }
+        }
+        if slot_changed {
+            sync_all_sockets_and_slots(app).await;
+        }
+    }
+
+    struct SpadeTarget {
+        channel_id: String,
+        broadcast_id: String,
+        login: String,
+        game_id: Option<String>,
+        game_name: Option<String>,
+    }
+
+    let watched_targets: Vec<SpadeTarget> = {
         state
             .channels_runtime
             .read()
             .await
             .values()
             .filter(|rt| rt.is_watching && rt.is_live && rt.broadcast_id.is_some())
-            .map(|rt| {
-                (
-                    rt.channel_id.clone(),
-                    rt.broadcast_id.clone().unwrap_or_default(),
-                    rt.login.clone(),
-                )
+            .map(|rt| SpadeTarget {
+                channel_id: rt.channel_id.clone(),
+                broadcast_id: rt.broadcast_id.clone().unwrap_or_default(),
+                login: rt.login.clone(),
+                game_id: rt.game_id.clone(),
+                game_name: rt.game_name.clone(),
             })
             .collect()
     };
@@ -478,10 +717,19 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
 
     let lang = state.lang();
     let mut succeeded_channels: Vec<(String, String)> = Vec::new();
-    for (channel_id, broadcast_id, login) in watched_targets {
+    for target in watched_targets {
         match state
             .spade
-            .send_minute_watched(&channel_id, &broadcast_id, &login, &session.user_id)
+            .send_minute_watched(SpadeMinuteWatchedParams {
+                channel_id: &target.channel_id,
+                broadcast_id: &target.broadcast_id,
+                channel_login: &target.login,
+                user_id: &session.user_id,
+                client_id: &session.client_id,
+                access_token: Some(&session.access_token),
+                game_id: target.game_id.as_deref(),
+                game_name: target.game_name.as_deref(),
+            })
             .await
         {
             Ok(status_code) => {
@@ -489,23 +737,23 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
                     category: LogCategory::System,
-                    channel_login: Some(login.clone()),
-                    message: i18n::log_spade_ok(lang, &login, status_code),
+                    channel_login: Some(target.login.clone()),
+                    message: i18n::log_spade_ok(lang, &target.login, status_code),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-                succeeded_channels.push((channel_id, login));
+                succeeded_channels.push((target.channel_id, target.login));
             }
             Err(err) => {
-                tracing::warn!("Spade heartbeat failed for {login}: {err}");
+                tracing::warn!("Spade heartbeat failed for {}: {err}", target.login);
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
                     category: LogCategory::Error,
-                    channel_login: Some(login.clone()),
-                    message: i18n::log_spade_error(lang, &login, &err.to_string()),
+                    channel_login: Some(target.login.clone()),
+                    message: i18n::log_spade_error(lang, &target.login, &err.to_string()),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
@@ -691,6 +939,9 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     let now = Utc::now();
     let now_ts = now.timestamp();
 
+    let mut active_slot_diagnostics: Vec<(String, String)> = Vec::new();
+    let mut any_slot_started = false;
+
     {
         let mut rt_map = state.channels_runtime.write().await;
         for ch in &channels {
@@ -705,7 +956,15 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                 let now_watching = selected_slots.contains(&ch.channel_id);
                 rt.is_watching = now_watching;
 
+                if now_watching {
+                    active_slot_diagnostics.push((
+                        rt.login.clone(),
+                        rt.broadcast_id.clone().unwrap_or_else(|| "?".to_string()),
+                    ));
+                }
+
                 if now_watching && !was_watching {
+                    any_slot_started = true;
                     rt.watching_since = Some(now_ts);
                     slot_transition_logs.push(LogEntry {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -746,6 +1005,20 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                     rt.irc_joined = false;
                 }
             }
+        }
+    }
+
+    if any_slot_started {
+        for (idx, (login, bid)) in active_slot_diagnostics.iter().enumerate() {
+            slot_transition_logs.push(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: now,
+                category: LogCategory::System,
+                channel_login: Some(login.clone()),
+                message: i18n::log_spade_slot_active(lang, idx + 1, login, bid),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            });
         }
     }
 
@@ -983,30 +1256,126 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
             current_minutes,
             required_minutes,
         } => {
-            {
+            let (found, reached_full_without_instance) = {
                 let mut drops = state.drops.write().await;
                 if let Some(d) = drops.iter_mut().find(|d| d.drop_id == drop_id) {
                     d.current_minutes = current_minutes;
                     if required_minutes > 0 {
                         d.required_minutes = required_minutes;
                     }
+                    let full_missing_id = !d.is_claimed
+                        && d.required_minutes > 0
+                        && d.current_minutes >= d.required_minutes
+                        && d.drop_instance_id.is_none();
+                    (true, full_missing_id)
+                } else {
+                    (false, false)
                 }
-            }
+            };
+
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+            if (!found || reached_full_without_instance) && session.is_some() {
+                let sess = session.unwrap();
+                if !found {
+                    let lang = state.lang();
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: None,
+                        message: i18n::log_drop_progress_unknown_reload(
+                            lang,
+                            &drop_id,
+                            current_minutes,
+                            required_minutes,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    state.push_log(entry.clone()).await;
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
+                refresh_drops_and_autoclaim(app, &sess).await;
+            }
         }
         RealtimeEvent::DropClaimReady {
             drop_id,
             drop_instance_id,
         } => {
-            {
+            let found = {
                 let mut drops = state.drops.write().await;
                 if let Some(d) = drops.iter_mut().find(|d| d.drop_id == drop_id) {
-                    d.drop_instance_id = Some(drop_instance_id);
-                    d.current_minutes = d.required_minutes;
+                    d.drop_instance_id = Some(drop_instance_id.clone());
+                    if d.required_minutes > 0 {
+                        d.current_minutes = d.required_minutes;
+                    }
+                    true
+                } else {
+                    false
                 }
-            }
+            };
             if let Some(session) = session {
-                claim_ready_drops_if_enabled(app, &session).await;
+                if found {
+                    let claimed_any = claim_ready_drops_if_enabled(app, &session).await;
+                    if claimed_any {
+                        refresh_drops_and_autoclaim(app, &session).await;
+                    }
+                } else {
+                    // Drop was not in local list yet: reload full inventory so it appears and gets auto-claimed
+                    refresh_drops_and_autoclaim(app, &session).await;
+                    // Fallback: if auto-claim is enabled and the drop still wasn't claimed via inventory, claim directly
+                    let auto_claim = state.config.read().await.watching.auto_claim_drops;
+                    let still_unclaimed = !state
+                        .drops
+                        .read()
+                        .await
+                        .iter()
+                        .any(|d| d.drop_id == drop_id && d.is_claimed);
+                    if auto_claim && still_unclaimed {
+                        let lang = state.lang();
+                        match state.gql.claim_drop_reward(&session, &drop_instance_id).await {
+                            Ok(true) => {
+                                state.record_stat(|s| s.drops_claimed += 1).await;
+                                let msg = i18n::log_drop_claimed(
+                                    lang,
+                                    &drop_id,
+                                    i18n::drop_fallback_game(lang),
+                                );
+                                let entry = LogEntry {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    timestamp: Utc::now(),
+                                    category: LogCategory::Drops,
+                                    channel_login: None,
+                                    message: msg,
+                                    giveaway_command: None,
+                                    giveaway_auto_sent: None,
+                                };
+                                state.push_log(entry.clone()).await;
+                                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                                refresh_drops_and_autoclaim(app, &session).await;
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                let entry = LogEntry {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    timestamp: Utc::now(),
+                                    category: LogCategory::Error,
+                                    channel_login: None,
+                                    message: i18n::log_drop_claim_failed(
+                                        lang,
+                                        &drop_id,
+                                        &err.to_string(),
+                                    ),
+                                    giveaway_command: None,
+                                    giveaway_auto_sent: None,
+                                };
+                                state.push_log(entry.clone()).await;
+                                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                            }
+                        }
+                    }
+                }
             }
         }
         RealtimeEvent::RaidUpdate {

@@ -76,8 +76,9 @@
     <div class="empty">{t("drops.empty")}</div>
   {:else}
     <div class="drops-grid">
-      {#each drops as drop (drop.drop_id)}
+      {#each drops as drop (`${drop.campaign_id}::${drop.drop_id || drop.benefit_name}`)}
         {@const percent = pct(drop.current_minutes, drop.required_minutes)}
+        {@const gameLabel = drop.game_name?.trim() || t("drops.fallback_game")}
         <div class="drop-card">
           <div class="drop-top">
             {#if drop.image_url}
@@ -85,7 +86,9 @@
             {/if}
             <div class="drop-meta">
               <div class="drop-title">{drop.benefit_name}</div>
-              <div class="drop-sub">{drop.game_name} — {drop.campaign_name}</div>
+              <div class="drop-sub">
+                {drop.campaign_name ? `${gameLabel} — ${drop.campaign_name}` : gameLabel}
+              </div>
             </div>
             {#if drop.is_claimed}
               <span class="pill claimed">{t("drops.claimed")}</span>

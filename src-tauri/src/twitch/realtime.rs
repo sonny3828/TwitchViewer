@@ -404,14 +404,10 @@ pub fn parse_hermes_notification(frame: &Value) -> Option<Vec<RealtimeEvent>> {
         }
         "drop-progress" => {
             let drop_id = inner.pointer("/data/drop_id").and_then(Value::as_str)?;
-            let current_minutes = inner
-                .pointer("/data/current_progress_min")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u32;
-            let required_minutes = inner
-                .pointer("/data/required_progress_min")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u32;
+            let current_minutes = value_as_u32(inner.pointer("/data/current_progress_min"))
+                .unwrap_or(0);
+            let required_minutes = value_as_u32(inner.pointer("/data/required_progress_min"))
+                .unwrap_or(0);
             out.push(RealtimeEvent::DropProgress {
                 drop_id: drop_id.to_string(),
                 current_minutes,
@@ -505,6 +501,13 @@ pub fn parse_hermes_notification(frame: &Value) -> Option<Vec<RealtimeEvent>> {
     } else {
         Some(out)
     }
+}
+
+fn value_as_u32(v: Option<&Value>) -> Option<u32> {
+    let val = v?;
+    val.as_u64()
+        .map(|n| n as u32)
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
 }
 
 fn extract_channel_id_from_topic(frame: &Value) -> Option<String> {

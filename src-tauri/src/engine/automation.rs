@@ -109,11 +109,11 @@ pub async fn claim_bonus_chest_if_enabled(
     }
 }
 
-pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSession) {
+pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSession) -> bool {
     let state = app.state::<AppState>();
     let auto_claim = state.config.read().await.watching.auto_claim_drops;
     if !auto_claim {
-        return;
+        return false;
     }
     let lang = state.lang();
 
@@ -131,12 +131,21 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
         .cloned()
         .collect();
 
+    let mut claimed_any = false;
     for drop in claimable {
         let Some(ref instance_id) = drop.drop_instance_id else {
             continue;
         };
+        let game_label = drop
+            .game_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| i18n::drop_fallback_game(lang))
+            .to_string();
+
         match state.gql.claim_drop_reward(session, instance_id).await {
             Ok(true) => {
+                claimed_any = true;
                 let now = Utc::now();
                 {
                     let mut drops = state.drops.write().await;
@@ -157,7 +166,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                                 drop_id: drop.drop_id.clone(),
                                 campaign_name: drop.campaign_name.clone(),
                                 benefit_name: drop.benefit_name.clone(),
-                                game_name: drop.game_name.clone(),
+                                game_name: game_label.clone(),
                                 claimed_at: now,
                             },
                         );
@@ -167,7 +176,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 }
                 state.record_stat(|s| s.drops_claimed += 1).await;
 
-                let msg = i18n::log_drop_claimed(lang, &drop.benefit_name, &drop.game_name);
+                let msg = i18n::log_drop_claimed(lang, &drop.benefit_name, &game_label);
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: now,
@@ -186,7 +195,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                     DiscordEventSource::MainChannel,
                 );
                 d_ev.amount_label = Some(drop.benefit_name.clone());
-                d_ev.game_name = Some(drop.game_name.clone());
+                d_ev.game_name = Some(game_label.clone());
                 d_ev.description = Some(drop.campaign_name.clone());
                 d_ev.url_override = Some("https://www.twitch.tv/drops/inventory".to_string());
                 state.dispatch_discord(d_ev);
@@ -204,9 +213,21 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
             Ok(false) => {}
             Err(err) => {
                 tracing::warn!("Drop claim failed for {}: {}", drop.benefit_name, err);
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: None,
+                    message: i18n::log_drop_claim_failed(lang, &drop.benefit_name, &err.to_string()),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             }
         }
     }
+    claimed_any
 }
 
 pub async fn handle_raid_if_enabled(

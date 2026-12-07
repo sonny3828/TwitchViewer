@@ -325,14 +325,17 @@ export interface DropProgressItem {
   campaign_id: string;
   campaign_name: string;
   game_id: string | null;
-  game_name: string;
+  game_name: string | null;
   benefit_name: string;
   image_url: string | null;
+  account_link_url: string | null;
   current_minutes: number;
   required_minutes: number;
   is_claimed: boolean;
+  start_at: string | null;
   end_at: string | null;
   allowed_channel_ids: string[];
+  allow_is_enabled: boolean;
 }
 
 export interface ClaimedDropRecord {

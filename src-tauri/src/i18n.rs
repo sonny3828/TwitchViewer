@@ -337,6 +337,13 @@ pub fn log_slot_stopped(lang: Lang, login: &str) -> String {
     }
 }
 
+pub fn log_spade_slot_active(lang: Lang, slot_index: usize, login: &str, broadcast_id: &str) -> String {
+    match lang {
+        Lang::En => format!("[Spade] Slot {slot_index}: {login} (broadcast_id={broadcast_id})"),
+        Lang::Fr => format!("[Spade] Slot {slot_index} : {login} (broadcast_id={broadcast_id})"),
+    }
+}
+
 pub fn log_spade_ok(lang: Lang, login: &str, status_code: u16) -> String {
     match lang {
         Lang::En => format!("[Spade] minute-watched heartbeat sent for {login} (HTTP {status_code})."),
@@ -386,10 +393,42 @@ pub fn log_bonus_failed(lang: Lang, login: &str, err: &str) -> String {
     }
 }
 
+pub fn drop_fallback_game(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Twitch",
+        Lang::Fr => "Événement Twitch",
+    }
+}
+
 pub fn log_drop_claimed(lang: Lang, benefit: &str, game: &str) -> String {
     match lang {
-        Lang::En => format!("Drop auto-claimed: {benefit} ({game})"),
-        Lang::Fr => format!("Drop réclamé automatiquement : {benefit} ({game})"),
+        Lang::En => format!("[Drops] Auto-claimed: {benefit} ({game})"),
+        Lang::Fr => format!("[Drops] Réclamé automatiquement : {benefit} ({game})"),
+    }
+}
+
+pub fn log_drop_claim_failed(lang: Lang, benefit: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops] Failed to claim '{benefit}': {err}"),
+        Lang::Fr => format!("[Drops] Échec de réclamation pour « {benefit} » : {err}"),
+    }
+}
+
+pub fn log_drops_gql_error(lang: Lang, source: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops] GraphQL {source} error: {err}"),
+        Lang::Fr => format!("[Drops] Erreur GraphQL {source} : {err}"),
+    }
+}
+
+pub fn log_drop_progress_unknown_reload(lang: Lang, drop_id: &str, current: u32, required: u32) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops] Real-time progress received for new drop ({drop_id}: {current}/{required} min) — reloading Drops inventory."
+        ),
+        Lang::Fr => format!(
+            "[Drops] Progression temps réel reçue pour un nouveau drop ({drop_id} : {current}/{required} min) — rechargement de l'inventaire Drops."
+        ),
     }
 }
 

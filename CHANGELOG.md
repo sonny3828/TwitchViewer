@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Twitch Drops tracking, Badge Campaigns (`game: null`) & Auto-Claim pipeline**:
+  - **Spade `minute-watched` hardening**: generates and persists stable 32-char `device_id` and `client_session_id` per session, sends full Twitch web headers (`Client-Id`, `X-Device-Id`, `Authorization`, `User-Agent`, `Origin`, `Referer`), refreshes live `broadcast_id` / `game` right before each heartbeat (catching stream restarts immediately), strictly omits `game` / `game_id` for no-game/badge streams instead of sending `"0"` or empty strings, strictly verifies HTTP `204 No Content`, and logs active Spade slots (`[Spade] Slot 1: <channel> (broadcast_id=...)`) and any non-204 errors in the Logs tab.
+  - **Drops tab empty & badge campaigns (`game: null`)**: replaced rotated `PersistedQueryNotFound` hashes on `Inventory` and `ViewerDropsDashboard` with validated inline GraphQL queries (`#[serde(default)]` optional deserialization for `game`, `accountLinkURL`, `imageURL`, `timeBasedDrops`, `startAt`, `endAt`), added `channel.viewerDropCampaigns` fetching on live monitored channels, deduplicated & merged all active/in-progress campaigns (including `game: null` badge campaigns with localized `"Twitch"` / `"Événement Twitch"` fallback), added automatic initial Drops sync on login plus 4-minute periodic refresh, and surfaced all GraphQL/deserialization errors explicitly in the Logs tab.
+  - **Hermes v1 real-time Drops & multi-tier Auto-Claim**: reloads the full Drops inventory automatically when `drop-progress` arrives for a new `drop_id` or reaches 100% without `dropInstanceID`, added inline GraphQL mutation fallback to `DropsPage_ClaimDropRewards` (whose persisted hash was rotated by Twitch), logs exact claimed badge/drop names and failures to the Logs tab, dispatches claimed badges to Discord webhooks, and triggers a follow-up inventory refresh after claiming so tier 2+ badge drops unlock immediately.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

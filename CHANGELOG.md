@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Lightweight Usher HLS Video Heartbeat (`HEAD` on `.ts`/`.m4s` Segments), Linked Spade `play_session_id` & Hermes 45s Keepalive**:
+  - Added a zero-bandwidth HLS module (`src-tauri/src/twitch/hls.rs`) that fetches authenticated `PlaybackAccessToken_Template` (`value` + `signature`), opens the Twitch Usher master `.m3u8` (`usher.ttvnw.net`) with a unique 32-char hex `play_session_id`, selects the lowest-`BANDWIDTH` variant (`audio_only` / `160p30`), and sends a `HEAD` request (0 video bytes downloaded) on the latest segment every **15 seconds** (auto-renewing on `401`/`403`/`404` and logging `[Drops HLS]` validation in the Logs tab).
+  - Linked each slot's exact Usher `play_session_id`, `player_backend: "mediaplayer"`, `content_mode: "live"`, selected `quality`, and `viewport_width`/`viewport_height` (`1280×720`) into Spade `minute-watched`, isolated `client_session_id`/`page_session_id`/`play_session_id` per slot, and staggered Slot 1 and Slot 2 Spade heartbeats by **15 seconds**.
+  - Tightened Hermes v1 keepalive silence watchdog to **45 seconds** with automatic exponential-backoff reconnection and re-subscription to `user-drop-events.<user_id>`, logged connect/reconnect events in the Logs tab, and tightened Drops inventory polling (`Inventory` + `ViewerDropsDashboard` via Android `Client-Id`) to every **2 minutes**.
 - **Spade Drops `client_id` Console/TV Override, Atomic `PlaybackAccessToken_Template` Deduplication & No-Campaign Notice**:
   - Never injects a TV/Console OAuth `client_id` (`ue6666qo983tsx6so1t0vnawi233wa`, excluded by Twitch from Drops) into Spade `minute-watched` payloads or headers: always enforces the official Twitch Web `client_id` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) consistent with `"platform": "web"` / `"player": "site"`, and logs an explicit notice when a TV/Console token is detected.
   - Made `PlaybackAccessToken_Template` per-`(channel, broadcast_id)` deduplication atomic before awaiting network I/O so concurrent triggers never invoke it twice in a row for the same broadcast.

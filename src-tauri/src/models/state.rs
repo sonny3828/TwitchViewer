@@ -15,6 +15,7 @@ use crate::i18n::Lang;
 use crate::storage::json_store::JsonStorage;
 use crate::storage::secrets::StoredSession;
 use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem, TwitchGqlClient};
+use crate::twitch::hls::HlsSession;
 use crate::twitch::irc::IrcCommand;
 use crate::twitch::realtime::RealtimeCommand;
 use crate::twitch::spade::SpadeClient;
@@ -311,6 +312,12 @@ pub struct AppState {
     pub playback_initialized_broadcasts: RwLock<HashSet<String>>,
     /// Per-channel timestamp of the last accepted `minute-watched` beacon to enforce a strict >= 59s cadence.
     pub spade_last_sent_at: RwLock<HashMap<String, Instant>>,
+    /// Tracks the last channel and time a Spade beacon was sent globally to stagger Slot 1 & Slot 2 by 15s.
+    pub spade_last_global_sent: RwLock<Option<(String, Instant)>>,
+    /// Active lightweight Usher HLS sessions (`channel_id -> HlsSession`) for watching slots.
+    pub hls_sessions: RwLock<HashMap<String, HlsSession>>,
+    /// Tracks whether Hermes has connected at least once (to distinguish connect vs. reconnect logs).
+    pub hermes_ever_connected: AtomicBool,
     pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
     pub drops: RwLock<Vec<DropProgressItem>>,
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
@@ -399,6 +406,9 @@ impl AppState {
             spade_confirmed_broadcasts: RwLock::new(HashSet::new()),
             playback_initialized_broadcasts: RwLock::new(HashSet::new()),
             spade_last_sent_at: RwLock::new(HashMap::new()),
+            spade_last_global_sent: RwLock::new(None),
+            hls_sessions: RwLock::new(HashMap::new()),
+            hermes_ever_connected: AtomicBool::new(false),
             channels_runtime: RwLock::new(channels_runtime),
             drops: RwLock::new(Vec::new()),
             active_campaigns: RwLock::new(Vec::new()),

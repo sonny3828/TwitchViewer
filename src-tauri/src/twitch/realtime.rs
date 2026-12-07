@@ -114,16 +114,26 @@ pub fn spawn_hermes_client(
 
                     let (mut write, mut read) = ws_stream.split();
                     let mut subscribed_topics: HashMap<String, String> = HashMap::new(); // topic -> sub_id
-                    let mut keepalive_timeout = Duration::from_secs(60);
+                    // Strict 45s keepalive silence watchdog: reconnect immediately if server stops sending frames
+                    let mut keepalive_timeout = Duration::from_secs(45);
                     let mut last_server_msg = Instant::now();
                     let mut welcomed = false;
-                    let mut check_tick = tokio::time::interval(Duration::from_secs(10));
+                    let mut check_tick = tokio::time::interval(Duration::from_secs(5));
+                    let mut disconnect_reason = "Hermes disconnected".to_string();
 
                     loop {
                         tokio::select! {
                             _ = check_tick.tick() => {
-                                if last_server_msg.elapsed() > keepalive_timeout + Duration::from_secs(15) {
-                                    tracing::warn!("Hermes keepalive timeout exceeded; reconnecting.");
+                                if last_server_msg.elapsed() >= keepalive_timeout {
+                                    tracing::warn!(
+                                        "Hermes keepalive silence timeout ({}s) exceeded; closing and reconnecting.",
+                                        keepalive_timeout.as_secs()
+                                    );
+                                    disconnect_reason = format!(
+                                        "keepalive timeout ({}s)",
+                                        keepalive_timeout.as_secs()
+                                    );
+                                    let _ = write.close().await;
                                     break;
                                 }
                             }
@@ -176,7 +186,7 @@ pub fn spawn_hermes_client(
                                             "welcome" => {
                                                 welcomed = true;
                                                 if let Some(sec) = val.pointer("/welcome/keepaliveSec").and_then(Value::as_u64) {
-                                                    keepalive_timeout = Duration::from_secs(sec.max(15));
+                                                    keepalive_timeout = Duration::from_secs(sec.clamp(15, 45));
                                                 }
                                                 // Authenticate session on Hermes v1 before subscribing to user topics
                                                 let auth_frame = json!({
@@ -225,12 +235,17 @@ pub fn spawn_hermes_client(
                                             break;
                                         }
                                     }
+                                    Some(Ok(Message::Pong(_))) => {
+                                        last_server_msg = Instant::now();
+                                    }
                                     Some(Ok(Message::Close(_))) | None => {
                                         tracing::warn!("Hermes WebSocket closed by server.");
+                                        disconnect_reason = "closed by server".to_string();
                                         break;
                                     }
                                     Some(Err(err)) => {
                                         tracing::warn!("Hermes WebSocket read error: {err}");
+                                        disconnect_reason = err.to_string();
                                         break;
                                     }
                                     _ => {}
@@ -240,7 +255,7 @@ pub fn spawn_hermes_client(
                     }
 
                     let _ = event_tx
-                        .send(RealtimeEvent::Disconnected("Hermes disconnected".to_string()))
+                        .send(RealtimeEvent::Disconnected(disconnect_reason))
                         .await;
                 }
                 Err(err) => {

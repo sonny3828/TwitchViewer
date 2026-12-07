@@ -570,6 +570,46 @@ pub fn log_hermes_drop_claim_ready(lang: Lang, drop_id: &str, instance_id: &str)
     }
 }
 
+pub fn log_hls_stream_validated(
+    lang: Lang,
+    channel: &str,
+    quality: &str,
+    play_session_id: &str,
+    status_code: u16,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops HLS] Video stream validated for {channel} (quality={quality}, play_session_id={play_session_id}, segment HTTP {status_code})"
+        ),
+        Lang::Fr => format!(
+            "[Drops HLS] Flux vidéo validé pour {channel} (qualité={quality}, play_session_id={play_session_id}, segment HTTP {status_code})"
+        ),
+    }
+}
+
+pub fn log_hls_error(lang: Lang, channel: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops HLS] Video stream error for {channel}: {err}"),
+        Lang::Fr => format!("[Drops HLS] Erreur flux vidéo pour {channel} : {err}"),
+    }
+}
+
+pub fn log_hermes_connected(lang: Lang, is_reconnect: bool) -> String {
+    match (lang, is_reconnect) {
+        (Lang::En, false) => "[Hermes] Connected to Twitch real-time WebSocket (user-drop-events active).".to_string(),
+        (Lang::En, true) => "[Hermes] Reconnected to Twitch real-time WebSocket (re-subscribed to user-drop-events).".to_string(),
+        (Lang::Fr, false) => "[Hermes] Connecté au WebSocket temps réel Twitch (user-drop-events actif).".to_string(),
+        (Lang::Fr, true) => "[Hermes] Reconnecté au WebSocket temps réel Twitch (réabonné à user-drop-events).".to_string(),
+    }
+}
+
+pub fn log_hermes_disconnected(lang: Lang, reason: &str) -> String {
+    match lang {
+        Lang::En => format!("[Hermes] Disconnected ({reason}) — reconnecting with exponential backoff..."),
+        Lang::Fr => format!("[Hermes] Déconnecté ({reason}) — reconnexion avec backoff exponentiel..."),
+    }
+}
+
 pub fn log_spade_ok(lang: Lang, login: &str, status_code: u16) -> String {
     match lang {
         Lang::En => format!("[Spade] minute-watched heartbeat sent for {login} (HTTP {status_code})."),

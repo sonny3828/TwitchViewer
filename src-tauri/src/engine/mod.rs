@@ -32,6 +32,7 @@ use crate::storage::secrets::StoredSession;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
 use crate::system::tray::{emit_if_window_open, refresh_tray_state};
 use crate::twitch::gql::{merge_drop_progress_items, ActiveDropCampaign};
+use crate::twitch::hls::{self, HlsHeartbeatError, HlsSession};
 use crate::twitch::irc::{spawn_irc_client, IrcCommand, IrcEvent};
 use crate::twitch::realtime::{spawn_hermes_client, RealtimeCommand, RealtimeEvent};
 use crate::twitch::spade::SpadeMinuteWatchedParams;
@@ -64,16 +65,21 @@ pub fn spawn_background_engine(app: AppHandle) {
 
     tauri::async_runtime::spawn(async move {
         let detector = Arc::new(Mutex::new(GiveawayDetector::new()));
-        // 1s lightweight cadence check; network heartbeats fire strictly per-slot every 60s (never < 59s)
+        // 1s lightweight cadence check; network heartbeats fire strictly per-slot every 60s (staggered 15s between slots)
         let mut spade_tick = tokio::time::interval(Duration::from_secs(1));
         spade_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 15s lightweight Usher HLS segment HEAD heartbeat (0 video bandwidth)
+        let mut hls_tick = tokio::time::interval(Duration::from_secs(15));
+        hls_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
-        let mut drops_tick = tokio::time::interval(Duration::from_secs(180));
+        // 2-minute Drops inventory & campaigns sync (Android Client-Id) + Auto-Claim
+        let mut drops_tick = tokio::time::interval(Duration::from_secs(120));
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
 
         // Skip immediate bursts on startup
         spade_tick.reset();
+        hls_tick.reset();
         bonus_fallback_tick.reset();
         drops_tick.reset();
 
@@ -103,6 +109,10 @@ pub fn spawn_background_engine(app: AppHandle) {
 
                 _ = spade_tick.tick() => {
                     run_spade_heartbeat_tick(&app).await;
+                }
+
+                _ = hls_tick.tick() => {
+                    run_hls_heartbeat_tick(&app).await;
                 }
 
                 _ = bonus_fallback_tick.tick() => {
@@ -816,75 +826,262 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
 }
 
 /// Strict per-slot Spade heartbeat cadence: 60 seconds (never below 59s so Twitch never drops
-/// a `minute-watched` event as a duplicate).
+/// a `minute-watched` event as a duplicate), with a 15-second stagger between Slot 1 and Slot 2.
 const SPADE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const SPADE_MIN_CADENCE_GUARD: Duration = Duration::from_secs(59);
+const SPADE_SLOT_STAGGER: Duration = Duration::from_secs(15);
 
-/// Calls `PlaybackAccessToken_Template` (`isLive: true`, `playerType: "site"`, `platform: "web"`)
-/// strictly once per `(channel_id, broadcast_id)` before sending the first Spade `minute-watched`
-/// beacon so Twitch associates the playback session with the logged-in account for Drops tracking.
-async fn ensure_playback_session_initialized(
+/// Ensures an authenticated lightweight Usher HLS session exists for `(channel_id, broadcast_id)`.
+/// Opens `PlaybackAccessToken_Template` -> `usher.ttvnw.net` lowest-bandwidth `.m3u8` ->
+/// sends an initial `HEAD` on the last `.ts`/`.m4s` segment, and logs the first validation per slot.
+async fn ensure_hls_session_for_slot(
     app: &AppHandle,
     session: &StoredSession,
     channel_id: &str,
     login: &str,
     broadcast_id: &str,
-) {
+) -> Option<HlsSession> {
     let state = app.state::<AppState>();
-    let key = format!("{channel_id}::{broadcast_id}");
-    // Atomic check-and-insert BEFORE awaiting network I/O so concurrent immediate + tick tasks
-    // can never invoke `PlaybackAccessToken_Template` twice in a row for the same broadcast.
+
+    // Fast path: reuse existing HLS session for the same live broadcast
     {
-        let mut seen = state.playback_initialized_broadcasts.write().await;
-        if seen.contains(&key) {
-            return;
+        let map = state.hls_sessions.read().await;
+        if let Some(existing) = map.get(channel_id) {
+            if existing.broadcast_id == broadcast_id {
+                return Some(existing.clone());
+            }
         }
-        if seen.len() > 256 {
-            seen.clear();
+    }
+
+    let key = format!("{channel_id}::{broadcast_id}");
+    // Atomic check-and-insert BEFORE awaiting network I/O to avoid duplicate concurrent opens
+    {
+        let mut in_flight = state.playback_initialized_broadcasts.write().await;
+        if in_flight.contains(&key) {
+            drop(in_flight);
+            return state.hls_sessions.read().await.get(channel_id).cloned();
         }
-        seen.insert(key.clone());
+        if in_flight.len() > 256 {
+            in_flight.clear();
+        }
+        in_flight.insert(key.clone());
     }
 
     let lang = state.lang();
-    match state.gql.fetch_playback_access_token(session, login).await {
-        Ok(ok) => {
-            if !ok {
-                state.playback_initialized_broadcasts.write().await.remove(&key);
+    match hls::open_hls_session(
+        &state.http,
+        &state.gql,
+        session,
+        channel_id,
+        login,
+        broadcast_id,
+    )
+    .await
+    {
+        Ok(mut hls_sess) => {
+            // Immediately validate the video edge with a zero-bandwidth HEAD on the latest segment
+            match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
+                Ok(seg_code) => {
+                    hls_sess.confirmed_logged = true;
+                    hls_sess.last_segment_head_at = Some(Instant::now());
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(login.to_string()),
+                        message: i18n::log_hls_stream_validated(
+                            lang,
+                            login,
+                            &hls_sess.quality,
+                            &hls_sess.play_session_id,
+                            seg_code,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+                }
+                Err(err) => {
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Error,
+                        channel_login: Some(login.to_string()),
+                        message: i18n::log_hls_error(lang, login, &err.to_string()),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+                }
             }
-            let entry = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::System,
-                channel_login: Some(login.to_string()),
-                message: i18n::log_playback_token_init(lang, login, broadcast_id, ok, None),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-            };
-            if state.push_log(entry.clone()).await {
-                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-            }
+            state
+                .hls_sessions
+                .write()
+                .await
+                .insert(channel_id.to_string(), hls_sess.clone());
+            Some(hls_sess)
         }
         Err(err) => {
             state.playback_initialized_broadcasts.write().await.remove(&key);
             let err_str = err.to_string();
-            tracing::warn!("PlaybackAccessToken_Template failed for {login}: {err_str}");
+            tracing::warn!("Usher HLS open failed for {login}: {err_str}");
             let entry = LogEntry {
                 id: uuid::Uuid::new_v4().to_string(),
                 timestamp: Utc::now(),
                 category: LogCategory::Error,
                 channel_login: Some(login.to_string()),
-                message: i18n::log_playback_token_init(
-                    lang,
-                    login,
-                    broadcast_id,
-                    false,
-                    Some(&err_str),
-                ),
+                message: i18n::log_hls_error(lang, login, &err_str),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
             if state.push_log(entry.clone()).await {
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            None
+        }
+    }
+}
+
+/// 15-second lightweight HLS maintenance loop:
+/// - Drops stale HLS sessions for channels that left Slot 1 / Slot 2.
+/// - Sends `GET` (low-bandwidth `.m3u8`) + `HEAD` (last `.ts`/`.m4s` segment) for active watching slots,
+///   prioritizing the Drops-focused channel first.
+/// - Automatically renews `PlaybackAccessToken` + Usher playlist on HTTP `401`/`403`/`404`.
+async fn run_hls_heartbeat_tick(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) {
+        state.hls_sessions.write().await.clear();
+        return;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+
+    let active_targets: Vec<(String, String, String, bool)> = {
+        let selected_drops = state.selected_drops_channel.read().await.clone();
+        let rt_map = state.channels_runtime.read().await;
+        let mut list: Vec<(String, String, String, bool)> = rt_map
+            .values()
+            .filter(|rt| rt.is_watching && rt.is_live && rt.broadcast_id.is_some())
+            .map(|rt| {
+                let is_focus = selected_drops
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case(&rt.login))
+                    .unwrap_or(rt.has_active_drops);
+                (
+                    rt.channel_id.clone(),
+                    rt.login.clone(),
+                    rt.broadcast_id.clone().unwrap_or_default(),
+                    is_focus,
+                )
+            })
+            .collect();
+        // Drops focus channel first
+        list.sort_by_key(|(_, _, _, is_focus)| if *is_focus { 0u8 } else { 1u8 });
+        list
+    };
+
+    // Prune sessions for channels no longer occupying an active watching slot
+    {
+        let active_ids: HashSet<&str> = active_targets
+            .iter()
+            .map(|(cid, _, _, _)| cid.as_str())
+            .collect();
+        state
+            .hls_sessions
+            .write()
+            .await
+            .retain(|cid, _| active_ids.contains(cid.as_str()));
+    }
+
+    let lang = state.lang();
+    for (channel_id, login, broadcast_id, _is_focus) in active_targets {
+        let existing = {
+            let map = state.hls_sessions.read().await;
+            map.get(&channel_id)
+                .filter(|h| h.broadcast_id == broadcast_id)
+                .cloned()
+        };
+
+        let Some(mut hls_sess) = existing else {
+            let _ = ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
+                .await;
+            continue;
+        };
+
+        // Respect 14s minimum spacing between segment HEADs on the same slot
+        if hls_sess
+            .last_segment_head_at
+            .map(|t| t.elapsed() < Duration::from_secs(14))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
+            Ok(seg_code) => {
+                let first_confirm = !hls_sess.confirmed_logged;
+                hls_sess.confirmed_logged = true;
+                hls_sess.last_segment_head_at = Some(Instant::now());
+                state
+                    .hls_sessions
+                    .write()
+                    .await
+                    .insert(channel_id.clone(), hls_sess.clone());
+
+                if first_confirm {
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(login.clone()),
+                        message: i18n::log_hls_stream_validated(
+                            lang,
+                            &login,
+                            &hls_sess.quality,
+                            &hls_sess.play_session_id,
+                            seg_code,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+                }
+            }
+            Err(HlsHeartbeatError::SessionExpired(code)) => {
+                tracing::info!(
+                    "Usher HLS session expired for {login} (HTTP {code}); renewing PlaybackAccessToken + playlist."
+                );
+                let key = format!("{channel_id}::{broadcast_id}");
+                state.hls_sessions.write().await.remove(&channel_id);
+                state
+                    .playback_initialized_broadcasts
+                    .write()
+                    .await
+                    .remove(&key);
+                let _ =
+                    ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
+                        .await;
+            }
+            Err(err) => {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_hls_error(lang, &login, &err.to_string()),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
             }
         }
     }
@@ -1062,7 +1259,17 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
     let lang = state.lang();
     let mut succeeded_channels: Vec<(String, String)> = Vec::new();
     for target in watched_targets {
-        ensure_playback_session_initialized(
+        // Stagger Slot 1 and Slot 2 Spade beacons by 15s so the 2 slots never burst simultaneously
+        {
+            let global_last = state.spade_last_global_sent.read().await;
+            if let Some((ref prev_ch, ts)) = *global_last {
+                if prev_ch != &target.channel_id && ts.elapsed() < SPADE_SLOT_STAGGER {
+                    continue;
+                }
+            }
+        }
+
+        let hls_opt = ensure_hls_session_for_slot(
             app,
             &session,
             &target.channel_id,
@@ -1081,7 +1288,10 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             {
                 continue;
             }
-            last_map.insert(target.channel_id.clone(), Instant::now());
+            let now_inst = Instant::now();
+            last_map.insert(target.channel_id.clone(), now_inst);
+            *state.spade_last_global_sent.write().await =
+                Some((target.channel_id.clone(), now_inst));
         }
 
         match state
@@ -1096,6 +1306,10 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                 access_token: Some(&session.access_token),
                 game_id: target.game_id.as_deref(),
                 game_name: target.game_name.as_deref(),
+                client_session_id: hls_opt.as_ref().map(|h| h.client_session_id.as_str()),
+                page_session_id: hls_opt.as_ref().map(|h| h.page_session_id.as_str()),
+                play_session_id: hls_opt.as_ref().map(|h| h.play_session_id.as_str()),
+                quality: hls_opt.as_ref().map(|h| h.quality.as_str()),
                 hidden: target.hidden,
             })
             .await
@@ -1754,7 +1968,7 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
 
     let lang = state.lang();
     for t in targets {
-        ensure_playback_session_initialized(
+        let hls_opt = ensure_hls_session_for_slot(
             app,
             &session,
             &t.channel_id,
@@ -1762,6 +1976,16 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
             &t.broadcast_id,
         )
         .await;
+
+        // Stagger Slot 1 and Slot 2 Spade beacons by 15s (the 1s cadence loop will fire Slot 2 at +15s)
+        {
+            let global_last = state.spade_last_global_sent.read().await;
+            if let Some((ref prev_ch, ts)) = *global_last {
+                if prev_ch != &t.channel_id && ts.elapsed() < SPADE_SLOT_STAGGER {
+                    continue;
+                }
+            }
+        }
 
         // Enforce strict >= 59s per-channel cadence so Twitch never rejects duplicate minutes
         {
@@ -1773,7 +1997,9 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
             {
                 continue;
             }
-            last_map.insert(t.channel_id.clone(), Instant::now());
+            let now_inst = Instant::now();
+            last_map.insert(t.channel_id.clone(), now_inst);
+            *state.spade_last_global_sent.write().await = Some((t.channel_id.clone(), now_inst));
         }
 
         match state
@@ -1788,6 +2014,10 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
                 access_token: Some(&session.access_token),
                 game_id: t.game_id.as_deref(),
                 game_name: t.game_name.as_deref(),
+                client_session_id: hls_opt.as_ref().map(|h| h.client_session_id.as_str()),
+                page_session_id: hls_opt.as_ref().map(|h| h.page_session_id.as_str()),
+                play_session_id: hls_opt.as_ref().map(|h| h.play_session_id.as_str()),
+                quality: hls_opt.as_ref().map(|h| h.quality.as_str()),
                 hidden: t.hidden,
             })
             .await
@@ -1875,10 +2105,39 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
     match event {
         RealtimeEvent::Connected => {
             state.hermes_connected.store(true, Ordering::Relaxed);
+            let is_reconnect = state.hermes_ever_connected.swap(true, Ordering::Relaxed);
+            let lang = state.lang();
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: None,
+                message: i18n::log_hermes_connected(lang, is_reconnect),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
-        RealtimeEvent::Disconnected(_) => {
-            state.hermes_connected.store(false, Ordering::Relaxed);
+        RealtimeEvent::Disconnected(reason) => {
+            let was_connected = state.hermes_connected.swap(false, Ordering::Relaxed);
+            if was_connected || state.hermes_ever_connected.load(Ordering::Relaxed) {
+                let lang = state.lang();
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: None,
+                    message: i18n::log_hermes_disconnected(lang, &reason),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
+            }
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         RealtimeEvent::StreamUp { channel_id } => {

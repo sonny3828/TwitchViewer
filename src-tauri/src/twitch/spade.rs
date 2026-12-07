@@ -39,6 +39,14 @@ pub struct SpadeMinuteWatchedParams<'a> {
     pub access_token: Option<&'a str>,
     pub game_id: Option<&'a str>,
     pub game_name: Option<&'a str>,
+    /// Per-slot isolated `client_session_id` (falls back to client-wide default if `None`).
+    pub client_session_id: Option<&'a str>,
+    /// Per-slot isolated `page_session_id` (falls back to client-wide default if `None`).
+    pub page_session_id: Option<&'a str>,
+    /// Exact 32-hex `play_session_id` registered on Usher HLS for this slot.
+    pub play_session_id: Option<&'a str>,
+    /// Selected HLS variant label (e.g. `"audio_only"`, `"160p30"`).
+    pub quality: Option<&'a str>,
     /// `false` on the Drops-focused / foreground slot; `true` on the non-chosen slot during
     /// a dual-Drops conflict so it keeps earning 100% channel points without conflicting with Drops.
     pub hidden: bool,
@@ -135,6 +143,17 @@ impl SpadeClient {
         }
 
         let spade_url = self.resolve_spade_url(&channel_login).await;
+        let slot_client_session_id = params
+            .client_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.client_session_id());
+        let slot_page_session_id = params
+            .page_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.page_session_id());
+
         let (decoded_json, encoded) = build_minute_watched_payload_with_json(
             channel_id,
             broadcast_id,
@@ -143,9 +162,11 @@ impl SpadeClient {
             &user_login,
             effective_client_id,
             self.device_id(),
-            self.client_session_id(),
-            self.page_session_id(),
+            slot_client_session_id,
+            slot_page_session_id,
             self.app_session_id(),
+            params.play_session_id,
+            params.quality,
             params.game_id,
             params.game_name,
             params.hidden,
@@ -156,7 +177,7 @@ impl SpadeClient {
             .post(&spade_url)
             .header("User-Agent", DEFAULT_USER_AGENT)
             .header("X-Device-Id", self.device_id())
-            .header("Client-Session-Id", self.client_session_id())
+            .header("Client-Session-Id", slot_client_session_id)
             .header("Client-Id", effective_client_id)
             .header("Cookie", format!("unique_id={}", self.device_id()))
             .header("Origin", "https://www.twitch.tv")
@@ -253,6 +274,8 @@ pub fn build_minute_watched_payload_with_json(
     client_session_id: &str,
     page_session_id: &str,
     app_session_id: &str,
+    play_session_id: Option<&str>,
+    quality: Option<&str>,
     game_id: Option<&str>,
     game_name: Option<&str>,
     hidden: bool,
@@ -260,6 +283,10 @@ pub fn build_minute_watched_payload_with_json(
     let clean_channel = channel_login.trim().to_lowercase();
     let clean_login = user_login.trim().to_lowercase();
     let clean_client_id = resolve_spade_drops_client_id(client_id);
+    let clean_quality = quality
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("160p30");
 
     let mut props = Map::new();
     props.insert("app_session_id".into(), Value::String(app_session_id.to_string()));
@@ -268,6 +295,7 @@ pub fn build_minute_watched_payload_with_json(
     props.insert("channel_id".into(), Value::String(channel_id.trim().to_string()));
     props.insert("client_id".into(), Value::String(clean_client_id.to_string()));
     props.insert("client_session_id".into(), Value::String(client_session_id.to_string()));
+    props.insert("content_mode".into(), Value::String("live".to_string()));
     props.insert("device_id".into(), Value::String(device_id.to_string()));
     props.insert("domain".into(), Value::String("www.twitch.tv".to_string()));
     props.insert("hidden".into(), Value::Bool(hidden));
@@ -283,10 +311,17 @@ pub fn build_minute_watched_payload_with_json(
     props.insert("muted".into(), Value::Bool(false));
     props.insert("page_session_id".into(), Value::String(page_session_id.to_string()));
     props.insert("platform".into(), Value::String("web".to_string()));
+    if let Some(psid) = play_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        props.insert("play_session_id".into(), Value::String(psid.to_string()));
+    }
     props.insert("player".into(), Value::String("site".to_string()));
+    props.insert("player_backend".into(), Value::String("mediaplayer".to_string()));
+    props.insert("quality".into(), Value::String(clean_quality.to_string()));
     props.insert("tab_hidden".into(), Value::Bool(hidden));
     props.insert("url".into(), Value::String(format!("https://www.twitch.tv/{clean_channel}")));
     props.insert("user_id".into(), Value::String(user_id.trim().to_string()));
+    props.insert("viewport_height".into(), Value::Number(720u64.into()));
+    props.insert("viewport_width".into(), Value::Number(1280u64.into()));
 
     if let Some(gid) = sanitize_game_id(game_id) {
         props.insert("game_id".into(), Value::String(gid.to_string()));
@@ -318,6 +353,8 @@ pub fn build_minute_watched_payload(
     client_session_id: &str,
     page_session_id: &str,
     app_session_id: &str,
+    play_session_id: Option<&str>,
+    quality: Option<&str>,
     game_id: Option<&str>,
     game_name: Option<&str>,
     hidden: bool,
@@ -333,6 +370,8 @@ pub fn build_minute_watched_payload(
         client_session_id,
         page_session_id,
         app_session_id,
+        play_session_id,
+        quality,
         game_id,
         game_name,
         hidden,
@@ -446,6 +485,8 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             "page1234567890abcdef1234567890ab",
             "apps1234567890abcdef1234567890ab",
+            Some("play1234567890abcdef1234567890ab"),
+            Some("audio_only"),
             Some("490377"),
             Some("Sea of Thieves"),
             false,
@@ -475,6 +516,15 @@ mod tests {
             val[0]["properties"]["app_session_id"],
             "apps1234567890abcdef1234567890ab"
         );
+        assert_eq!(
+            val[0]["properties"]["play_session_id"],
+            "play1234567890abcdef1234567890ab"
+        );
+        assert_eq!(val[0]["properties"]["player_backend"], "mediaplayer");
+        assert_eq!(val[0]["properties"]["content_mode"], "live");
+        assert_eq!(val[0]["properties"]["quality"], "audio_only");
+        assert_eq!(val[0]["properties"]["viewport_width"], 1280);
+        assert_eq!(val[0]["properties"]["viewport_height"], 720);
         assert_eq!(val[0]["properties"]["game_id"], "490377");
         assert_eq!(val[0]["properties"]["game"], "Sea of Thieves");
         assert_eq!(val[0]["properties"]["hidden"], false);
@@ -502,6 +552,8 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             "page1234567890abcdef1234567890ab",
             "apps1234567890abcdef1234567890ab",
+            None,
+            None,
             Some("490377"),
             Some("Sea of Thieves"),
             true,
@@ -510,6 +562,7 @@ mod tests {
         let val_hidden: serde_json::Value = serde_json::from_slice(&decoded_hidden).unwrap();
         assert_eq!(val_hidden[0]["properties"]["hidden"], true);
         assert_eq!(val_hidden[0]["properties"]["tab_hidden"], true);
+        assert_eq!(val_hidden[0]["properties"]["quality"], "160p30");
         // TV/Console OAuth client_id MUST NEVER leak into Spade — always overridden with Web client_id
         assert_eq!(val_hidden[0]["properties"]["client_id"], CLIENT_ID_WEB);
         assert_ne!(val_hidden[0]["properties"]["client_id"], CLIENT_ID_DEVICE_TV);
@@ -528,6 +581,8 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             "page1234567890abcdef1234567890ab",
             "apps1234567890abcdef1234567890ab",
+            None,
+            None,
             Some("0"),
             Some("   "),
             false,
@@ -549,6 +604,8 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             "page1234567890abcdef1234567890ab",
             "apps1234567890abcdef1234567890ab",
+            None,
+            None,
             None,
             None,
             false,

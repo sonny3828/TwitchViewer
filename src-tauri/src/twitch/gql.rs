@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult};
 use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
     CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
-    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_JOIN_RAID,
+    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -245,15 +245,24 @@ struct GqlDropCampaign {
 pub struct TwitchGqlClient {
     http: Client,
     device_id: String,
+    client_session_id: String,
     error_sink: Arc<RwLock<Option<mpsc::UnboundedSender<(String, String)>>>>,
 }
 
 impl TwitchGqlClient {
-    pub fn new(http: Client, device_id: String) -> Self {
+    pub fn new(http: Client, device_id: String, client_session_id: String) -> Self {
         Self {
             http,
             device_id,
+            client_session_id,
             error_sink: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    async fn emit_gql_notice(&self, op_name: &str, detail: String) {
+        let sink = self.error_sink.read().await.clone();
+        if let Some(ref tx) = sink {
+            let _ = tx.send((op_name.to_string(), detail));
         }
     }
 
@@ -783,7 +792,7 @@ impl TwitchGqlClient {
             }"#
         });
 
-        let data = self.post_single(session, &payload).await?;
+        let data = self.post_drops_single(session, &payload, "Inventory").await?;
         check_gql_errors(&data, "Inventory")?;
 
         if data
@@ -866,7 +875,9 @@ impl TwitchGqlClient {
             }"#
         });
 
-        let data = self.post_single(session, &payload).await?;
+        let data = self
+            .post_drops_single(session, &payload, "ViewerDropsDashboard")
+            .await?;
         check_gql_errors(&data, "ViewerDropsDashboard")?;
 
         if data
@@ -957,7 +968,9 @@ impl TwitchGqlClient {
             }
         });
 
-        let data = self.post_single(session, &payload).await?;
+        let data = self
+            .post_drops_single(session, &payload, "DropCampaignDetails")
+            .await?;
         check_gql_errors(&data, "DropCampaignDetails")?;
 
         let Some(camp_val) = data
@@ -1055,7 +1068,9 @@ impl TwitchGqlClient {
                 })
                 .collect();
 
-            let responses = self.post_batch(session, &ops).await?;
+            let responses = self
+                .post_drops_batch(session, &ops, "DropsHighlightService_AvailableDrops")
+                .await?;
             for (idx, resp) in responses.into_iter().enumerate() {
                 if check_gql_errors(&resp, "DropsHighlightService_AvailableDrops").is_err() {
                     continue;
@@ -1127,7 +1142,9 @@ impl TwitchGqlClient {
             }
         });
 
-        let mut data = self.post_single(session, &persisted_payload).await?;
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "DropsPage_ClaimDropRewards")
+            .await?;
 
         let persisted_failed = is_persisted_query_rejected(&data);
         let empty_data_no_errors = data.get("errors").is_none()
@@ -1150,7 +1167,9 @@ impl TwitchGqlClient {
                     }
                 }
             });
-            data = self.post_single(session, &inline_payload).await?;
+            data = self
+                .post_drops_single(session, &inline_payload, "DropsPage_ClaimDropRewards")
+                .await?;
         }
 
         check_gql_errors(&data, "DropsPage_ClaimDropRewards")?;
@@ -1165,6 +1184,86 @@ impl TwitchGqlClient {
         };
 
         Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED")
+    }
+
+    /// Initializes a live Twitch playback session via `PlaybackAccessToken_Template`
+    /// (`isLive: true`, `login: <channel>`, `playerType: "site"`) before sending the first
+    /// Spade `minute-watched` beacon for a channel/broadcast (matching Twitch Web / TwitchDropsMiner).
+    /// Tries persisted hash first, falling back cleanly to the inline GraphQL query if rejected.
+    pub async fn fetch_playback_access_token(
+        &self,
+        session: &StoredSession,
+        channel_login: &str,
+    ) -> AppResult<bool> {
+        let login = channel_login.trim().to_lowercase();
+        if login.is_empty() {
+            return Ok(false);
+        }
+
+        let persisted_payload = json!({
+            "operationName": "PlaybackAccessToken_Template",
+            "variables": {
+                "isLive": true,
+                "login": login,
+                "isVod": false,
+                "vodID": "",
+                "playerType": "site"
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_PLAYBACK_ACCESS_TOKEN
+                }
+            }
+        });
+
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "PlaybackAccessToken_Template")
+            .await?;
+
+        let persisted_failed = is_persisted_query_rejected(&data);
+        let missing_token = data
+            .pointer("/data/streamPlaybackAccessToken/value")
+            .and_then(Value::as_str)
+            .map(str::is_empty)
+            .unwrap_or(true);
+
+        if persisted_failed || missing_token {
+            let inline_payload = json!({
+                "operationName": "PlaybackAccessToken_Template",
+                "query": r#"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) {
+                    streamPlaybackAccessToken(channelName: $login, params: { platform: "web", playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isLive) {
+                        value
+                        signature
+                        __typename
+                    }
+                    videoPlaybackAccessToken(id: $vodID, params: { platform: "web", playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isVod) {
+                        value
+                        signature
+                        __typename
+                    }
+                }"#,
+                "variables": {
+                    "isLive": true,
+                    "login": login,
+                    "isVod": false,
+                    "vodID": "",
+                    "playerType": "site"
+                }
+            });
+            data = self
+                .post_drops_single(session, &inline_payload, "PlaybackAccessToken_Template")
+                .await?;
+        }
+
+        check_gql_errors(&data, "PlaybackAccessToken_Template")?;
+
+        let has_token = data
+            .pointer("/data/streamPlaybackAccessToken/value")
+            .and_then(Value::as_str)
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        Ok(has_token)
     }
 
     /// Participates in an active channel raid via `JoinRaid`.
@@ -1631,13 +1730,62 @@ impl TwitchGqlClient {
     }
 
     async fn post_single(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {
-        let val = self.send_with_backoff(session, body).await?;
-        Ok(val)
+        self.send_with_backoff_client_id(session, &session.client_id, body)
+            .await
     }
 
     async fn post_batch(&self, session: &StoredSession, ops: &[Value]) -> AppResult<Vec<Value>> {
         let body = Value::Array(ops.to_vec());
-        let val = self.send_with_backoff(session, &body).await?;
+        let val = self
+            .send_with_backoff_client_id(session, &session.client_id, &body)
+            .await?;
+        match val {
+            Value::Array(arr) => Ok(arr),
+            other => Ok(vec![other]),
+        }
+    }
+
+    /// Sends a Drops/Playback GraphQL operation using Twitch's Web `Client-Id`
+    /// (`kimne78kx3ncx6brgo4mv6wki5h1ko`) + `X-Device-Id` + `Client-Session-Id`.
+    /// If Twitch rejects the Web Client-Id with HTTP `401`/`403` because the OAuth token belongs
+    /// to another first-party client (e.g. Device Code TV), logs the mismatch clearly and retries
+    /// cleanly with `session.client_id`.
+    async fn post_drops_single(
+        &self,
+        session: &StoredSession,
+        body: &Value,
+        op_name: &str,
+    ) -> AppResult<Value> {
+        match self
+            .send_with_backoff_client_id(session, CLIENT_ID_WEB, body)
+            .await
+        {
+            Ok(val) => Ok(val),
+            Err(err)
+                if session.client_id != CLIENT_ID_WEB
+                    && is_client_id_auth_rejection(&err) =>
+            {
+                let msg = format!(
+                    "Web Client-Id ({CLIENT_ID_WEB}) rejected ({err}); retrying with session Client-Id ({})",
+                    session.client_id
+                );
+                tracing::warn!("[GraphQL] {op_name}: {msg}");
+                self.emit_gql_notice(op_name, msg).await;
+                self.send_with_backoff_client_id(session, &session.client_id, body)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn post_drops_batch(
+        &self,
+        session: &StoredSession,
+        ops: &[Value],
+        op_name: &str,
+    ) -> AppResult<Vec<Value>> {
+        let body = Value::Array(ops.to_vec());
+        let val = self.post_drops_single(session, &body, op_name).await?;
         match val {
             Value::Array(arr) => Ok(arr),
             other => Ok(vec![other]),
@@ -1645,17 +1793,28 @@ impl TwitchGqlClient {
     }
 
     /// Sends a GraphQL request with exponential backoff + jitter on 429, 5xx, or transient network errors.
-    async fn send_with_backoff(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {
+    async fn send_with_backoff_client_id(
+        &self,
+        session: &StoredSession,
+        client_id: &str,
+        body: &Value,
+    ) -> AppResult<Value> {
         let max_attempts = 4u32;
         let mut last_err: Option<AppError> = None;
+        let effective_cid = if client_id.trim().is_empty() {
+            CLIENT_ID_WEB
+        } else {
+            client_id.trim()
+        };
 
         for attempt in 0..max_attempts {
             let resp = self
                 .http
                 .post(GQL_URL)
-                .header("Client-Id", &session.client_id)
+                .header("Client-Id", effective_cid)
                 .header("Authorization", format!("OAuth {}", session.access_token))
                 .header("X-Device-Id", &self.device_id)
+                .header("Client-Session-Id", &self.client_session_id)
                 .json(body)
                 .send()
                 .await;
@@ -1670,6 +1829,12 @@ impl TwitchGqlClient {
                     return Err(AppError::Auth(
                         "Token OAuth rejeté par Twitch GQL (401 Unauthorized).".to_string(),
                     ));
+                }
+                Ok(r) if r.status() == StatusCode::FORBIDDEN => {
+                    let text = r.text().await.unwrap_or_default();
+                    return Err(AppError::Auth(format!(
+                        "Client-Id ou token refusé par Twitch GQL (403 Forbidden) : {text}"
+                    )));
                 }
                 Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS || r.status().is_server_error() => {
                     let status = r.status();
@@ -1713,6 +1878,10 @@ impl TwitchGqlClient {
 
         Err(last_err.unwrap_or_else(|| AppError::Twitch("Échec requête GQL".to_string())))
     }
+}
+
+fn is_client_id_auth_rejection(err: &AppError) -> bool {
+    matches!(err, AppError::Auth(_))
 }
 
 fn compute_backoff_ms(attempt: u32, retry_after_secs: Option<u64>) -> u64 {

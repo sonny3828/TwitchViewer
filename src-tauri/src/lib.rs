@@ -157,7 +157,7 @@ pub fn run() {
                         let login = summary.login.clone();
                         *state.session.write().await = session.clone();
                         *state.auth.write().await = summary;
-                        state.broadcast_session_to_sockets(session).await;
+                        state.broadcast_session_to_sockets(session.clone()).await;
 
                         if expired {
                             let msg = i18n::toast_session_expired_body(lang);
@@ -198,6 +198,9 @@ pub fn run() {
                             };
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                            if let Some(ref sess) = session {
+                                crate::commands::auth::log_oauth_validation_diagnostic(&app_auth, sess).await;
+                            }
                         }
                         emit_if_window_open(&app_auth, EVENT_STATE_CHANGED, ());
                     }

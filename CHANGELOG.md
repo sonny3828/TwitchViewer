@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **TwitchDropsMiner-Aligned Spade `minute-watched`, `oauth2/validate` Diagnostics & Drops GraphQL `Client-Id`**:
+  - **OAuth & Spade diagnostic logs**: logs the exact validated `client_id`, `login`, and `scopes` from `GET https://id.twitch.tv/oauth2/validate` on startup/sign-in (never printing the token), plus `[Spade Debug]` displaying the full decoded `minute-watched` JSON payload, `Content-Type` (`application/x-www-form-urlencoded`), and HTTP status on every slot start or channel/game/focus transition.
+  - **Complete Spade `minute-watched` `properties` & `PlaybackAccessToken_Template`**: added all fields required by Twitch's Drops tracker (`client_id`, `platform: "web"`, `player: "site"`, `location: "channel"`, `domain`/`host`/`url`, `live`, `logged_in`, `is_authenticated`, `muted`, `hidden`, `tab_hidden`, string `user_id`/`login`/`broadcast_id`/`channel_id`/`channel`, `page_session_id`, `app_session_id`, `minutes_logged: 1`, and live `game`/`game_id` omitted only when `stream.game` is `null`), calls `PlaybackAccessToken_Template` before a slot's first beacon, and enforces a strict per-slot 60-second cadence (`>= 59s`, never sending duplicate minutes `< 58s` apart).
+  - **Drops GraphQL Web `Client-Id` & session headers**: sends `Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko`, `X-Device-Id`, and `Client-Session-Id` on all Drops & Playback GraphQL operations (`Inventory`, `ViewerDropsDashboard`, `DropCampaignDetails`, `DropsHighlightService_AvailableDrops`, `DropsPage_ClaimDropRewards`, `PlaybackAccessToken_Template`), with explicit logging and automatic fallback on `PersistedQueryNotFound` or `401/403` `Client-Id` mismatches.
+
 ## [1.8.0] - 2026-12-07
 
 ### Added

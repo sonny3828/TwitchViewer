@@ -38,3 +38,5 @@ pub const HASH_JOIN_RAID: &str =
     "c6a332a86d1087fbbb1a8623aa01bd1313d2386e7c63be60fdb2d1901f01a4ae";
 pub const HASH_CLAIM_MOMENT: &str =
     "e2d67415aead910f7f9ceb45a77b750a1e1d9622c936d832328a0689e054db62";
+pub const HASH_PLAYBACK_ACCESS_TOKEN: &str =
+    "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";

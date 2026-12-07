@@ -252,6 +252,33 @@ pub fn log_session_restored(lang: Lang, user: &str) -> String {
     }
 }
 
+pub fn log_oauth_validated(
+    lang: Lang,
+    login: &str,
+    client_id: &str,
+    scopes: &[String],
+    via_oauth_validate: bool,
+) -> String {
+    let scope_str = if scopes.is_empty() {
+        "(default first-party)".to_string()
+    } else {
+        scopes.join(", ")
+    };
+    let source = if via_oauth_validate {
+        "oauth2/validate"
+    } else {
+        "GQL currentUser fallback"
+    };
+    match lang {
+        Lang::En => format!(
+            "[Auth] Token validated via {source} | login={login} | client_id={client_id} | scopes=[{scope_str}]"
+        ),
+        Lang::Fr => format!(
+            "[Auth] Token validé via {source} | login={login} | client_id={client_id} | scopes=[{scope_str}]"
+        ),
+    }
+}
+
 pub fn log_device_login(lang: Lang, user: &str, read: bool, edit: bool) -> String {
     match lang {
         Lang::En => format!("Signed in to Twitch via Device Code ({user}) — IRC read: {read}, edit: {edit}."),
@@ -359,6 +386,60 @@ pub fn log_spade_detailed(
     format!(
         "[Spade] Slot {slot_index} -> {login} | broadcast_id={broadcast_id} | game=\"{g_name}\" ({g_id}) | drops_focus={drops_focus} | status={status_code}"
     )
+}
+
+pub fn log_spade_debug(
+    _lang: Lang,
+    slot_index: u8,
+    login: &str,
+    content_type: &str,
+    status_code: u16,
+    decoded_json: &str,
+) -> String {
+    format!(
+        "[Spade Debug] Slot {slot_index} ({login}) | Content-Type={content_type} | HTTP {status_code} | payload={decoded_json}"
+    )
+}
+
+pub fn log_playback_token_init(
+    lang: Lang,
+    login: &str,
+    broadcast_id: &str,
+    ok: bool,
+    detail: Option<&str>,
+) -> String {
+    match (lang, ok) {
+        (Lang::En, true) => format!(
+            "[Spade] PlaybackAccessToken_Template initialized for {login} (broadcast_id={broadcast_id})."
+        ),
+        (Lang::Fr, true) => format!(
+            "[Spade] PlaybackAccessToken_Template initialisé pour {login} (broadcast_id={broadcast_id})."
+        ),
+        (Lang::En, false) => format!(
+            "[Spade] PlaybackAccessToken_Template warning for {login}: {}",
+            detail.unwrap_or("empty token")
+        ),
+        (Lang::Fr, false) => format!(
+            "[Spade] Avertissement PlaybackAccessToken_Template pour {login} : {}",
+            detail.unwrap_or("jeton vide")
+        ),
+    }
+}
+
+pub fn log_drops_gql_client_id_fallback(
+    lang: Lang,
+    op_name: &str,
+    status_code: u16,
+    fallback_client_id: &str,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "[GraphQL] {op_name}: Web Client-Id rejected (HTTP {status_code}); falling back to session Client-Id ({fallback_client_id})."
+        ),
+        Lang::Fr => format!(
+            "[GraphQL] {op_name} : Client-Id Web refusé (HTTP {status_code}) ; bascule sur le Client-Id de session ({fallback_client_id})."
+        ),
+    }
 }
 
 pub fn log_spade_slot_active(lang: Lang, slot_index: usize, login: &str, broadcast_id: &str) -> String {

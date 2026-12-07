@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Alignement Spade `minute-watched` sur TwitchDropsMiner, diagnostic `oauth2/validate` & `Client-Id` GraphQL Drops** :
+  - **Logs de diagnostic OAuth & Spade** : journalise au démarrage/connexion le `client_id` exact, le `login` et les `scopes` validés par `GET https://id.twitch.tv/oauth2/validate` (sans jamais afficher le token), ainsi que `[Spade Debug]` affichant le JSON complet décodé envoyé dans `minute-watched`, le `Content-Type` (`application/x-www-form-urlencoded`) et le statut HTTP à chaque démarrage de slot ou changement de chaîne/jeu/focus.
+  - **Champs complets Spade `properties` & `PlaybackAccessToken_Template`** : ajout de tous les champs exigés par le tracker Drops Twitch (`client_id`, `platform: "web"`, `player: "site"`, `location: "channel"`, `domain`/`host`/`url`, `live`, `logged_in`, `is_authenticated`, `muted`, `hidden`, `tab_hidden`, `user_id`/`login`/`broadcast_id`/`channel_id`/`channel` en `String`, `page_session_id`, `app_session_id`, `minutes_logged: 1`, et `game`/`game_id` omis uniquement si `stream.game` est `null`), initialisation via `PlaybackAccessToken_Template` avant le premier heartbeat et cadence stricte de **60 secondes** par slot (`>= 59s`, jamais en dessous de `58s`).
+  - **`Client-Id` Web & headers de session sur GraphQL Drops** : envoi de `Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko`, `X-Device-Id` et `Client-Session-Id` sur toutes les requêtes Drops/Playback (`Inventory`, `ViewerDropsDashboard`, `DropCampaignDetails`, `DropsHighlightService_AvailableDrops`, `DropsPage_ClaimDropRewards`, `PlaybackAccessToken_Template`), avec journalisation claire et repli automatique en cas de `PersistedQueryNotFound` ou de rejet `401/403` lié au `Client-Id`.
+
 ## [1.8.0] - 2026-12-07
 
 ### Ajouts

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use reqwest::Client;
@@ -303,6 +304,10 @@ pub struct AppState {
     pub selected_drops_channel: RwLock<Option<String>>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
     pub spade_confirmed_broadcasts: RwLock<HashSet<String>>,
+    /// Tracks `channel_id::broadcast_id` keys whose `PlaybackAccessToken_Template` session has been initialized.
+    pub playback_initialized_broadcasts: RwLock<HashSet<String>>,
+    /// Per-channel timestamp of the last accepted `minute-watched` beacon to enforce a strict >= 59s cadence.
+    pub spade_last_sent_at: RwLock<HashMap<String, Instant>>,
     pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
     pub drops: RwLock<Vec<DropProgressItem>>,
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
@@ -362,7 +367,11 @@ impl AppState {
 
         let resolved_lang = Lang::resolve(config.system.language);
         let spade = SpadeClient::new(http.clone());
-        let gql = TwitchGqlClient::new(http.clone(), spade.device_id().to_string());
+        let gql = TwitchGqlClient::new(
+            http.clone(),
+            spade.device_id().to_string(),
+            spade.client_session_id().to_string(),
+        );
 
         Self {
             storage: Arc::new(storage),
@@ -380,6 +389,8 @@ impl AppState {
             selected_drops_channel: RwLock::new(None),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             spade_confirmed_broadcasts: RwLock::new(HashSet::new()),
+            playback_initialized_broadcasts: RwLock::new(HashSet::new()),
+            spade_last_sent_at: RwLock::new(HashMap::new()),
             channels_runtime: RwLock::new(channels_runtime),
             drops: RwLock::new(Vec::new()),
             active_campaigns: RwLock::new(Vec::new()),

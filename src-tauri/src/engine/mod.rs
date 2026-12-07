@@ -64,7 +64,9 @@ pub fn spawn_background_engine(app: AppHandle) {
 
     tauri::async_runtime::spawn(async move {
         let detector = Arc::new(Mutex::new(GiveawayDetector::new()));
-        let mut spade_tick = tokio::time::interval(Duration::from_secs(60));
+        // 1s lightweight cadence check; network heartbeats fire strictly per-slot every 60s (never < 59s)
+        let mut spade_tick = tokio::time::interval(Duration::from_secs(1));
+        spade_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
         let mut drops_tick = tokio::time::interval(Duration::from_secs(180));
@@ -732,6 +734,76 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
     }
 }
 
+/// Strict per-slot Spade heartbeat cadence: 60 seconds (never below 59s so Twitch never drops
+/// a `minute-watched` event as a duplicate).
+const SPADE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+const SPADE_MIN_CADENCE_GUARD: Duration = Duration::from_secs(59);
+
+/// Calls `PlaybackAccessToken_Template` (`isLive: true`, `playerType: "site"`) once per
+/// `channel_id::broadcast_id` before sending the first Spade `minute-watched` beacon so Twitch
+/// initializes the live playback session for Drops tracking.
+async fn ensure_playback_session_initialized(
+    app: &AppHandle,
+    session: &StoredSession,
+    channel_id: &str,
+    login: &str,
+    broadcast_id: &str,
+) {
+    let state = app.state::<AppState>();
+    let key = format!("{channel_id}::{broadcast_id}");
+    {
+        let seen = state.playback_initialized_broadcasts.read().await;
+        if seen.contains(&key) {
+            return;
+        }
+    }
+
+    let lang = state.lang();
+    match state.gql.fetch_playback_access_token(session, login).await {
+        Ok(ok) => {
+            if ok {
+                let mut seen = state.playback_initialized_broadcasts.write().await;
+                if seen.len() > 256 {
+                    seen.clear();
+                }
+                seen.insert(key);
+            }
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: Some(login.to_string()),
+                message: i18n::log_playback_token_init(lang, login, broadcast_id, ok, None),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+        Err(err) => {
+            let err_str = err.to_string();
+            tracing::warn!("PlaybackAccessToken_Template failed for {login}: {err_str}");
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(login.to_string()),
+                message: i18n::log_playback_token_init(
+                    lang,
+                    login,
+                    broadcast_id,
+                    false,
+                    Some(&err_str),
+                ),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+    }
+}
+
 async fn run_spade_heartbeat_tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.paused.load(Ordering::Relaxed) {
@@ -741,30 +813,35 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         return;
     };
 
-    // Recompute active slots right before sending heartbeats
-    sync_all_sockets_and_slots(app).await;
-
-    let active_logins: Vec<String> = {
-        state
-            .channels_runtime
-            .read()
-            .await
+    // Fast path: check which active watching slots are actually DUE (>= 60s since last heartbeat)
+    let due_logins: Vec<String> = {
+        let rt_map = state.channels_runtime.read().await;
+        let last_map = state.spade_last_sent_at.read().await;
+        rt_map
             .values()
-            .filter(|rt| rt.is_watching && rt.is_live)
+            .filter(|rt| {
+                rt.is_watching
+                    && rt.is_live
+                    && rt.broadcast_id.is_some()
+                    && last_map
+                        .get(&rt.channel_id)
+                        .map(|ts| ts.elapsed() >= SPADE_HEARTBEAT_INTERVAL)
+                        .unwrap_or(true)
+            })
             .map(|rt| rt.login.clone())
             .collect()
     };
 
-    if active_logins.is_empty() {
+    if due_logins.is_empty() {
         return;
     }
 
-    // Refresh fresh `broadcast_id`, live status, and `game_id`/`game_name` for the 1–2 active
+    // Refresh fresh `broadcast_id`, live status, and `game_id`/`game_name` for due active
     // Spade slots right before sending, so restarted streams or category changes are caught immediately.
     let mut game_changed_on_active_slot = false;
     if let Ok(fresh_streams) = state
         .gql
-        .fetch_active_stream_metadata(&session, &active_logins)
+        .fetch_active_stream_metadata(&session, &due_logins)
         .await
     {
         let mut slot_changed = false;
@@ -835,6 +912,14 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         let s2 = state.slot_2.read().await.clone();
         let selected_drops = state.selected_drops_channel.read().await.clone();
         let rt_map = state.channels_runtime.read().await;
+        let last_map = state.spade_last_sent_at.read().await;
+
+        let is_due = |ch_id: &str| -> bool {
+            last_map
+                .get(ch_id)
+                .map(|ts| ts.elapsed() >= SPADE_MIN_CADENCE_GUARD)
+                .unwrap_or(true)
+        };
 
         let rt_s1 = s1.as_deref().and_then(|l| {
             rt_map
@@ -851,30 +936,34 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
 
         let mut list = Vec::with_capacity(2);
         if let Some(rt) = rt_s1 {
-            let focus = compute_spade_focus(1, &rt.login, s1_drops, s2_drops, selected_drops.as_deref());
-            list.push(SpadeTarget {
-                slot_num: 1,
-                channel_id: rt.channel_id.clone(),
-                broadcast_id: rt.broadcast_id.clone().unwrap_or_default(),
-                login: rt.login.clone(),
-                game_id: rt.game_id.clone(),
-                game_name: rt.game_name.clone(),
-                drops_focus: focus.drops_focus,
-                hidden: focus.hidden,
-            });
+            if is_due(&rt.channel_id) {
+                let focus = compute_spade_focus(1, &rt.login, s1_drops, s2_drops, selected_drops.as_deref());
+                list.push(SpadeTarget {
+                    slot_num: 1,
+                    channel_id: rt.channel_id.clone(),
+                    broadcast_id: rt.broadcast_id.clone().unwrap_or_default(),
+                    login: rt.login.clone(),
+                    game_id: rt.game_id.clone(),
+                    game_name: rt.game_name.clone(),
+                    drops_focus: focus.drops_focus,
+                    hidden: focus.hidden,
+                });
+            }
         }
         if let Some(rt) = rt_s2 {
-            let focus = compute_spade_focus(2, &rt.login, s2_drops, s1_drops, selected_drops.as_deref());
-            list.push(SpadeTarget {
-                slot_num: 2,
-                channel_id: rt.channel_id.clone(),
-                broadcast_id: rt.broadcast_id.clone().unwrap_or_default(),
-                login: rt.login.clone(),
-                game_id: rt.game_id.clone(),
-                game_name: rt.game_name.clone(),
-                drops_focus: focus.drops_focus,
-                hidden: focus.hidden,
-            });
+            if is_due(&rt.channel_id) {
+                let focus = compute_spade_focus(2, &rt.login, s2_drops, s1_drops, selected_drops.as_deref());
+                list.push(SpadeTarget {
+                    slot_num: 2,
+                    channel_id: rt.channel_id.clone(),
+                    broadcast_id: rt.broadcast_id.clone().unwrap_or_default(),
+                    login: rt.login.clone(),
+                    game_id: rt.game_id.clone(),
+                    game_name: rt.game_name.clone(),
+                    drops_focus: focus.drops_focus,
+                    hidden: focus.hidden,
+                });
+            }
         }
         list
     };
@@ -886,6 +975,28 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
     let lang = state.lang();
     let mut succeeded_channels: Vec<(String, String)> = Vec::new();
     for target in watched_targets {
+        ensure_playback_session_initialized(
+            app,
+            &session,
+            &target.channel_id,
+            &target.login,
+            &target.broadcast_id,
+        )
+        .await;
+
+        // Reserve cadence slot right before sending so concurrent immediate/tick triggers can never double-send < 59s
+        {
+            let mut last_map = state.spade_last_sent_at.write().await;
+            if last_map
+                .get(&target.channel_id)
+                .map(|ts| ts.elapsed() < SPADE_MIN_CADENCE_GUARD)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            last_map.insert(target.channel_id.clone(), Instant::now());
+        }
+
         match state
             .spade
             .send_minute_watched(SpadeMinuteWatchedParams {
@@ -893,6 +1004,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                 broadcast_id: &target.broadcast_id,
                 channel_login: &target.login,
                 user_id: &session.user_id,
+                user_login: &session.login,
                 client_id: &session.client_id,
                 access_token: Some(&session.access_token),
                 game_id: target.game_id.as_deref(),
@@ -901,7 +1013,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             })
             .await
         {
-            Ok(status_code) => {
+            Ok(send_res) => {
                 let confirm_key = format!(
                     "{}::{}::{}::{}::{}",
                     target.slot_num,
@@ -926,10 +1038,10 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                         target.game_name.as_deref(),
                         target.game_id.as_deref(),
                         target.drops_focus,
-                        status_code,
+                        send_res.status_code,
                     )
                 } else {
-                    i18n::log_spade_ok(lang, &target.login, status_code)
+                    i18n::log_spade_ok(lang, &target.login, send_res.status_code)
                 };
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -942,9 +1054,37 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                if is_new_state {
+                    let debug_entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(target.login.clone()),
+                        message: i18n::log_spade_debug(
+                            lang,
+                            target.slot_num,
+                            &target.login,
+                            send_res.content_type,
+                            send_res.status_code,
+                            &send_res.decoded_json,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    state.push_log(debug_entry.clone()).await;
+                    emit_if_window_open(
+                        app,
+                        EVENT_LOG_ADDED,
+                        LogAddedPayload { entry: debug_entry },
+                    );
+                }
+
                 succeeded_channels.push((target.channel_id, target.login));
             }
             Err(err) => {
+                // Allow retry on next cycle if send failed
+                state.spade_last_sent_at.write().await.remove(&target.channel_id);
                 tracing::warn!("Spade heartbeat failed for {}: {err}", target.login);
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -1526,6 +1666,28 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
 
     let lang = state.lang();
     for t in targets {
+        ensure_playback_session_initialized(
+            app,
+            &session,
+            &t.channel_id,
+            &t.login,
+            &t.broadcast_id,
+        )
+        .await;
+
+        // Enforce strict >= 59s per-channel cadence so Twitch never rejects duplicate minutes
+        {
+            let mut last_map = state.spade_last_sent_at.write().await;
+            if last_map
+                .get(&t.channel_id)
+                .map(|ts| ts.elapsed() < SPADE_MIN_CADENCE_GUARD)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            last_map.insert(t.channel_id.clone(), Instant::now());
+        }
+
         match state
             .spade
             .send_minute_watched(SpadeMinuteWatchedParams {
@@ -1533,6 +1695,7 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
                 broadcast_id: &t.broadcast_id,
                 channel_login: &t.login,
                 user_id: &session.user_id,
+                user_login: &session.login,
                 client_id: &session.client_id,
                 access_token: Some(&session.access_token),
                 game_id: t.game_id.as_deref(),
@@ -1541,7 +1704,7 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
             })
             .await
         {
-            Ok(status_code) => {
+            Ok(send_res) => {
                 let confirm_key = format!(
                     "{}::{}::{}::{}::{}",
                     t.slot_num,
@@ -1562,21 +1725,45 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
                     t.game_name.as_deref(),
                     t.game_id.as_deref(),
                     t.drops_focus,
-                    status_code,
+                    send_res.status_code,
                 );
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
                     category: LogCategory::System,
-                    channel_login: Some(t.login),
+                    channel_login: Some(t.login.clone()),
                     message: msg,
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                let debug_entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: Some(t.login.clone()),
+                    message: i18n::log_spade_debug(
+                        lang,
+                        t.slot_num,
+                        &t.login,
+                        send_res.content_type,
+                        send_res.status_code,
+                        &send_res.decoded_json,
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(debug_entry.clone()).await;
+                emit_if_window_open(
+                    app,
+                    EVENT_LOG_ADDED,
+                    LogAddedPayload { entry: debug_entry },
+                );
             }
             Err(err) => {
+                state.spade_last_sent_at.write().await.remove(&t.channel_id);
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),

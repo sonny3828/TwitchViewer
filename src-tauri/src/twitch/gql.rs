@@ -143,6 +143,28 @@ pub struct DropCurrentSession {
     pub game_name: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Classification of a Twitch Drop / Reward campaign based on its unlock condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropCampaignType {
+    /// Classic watch-time Twitch Drops (`requiredMinutesWatched > 0` and `requiredSubs == 0`).
+    Watch,
+    /// Subscription / gift-sub reward campaign (`requiredSubs > 0`, `RewardCampaign`, Support a Streamer).
+    SubGift,
+    /// Non-watch-time / special condition campaign (`eventBasedDrops`, 0 minutes, external action).
+    Other,
+}
+
+impl Default for DropCampaignType {
+    fn default() -> Self {
+        Self::Watch
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DropProgressItem {
     pub drop_id: String,
@@ -162,8 +184,16 @@ pub struct DropProgressItem {
     pub campaign_description: Option<String>,
     #[serde(default)]
     pub account_link_url: Option<String>,
+    #[serde(default)]
+    pub details_url: Option<String>,
     pub current_minutes: u32,
     pub required_minutes: u32,
+    #[serde(default)]
+    pub required_subs: Option<u32>,
+    #[serde(default)]
+    pub campaign_type: DropCampaignType,
+    #[serde(default = "default_true")]
+    pub is_farmable: bool,
     pub is_claimed: bool,
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
@@ -190,6 +220,8 @@ pub struct ActiveDropCampaign {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub game_id: Option<String>,
     #[serde(default)]
     pub game_name: Option<String>,
@@ -197,6 +229,14 @@ pub struct ActiveDropCampaign {
     pub image_url: Option<String>,
     #[serde(default)]
     pub account_link_url: Option<String>,
+    #[serde(default)]
+    pub details_url: Option<String>,
+    #[serde(default)]
+    pub campaign_type: DropCampaignType,
+    #[serde(default = "default_true")]
+    pub is_farmable: bool,
+    #[serde(default)]
+    pub required_subs: Option<u32>,
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -300,9 +340,23 @@ struct GqlTimeBasedDrop {
     start_at: Option<String>,
     end_at: Option<String>,
     required_minutes_watched: Option<u32>,
+    #[serde(alias = "requiredSubscriptions")]
+    required_subs: Option<u32>,
     benefit_edges: Option<Vec<Option<GqlDropBenefitEdge>>>,
     #[serde(rename = "self")]
     self_edge: Option<GqlDropSelfEdge>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GqlEventBasedDrop {
+    id: Option<String>,
+    name: Option<String>,
+    start_at: Option<String>,
+    end_at: Option<String>,
+    #[serde(alias = "requiredSubscriptions")]
+    required_subs: Option<u32>,
+    benefit_edges: Option<Vec<Option<GqlDropBenefitEdge>>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -314,6 +368,8 @@ struct GqlDropCampaignSelfEdge {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct GqlDropCampaign {
+    #[serde(rename = "__typename")]
+    typename: Option<String>,
     id: Option<String>,
     name: Option<String>,
     description: Option<String>,
@@ -322,13 +378,18 @@ struct GqlDropCampaign {
     end_at: Option<String>,
     #[serde(rename = "accountLinkURL")]
     account_link_url: Option<String>,
+    #[serde(rename = "detailsURL")]
+    details_url: Option<String>,
     #[serde(rename = "imageURL")]
     image_url: Option<String>,
+    #[serde(alias = "requiredSubscriptions")]
+    required_subs: Option<u32>,
     #[serde(rename = "self")]
     self_edge: Option<GqlDropCampaignSelfEdge>,
     game: Option<GqlDropGame>,
     allow: Option<GqlDropAllow>,
     time_based_drops: Option<Vec<Option<GqlTimeBasedDrop>>>,
+    event_based_drops: Option<Vec<Option<GqlEventBasedDrop>>>,
 }
 
 #[derive(Clone)]
@@ -1040,6 +1101,7 @@ impl TwitchGqlClient {
                 currentUser {
                     id
                     dropCampaigns {
+                        __typename
                         id
                         name
                         description
@@ -1047,6 +1109,7 @@ impl TwitchGqlClient {
                         startAt
                         endAt
                         accountLinkURL
+                        detailsURL
                         imageURL
                         self {
                             isAccountConnected
@@ -1068,6 +1131,7 @@ impl TwitchGqlClient {
                 currentUser {
                     id
                     dropCampaigns {
+                        __typename
                         id
                         name
                         description
@@ -1075,6 +1139,7 @@ impl TwitchGqlClient {
                         startAt
                         endAt
                         accountLinkURL
+                        detailsURL
                         imageURL
                         self {
                             isAccountConnected
@@ -1099,6 +1164,18 @@ impl TwitchGqlClient {
                             startAt
                             endAt
                             requiredMinutesWatched
+                            requiredSubs
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                        }
+                        eventBasedDrops {
+                            id
+                            name
                             benefitEdges {
                                 benefit {
                                     id
@@ -1327,6 +1404,7 @@ impl TwitchGqlClient {
         let inline_query = r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
             user(login: $channelLogin) {
                 dropCampaign(id: $dropID) {
+                    __typename
                     id
                     name
                     description
@@ -1334,6 +1412,7 @@ impl TwitchGqlClient {
                     startAt
                     endAt
                     accountLinkURL
+                    detailsURL
                     imageURL
                     self {
                         isAccountConnected
@@ -1358,6 +1437,18 @@ impl TwitchGqlClient {
                         startAt
                         endAt
                         requiredMinutesWatched
+                        requiredSubs
+                        benefitEdges {
+                            benefit {
+                                id
+                                name
+                                imageAssetURL
+                            }
+                        }
+                    }
+                    eventBasedDrops {
+                        id
+                        name
                         benefitEdges {
                             benefit {
                                 id
@@ -3650,18 +3741,6 @@ pub fn parse_public_drops_catalog(
                     continue;
                 }
             }
-            // Skip paid gift-sub-only reward campaigns that have zero watch-time drops
-            let has_time_drops = obj
-                .get("timeBasedDrops")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty());
-            let has_event_drops = obj
-                .get("eventBasedDrops")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty());
-            if !has_time_drops && has_event_drops {
-                continue;
-            }
 
             // Ensure `game` carries `boxArtURL` (and id/displayName) from the parent group
             let mut game_obj = obj
@@ -3714,6 +3793,151 @@ fn parse_drop_campaigns(
     let (camps, items, _) =
         parse_drop_campaigns_with_stats(campaigns_val, extra_channel_id, active_only, op_name)?;
     Ok((camps, items))
+}
+
+/// Detects whether campaign text (name, description, event drop names) indicates a paid
+/// Twitch subscription / gift-sub / "Support a Streamer" campaign, and optionally extracts
+/// a positive subscription count when present (e.g. "gift 2 subscriptions" -> `Some(2)`).
+fn detect_sub_gift_from_text(texts: &[&str]) -> (bool, Option<u32>) {
+    let mut combined = String::new();
+    for t in texts {
+        if !t.trim().is_empty() {
+            if !combined.is_empty() {
+                combined.push(' ');
+            }
+            combined.push_str(&t.to_lowercase());
+        }
+    }
+    if combined.is_empty() {
+        return (false, None);
+    }
+
+    let markers = [
+        "support a streamer",
+        "gift a sub",
+        "gift sub",
+        "gifted sub",
+        "gift 1 sub",
+        "gift 2 sub",
+        "gift 3 sub",
+        "gift 4 sub",
+        "gift 5 sub",
+        "paid sub",
+        "purchase a sub",
+        "purchase or gift",
+        "subscribe or gift",
+        "subscribing or gifting",
+        "new subscription",
+        "recurring subscription",
+        "gift subscription",
+        "subscriptions to",
+        "offrir un abonnement",
+        "offrir des abonnements",
+        "abonnement offert",
+        "s'abonner ou offrir",
+        "sub offert",
+    ];
+    let is_sub = markers.iter().any(|m| combined.contains(m));
+    if !is_sub {
+        return (false, None);
+    }
+
+    // Extract an explicit numeric sub count if mentioned immediately before "sub"/"abonnement"
+    // or after "gift"/"purchase"/"offrir" (e.g. "2 new or gifted subscriptions", "gift 2 subs").
+    let tokens: Vec<&str> = combined
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut extracted: Option<u32> = None;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if let Ok(n) = tok.parse::<u32>() {
+            if (1..=50).contains(&n) {
+                let next_window = &tokens[idx + 1..(idx + 5).min(tokens.len())];
+                let mentions_sub = next_window.iter().any(|w| {
+                    *w == "sub"
+                        || *w == "subs"
+                        || w.starts_with("subscription")
+                        || w.starts_with("abonnement")
+                });
+                if mentions_sub {
+                    extracted = Some(n);
+                    break;
+                }
+            }
+        }
+    }
+    (true, extracted)
+}
+
+/// Classifies a Twitch Drop / Reward campaign into `(campaign_type, is_farmable, required_subs)`:
+/// - `Watch` (`is_farmable = true`): ONLY when at least one valid watch-time tier exists
+///   (`requiredMinutesWatched > 0 && requiredSubs == 0`), or when a summary query did not yet
+///   fetch `timeBasedDrops` and shows no sub-gift / event-only indicators.
+/// - `SubGift` (`is_farmable = false`): when `requiredSubs > 0`, `__typename == "RewardCampaign"`,
+///   or campaign/event text indicates Support a Streamer / gift subs (with zero valid watch tiers).
+/// - `Other` (`is_farmable = false`): when there are zero valid watch-time tiers (e.g., 0 minutes,
+///   `eventBasedDrops` only, or external/special condition).
+fn classify_drop_campaign(
+    typename: Option<&str>,
+    name: &str,
+    description: Option<&str>,
+    campaign_required_subs: Option<u32>,
+    has_time_based_field: bool,
+    raw_time_drops: &[GqlTimeBasedDrop],
+    raw_event_drops: &[GqlEventBasedDrop],
+) -> (DropCampaignType, bool, Option<u32>) {
+    let is_reward_typename = typename
+        .map(str::trim)
+        .is_some_and(|t| t.eq_ignore_ascii_case("RewardCampaign"));
+
+    let has_valid_watch_tier = raw_time_drops.iter().any(|d| {
+        d.required_minutes_watched.unwrap_or(0) > 0 && d.required_subs.unwrap_or(0) == 0
+    });
+
+    // Collect explicit positive requiredSubs across campaign, time-based drops, and event-based drops
+    let mut explicit_subs: Option<u32> = campaign_required_subs.filter(|&n| n > 0);
+    for d in raw_time_drops {
+        if let Some(n) = d.required_subs.filter(|&n| n > 0) {
+            explicit_subs = Some(explicit_subs.map_or(n, |cur| cur.min(n)));
+        }
+    }
+    for d in raw_event_drops {
+        if let Some(n) = d.required_subs.filter(|&n| n > 0) {
+            explicit_subs = Some(explicit_subs.map_or(n, |cur| cur.min(n)));
+        }
+    }
+
+    if has_valid_watch_tier {
+        return (DropCampaignType::Watch, true, None);
+    }
+
+    let mut text_refs: Vec<&str> = Vec::with_capacity(2 + raw_event_drops.len());
+    text_refs.push(name);
+    if let Some(desc) = description {
+        text_refs.push(desc);
+    }
+    for e in raw_event_drops {
+        if let Some(ref en) = e.name {
+            text_refs.push(en.as_str());
+        }
+    }
+    let (text_is_sub, text_sub_count) = detect_sub_gift_from_text(&text_refs);
+
+    if explicit_subs.is_some() || is_reward_typename || text_is_sub {
+        return (
+            DropCampaignType::SubGift,
+            false,
+            explicit_subs.or(text_sub_count),
+        );
+    }
+
+    if !raw_event_drops.is_empty() || has_time_based_field {
+        // Explicit empty `timeBasedDrops`, 0-minute drops, or event-only drops -> non-farmable `Other`
+        return (DropCampaignType::Other, false, None);
+    }
+
+    // Summary response without `timeBasedDrops` field yet -> tentatively watchable until details load
+    (DropCampaignType::Watch, true, None)
 }
 
 fn parse_drop_campaigns_with_stats(
@@ -3783,6 +4007,7 @@ fn parse_drop_campaigns_with_stats(
         let camp_image_url = non_empty(camp.image_url).or(game_box_art_url);
         let camp_description = non_empty(camp.description);
         let account_link_url = non_empty(camp.account_link_url);
+        let details_url = non_empty(camp.details_url);
         let is_account_connected_raw = camp
             .self_edge
             .as_ref()
@@ -3832,12 +4057,30 @@ fn parse_drop_campaigns_with_stats(
             }
         }
 
+        let has_time_based_field = camp.time_based_drops.is_some();
         let raw_drops: Vec<GqlTimeBasedDrop> = camp
             .time_based_drops
             .unwrap_or_default()
             .into_iter()
             .flatten()
             .collect();
+        let raw_event_drops: Vec<GqlEventBasedDrop> = camp
+            .event_based_drops
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .collect();
+
+        let (campaign_type, is_farmable, campaign_required_subs) = classify_drop_campaign(
+            camp.typename.as_deref(),
+            &campaign_name,
+            camp_description.as_deref(),
+            camp.required_subs,
+            has_time_based_field,
+            &raw_drops,
+            &raw_event_drops,
+        );
+
         let any_progressed_or_claimed = raw_drops.iter().any(|d| {
             d.self_edge
                 .as_ref()
@@ -3856,10 +4099,15 @@ fn parse_drop_campaigns_with_stats(
         active_campaigns.push(ActiveDropCampaign {
             id: campaign_id.clone(),
             name: campaign_name.clone(),
+            description: camp_description.clone(),
             game_id: game_id.clone(),
             game_name: game_name.clone(),
             image_url: camp_image_url.clone(),
             account_link_url: account_link_url.clone(),
+            details_url: details_url.clone(),
+            campaign_type,
+            is_farmable,
+            required_subs: campaign_required_subs,
             start_at,
             end_at,
             allowed_channel_ids: allowed_channel_ids.clone(),
@@ -3872,6 +4120,15 @@ fn parse_drop_campaigns_with_stats(
         for drop in raw_drops {
             let drop_id = non_empty(drop.id).unwrap_or_default();
             let required_minutes = drop.required_minutes_watched.unwrap_or(0);
+            let drop_required_subs = drop.required_subs.filter(|&n| n > 0);
+            let drop_is_farmable = required_minutes > 0 && drop_required_subs.is_none();
+            let drop_campaign_type = if drop_required_subs.is_some() {
+                DropCampaignType::SubGift
+            } else if drop_is_farmable {
+                DropCampaignType::Watch
+            } else {
+                campaign_type
+            };
             let self_edge = drop.self_edge.unwrap_or_default();
             let current_minutes = self_edge.current_minutes_watched.unwrap_or(0);
             let is_claimed = self_edge.is_claimed.unwrap_or(false);
@@ -3918,9 +4175,82 @@ fn parse_drop_campaigns_with_stats(
                 campaign_image_url: camp_image_url.clone(),
                 campaign_description: camp_description.clone(),
                 account_link_url: account_link_url.clone(),
+                details_url: details_url.clone(),
                 current_minutes,
                 required_minutes,
+                required_subs: drop_required_subs.or(if drop_is_farmable {
+                    None
+                } else {
+                    campaign_required_subs
+                }),
+                campaign_type: drop_campaign_type,
+                is_farmable: drop_is_farmable,
                 is_claimed,
+                start_at: drop_start,
+                end_at: drop_end,
+                allowed_channel_ids: allowed_channel_ids.clone(),
+                allowed_channel_logins: allowed_channel_logins.clone(),
+                allow_is_enabled,
+                is_account_connected,
+                requires_account_link,
+            });
+        }
+
+        // Also expose non-farmable event-based reward items (e.g. Support a Streamer / gift subs)
+        // so expanded campaign cards show the actual rewards and their unlock condition.
+        for ev_drop in raw_event_drops {
+            let drop_id = non_empty(ev_drop.id).unwrap_or_default();
+            let first_benefit = ev_drop.benefit_edges.as_ref().and_then(|edges| {
+                edges
+                    .iter()
+                    .flatten()
+                    .find_map(|edge| edge.benefit.as_ref())
+            });
+            let benefit_name = first_benefit
+                .and_then(|b| non_empty(b.name.clone()))
+                .or_else(|| non_empty(ev_drop.name))
+                .or_else(|| {
+                    if !campaign_name.is_empty() {
+                        Some(campaign_name.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "Twitch Reward".to_string());
+            let image_url = first_benefit
+                .and_then(|b| non_empty(b.image_asset_url.clone()))
+                .or_else(|| camp_image_url.clone());
+            let ev_subs = ev_drop
+                .required_subs
+                .filter(|&n| n > 0)
+                .or(campaign_required_subs);
+            let ev_type = if ev_subs.is_some() || campaign_type == DropCampaignType::SubGift {
+                DropCampaignType::SubGift
+            } else {
+                DropCampaignType::Other
+            };
+            let drop_start = parse_rfc3339_opt(ev_drop.start_at.as_deref()).or(start_at);
+            let drop_end = parse_rfc3339_opt(ev_drop.end_at.as_deref()).or(end_at);
+
+            items.push(DropProgressItem {
+                drop_id,
+                drop_instance_id: None,
+                campaign_id: campaign_id.clone(),
+                campaign_name: campaign_name.clone(),
+                game_id: game_id.clone(),
+                game_name: game_name.clone(),
+                benefit_name,
+                image_url,
+                campaign_image_url: camp_image_url.clone(),
+                campaign_description: camp_description.clone(),
+                account_link_url: account_link_url.clone(),
+                details_url: details_url.clone(),
+                current_minutes: 0,
+                required_minutes: 0,
+                required_subs: ev_subs,
+                campaign_type: ev_type,
+                is_farmable: false,
+                is_claimed: false,
                 start_at: drop_start,
                 end_at: drop_end,
                 allowed_channel_ids: allowed_channel_ids.clone(),
@@ -3990,6 +4320,24 @@ pub fn merge_drop_progress_items(
             }
             if existing.account_link_url.is_none() {
                 existing.account_link_url = item.account_link_url;
+            }
+            if existing.details_url.is_none() {
+                existing.details_url = item.details_url;
+            }
+            if existing.required_subs.is_none() {
+                existing.required_subs = item.required_subs;
+            }
+            if existing.required_minutes > 0 && existing.required_subs.unwrap_or(0) == 0 {
+                existing.is_farmable = true;
+                existing.campaign_type = DropCampaignType::Watch;
+            } else if existing.required_subs.unwrap_or(0) > 0
+                || item.campaign_type == DropCampaignType::SubGift
+            {
+                existing.is_farmable = false;
+                existing.campaign_type = DropCampaignType::SubGift;
+            } else if !item.is_farmable && existing.required_minutes == 0 {
+                existing.is_farmable = false;
+                existing.campaign_type = item.campaign_type;
             }
             if existing.game_id.is_none() {
                 existing.game_id = item.game_id;
@@ -4397,6 +4745,114 @@ mod tests {
     }
 
     #[test]
+    fn classifies_watch_sub_gift_and_other_drop_campaigns_accurately() {
+        let raw = json!([
+            {
+                "__typename": "DropCampaign",
+                "id": "camp-watch",
+                "name": "Valorant Watch Drops",
+                "status": "ACTIVE",
+                "detailsURL": "https://www.twitch.tv/drops/campaigns",
+                "game": { "id": "516575", "displayName": "VALORANT" },
+                "timeBasedDrops": [
+                    {
+                        "id": "d-watch-1",
+                        "name": "30 min Spray",
+                        "requiredMinutesWatched": 30,
+                        "requiredSubs": 0,
+                        "benefitEdges": [{ "benefit": { "id": "b1", "name": "Spray" } }]
+                    }
+                ]
+            },
+            {
+                "__typename": "DropCampaign",
+                "id": "camp-sub-explicit",
+                "name": "Support a Streamer",
+                "description": "Gift 2 subscriptions to unlock the exclusive mount.",
+                "status": "ACTIVE",
+                "detailsURL": "https://blog.twitch.tv/support-a-streamer",
+                "game": { "id": "263490", "displayName": "Rust" },
+                "timeBasedDrops": [
+                    {
+                        "id": "d-sub-1",
+                        "name": "Mount Reward",
+                        "requiredMinutesWatched": 0,
+                        "requiredSubs": 2,
+                        "benefitEdges": [{ "benefit": { "id": "b2", "name": "Exclusive Mount" } }]
+                    }
+                ]
+            },
+            {
+                "__typename": "RewardCampaign",
+                "id": "camp-reward-typename",
+                "name": "Support a Streamer — Exclusive Badge",
+                "description": "Purchase or gift 3 new subscriptions on any participating channel.",
+                "status": "ACTIVE",
+                "detailsURL": "https://www.twitch.tv/drops/campaigns",
+                "game": { "id": "33214", "displayName": "Fortnite" },
+                "timeBasedDrops": [],
+                "eventBasedDrops": [
+                    {
+                        "id": "ev-1",
+                        "name": "Sub Gift Skin",
+                        "benefitEdges": [{ "benefit": { "id": "b3", "name": "Glider Skin" } }]
+                    }
+                ]
+            },
+            {
+                "__typename": "DropCampaign",
+                "id": "camp-other-event",
+                "name": "Special Partner Quest",
+                "description": "Complete the in-game event challenge.",
+                "status": "ACTIVE",
+                "game": { "id": "123", "displayName": "Indie Quest" },
+                "timeBasedDrops": [],
+                "eventBasedDrops": [
+                    {
+                        "id": "ev-2",
+                        "name": "Quest Trophy",
+                        "benefitEdges": [{ "benefit": { "id": "b4", "name": "Golden Trophy" } }]
+                    }
+                ]
+            }
+        ]);
+
+        let (camps, items) = parse_drop_campaigns(&raw, None, true, "Test").unwrap();
+        assert_eq!(camps.len(), 4);
+
+        let watch = camps.iter().find(|c| c.id == "camp-watch").unwrap();
+        assert_eq!(watch.campaign_type, DropCampaignType::Watch);
+        assert!(watch.is_farmable);
+        assert_eq!(watch.required_subs, None);
+
+        let sub_exp = camps.iter().find(|c| c.id == "camp-sub-explicit").unwrap();
+        assert_eq!(sub_exp.campaign_type, DropCampaignType::SubGift);
+        assert!(!sub_exp.is_farmable);
+        assert_eq!(sub_exp.required_subs, Some(2));
+        assert_eq!(
+            sub_exp.details_url.as_deref(),
+            Some("https://blog.twitch.tv/support-a-streamer")
+        );
+
+        let sub_rew = camps.iter().find(|c| c.id == "camp-reward-typename").unwrap();
+        assert_eq!(sub_rew.campaign_type, DropCampaignType::SubGift);
+        assert!(!sub_rew.is_farmable);
+        assert_eq!(sub_rew.required_subs, Some(3));
+
+        let other = camps.iter().find(|c| c.id == "camp-other-event").unwrap();
+        assert_eq!(other.campaign_type, DropCampaignType::Other);
+        assert!(!other.is_farmable);
+        assert_eq!(other.required_subs, None);
+
+        // Event-based drops should still surface as non-farmable reward items for the expanded UI
+        let ev_item = items.iter().find(|i| i.drop_id == "ev-1").unwrap();
+        assert!(!ev_item.is_farmable);
+        assert_eq!(ev_item.campaign_type, DropCampaignType::SubGift);
+        assert_eq!(ev_item.required_subs, Some(3));
+        assert_eq!(ev_item.benefit_name, "Glider Skin");
+    }
+
+    #[test]
     fn merges_and_deduplicates_inventory_channel_and_dashboard_drops() {
         let base_inv = DropProgressItem {
             drop_id: "d1".into(),
@@ -4410,8 +4866,12 @@ mod tests {
             campaign_image_url: None,
             campaign_description: None,
             account_link_url: None,
+            details_url: None,
             current_minutes: 5,
             required_minutes: 15,
+            required_subs: None,
+            campaign_type: DropCampaignType::Watch,
+            is_farmable: true,
             is_claimed: false,
             start_at: None,
             end_at: None,
@@ -4433,8 +4893,12 @@ mod tests {
             campaign_image_url: None,
             campaign_description: None,
             account_link_url: None,
+            details_url: None,
             current_minutes: 15,
             required_minutes: 15,
+            required_subs: None,
+            campaign_type: DropCampaignType::Watch,
+            is_farmable: true,
             is_claimed: false,
             start_at: None,
             end_at: None,
@@ -4456,8 +4920,12 @@ mod tests {
             campaign_image_url: None,
             campaign_description: None,
             account_link_url: None,
+            details_url: None,
             current_minutes: 0,
             required_minutes: 60,
+            required_subs: None,
+            campaign_type: DropCampaignType::Watch,
+            is_farmable: true,
             is_claimed: false,
             start_at: None,
             end_at: None,

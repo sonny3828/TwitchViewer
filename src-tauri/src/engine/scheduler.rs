@@ -372,7 +372,7 @@ pub fn evaluate_channel_drop_eligibility(
 
     // 1. Check active campaigns (from DropsHighlightService_AvailableDrops + ViewerDropsDashboard)
     for camp in active_campaigns {
-        if !is_campaign_incomplete(&camp.id) {
+        if !camp.is_farmable || !is_campaign_incomplete(&camp.id) {
             continue;
         }
         let explicitly_allowed = camp
@@ -429,7 +429,7 @@ pub fn evaluate_channel_drop_eligibility(
 
     // 2. Fallback check against unclaimed in-progress DropProgressItems (e.g. inventory-only badge drops)
     for d in drops {
-        if d.is_claimed {
+        if d.is_claimed || !d.is_farmable {
             continue;
         }
         let explicitly_allowed = d
@@ -661,10 +661,15 @@ mod tests {
         ActiveDropCampaign {
             id: id.to_string(),
             name: format!("Campaign {id}"),
+            description: None,
             game_id: game_id.map(String::from),
             game_name: None,
             image_url: None,
             account_link_url: None,
+            details_url: None,
+            campaign_type: crate::twitch::gql::DropCampaignType::Watch,
+            is_farmable: true,
+            required_subs: None,
             start_at: None,
             end_at: None,
             allowed_channel_ids: ch_ids.into_iter().map(String::from).collect(),

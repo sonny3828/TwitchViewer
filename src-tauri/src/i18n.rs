@@ -1122,6 +1122,34 @@ pub fn err_campaign_not_found(lang: Lang) -> String {
     }
 }
 
+pub fn err_campaign_not_farmable(
+    lang: Lang,
+    campaign_type: crate::twitch::gql::DropCampaignType,
+    required_subs: Option<u32>,
+) -> String {
+    use crate::twitch::gql::DropCampaignType;
+    match (lang, campaign_type, required_subs) {
+        (Lang::En, DropCampaignType::SubGift, Some(n)) if n > 0 => format!(
+            "This campaign cannot be auto-farmed: it requires gifting or purchasing {n} subscription(s)."
+        ),
+        (Lang::En, DropCampaignType::SubGift, _) => {
+            "This campaign cannot be auto-farmed: it requires a paid subscription or gift sub.".to_string()
+        }
+        (Lang::En, _, _) => {
+            "This campaign cannot be auto-farmed: it has no watch-time Drop tiers.".to_string()
+        }
+        (Lang::Fr, DropCampaignType::SubGift, Some(n)) if n > 0 => format!(
+            "Cette campagne n'est pas farmable automatiquement : elle nécessite d'offrir ou d'acheter {n} abonnement(s)."
+        ),
+        (Lang::Fr, DropCampaignType::SubGift, _) => {
+            "Cette campagne n'est pas farmable automatiquement : elle nécessite un abonnement ou un sub offert.".to_string()
+        }
+        (Lang::Fr, _, _) => {
+            "Cette campagne n'est pas farmable automatiquement : elle ne comporte aucun palier de temps de visionnage.".to_string()
+        }
+    }
+}
+
 // ---------- IRC NOTICE descriptions ----------
 
 pub fn describe_irc_notice(lang: Lang, msg_id: Option<&str>, fallback_msg: &str) -> String {

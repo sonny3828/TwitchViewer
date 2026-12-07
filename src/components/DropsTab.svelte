@@ -3,10 +3,15 @@
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
-  import type { DropProgressItem } from "../lib/types";
+  import type { DropCampaignType, DropProgressItem } from "../lib/types";
   import DropsConflictBanner from "./DropsConflictBanner.svelte";
 
-  type CampaignFilter = "all" | "in_progress" | "linked" | "completed";
+  type CampaignFilter =
+    | "farmable"
+    | "all"
+    | "in_progress"
+    | "linked"
+    | "completed";
 
   interface GroupedDropCampaign {
     id: string;
@@ -21,6 +26,10 @@
     isAccountConnected: boolean;
     requiresAccountLink: boolean;
     accountLinkUrl: string | null;
+    detailsUrl: string | null;
+    campaignType: DropCampaignType;
+    isFarmable: boolean;
+    requiredSubs: number | null;
     allowIsEnabled: boolean;
     allowedChannelIds: string[];
     items: DropProgressItem[];
@@ -42,7 +51,8 @@
   let claimingId = $state<string | null>(null);
   let farmingBusyId = $state<string | null>(null);
   let stoppingAutoFarm = $state(false);
-  let filter = $state<CampaignFilter>("all");
+  // Default to "farmable" so sub-gift / non-farmable campaigns are hidden at a glance
+  let filter = $state<CampaignFilter>("farmable");
   let searchQuery = $state("");
   // Strictly collapsed by default (`false` for every campaign until manually clicked)
   let expandedMap = $state<Record<string, boolean>>({});
@@ -145,13 +155,20 @@
       const description =
         items
           .find((i) => i.campaign_description?.trim())
-          ?.campaign_description?.trim() ?? null;
+          ?.campaign_description?.trim() ??
+        meta?.description?.trim() ??
+        null;
 
       let startAt: string | null = meta?.start_at ?? null;
       let endAt: string | null = meta?.end_at ?? null;
       let isAccountConnected = Boolean(meta?.is_account_connected);
       let requiresAccountLink = Boolean(meta?.requires_account_link);
       let accountLinkUrl: string | null = meta?.account_link_url ?? null;
+      let detailsUrl: string | null = meta?.details_url ?? null;
+      let requiredSubs: number | null =
+        meta?.required_subs && meta.required_subs > 0
+          ? meta.required_subs
+          : null;
       let allowIsEnabled = Boolean(meta?.allow_is_enabled);
       const allowedSet = new Set<string>(meta?.allowed_channel_ids ?? []);
 
@@ -164,6 +181,15 @@
         }
         if (it.account_link_url && !accountLinkUrl) {
           accountLinkUrl = it.account_link_url;
+        }
+        if (it.details_url && !detailsUrl) {
+          detailsUrl = it.details_url;
+        }
+        if (it.required_subs && it.required_subs > 0) {
+          requiredSubs =
+            requiredSubs === null
+              ? it.required_subs
+              : Math.min(requiredSubs, it.required_subs);
         }
         if (it.is_account_connected) {
           isAccountConnected = true;
@@ -180,6 +206,40 @@
       }
       if (isAccountConnected) {
         requiresAccountLink = false;
+      }
+
+      // Strictly classify farmable watch-time campaigns vs sub-gift / non-farmable campaigns
+      const hasFarmableItem = items.some(
+        (it) =>
+          it.is_farmable !== false &&
+          it.required_minutes > 0 &&
+          !(it.required_subs && it.required_subs > 0),
+      );
+      const hasSubGiftItem = items.some(
+        (it) =>
+          it.campaign_type === "sub_gift" ||
+          (it.required_subs !== undefined &&
+            it.required_subs !== null &&
+            it.required_subs > 0),
+      );
+
+      let campaignType: DropCampaignType;
+      let isFarmable: boolean;
+      if (hasFarmableItem) {
+        campaignType = "watch";
+        isFarmable = true;
+      } else if (meta?.is_farmable === false) {
+        campaignType = meta.campaign_type ?? (hasSubGiftItem ? "sub_gift" : "other");
+        isFarmable = false;
+      } else if (items.length > 0) {
+        campaignType =
+          hasSubGiftItem || meta?.campaign_type === "sub_gift"
+            ? "sub_gift"
+            : "other";
+        isFarmable = false;
+      } else {
+        campaignType = meta?.campaign_type ?? "watch";
+        isFarmable = meta?.is_farmable ?? true;
       }
       const allowedChannelIds = [...allowedSet];
 
@@ -241,6 +301,7 @@
       }
 
       const isFarming =
+        isFarmable &&
         (farmingChannels.length > 0 || (isAutoFarmTarget && !isAutoFarmWaiting)) &&
         !isCompleted;
 
@@ -277,6 +338,10 @@
         isAccountConnected,
         requiresAccountLink,
         accountLinkUrl,
+        detailsUrl,
+        campaignType,
+        isFarmable,
+        requiredSubs,
         allowIsEnabled,
         allowedChannelIds,
         items,
@@ -295,9 +360,10 @@
       });
     }
 
-    // Order: active Auto-Farm -> farming -> ready to claim -> in progress -> linked/available -> completed
+    // Order: active Auto-Farm -> farming -> ready to claim -> in progress -> farmable -> completed -> non-farmable
     grouped.sort((a, b) => {
       const rank = (c: GroupedDropCampaign): number => {
+        if (!c.isFarmable) return 7;
         if (c.isAutoFarmTarget) return 0;
         if (c.isFarming) return 1;
         if (c.readyToClaimCount > 0) return 2;
@@ -315,25 +381,31 @@
   });
 
   const filterCounts = $derived.by(() => {
+    let farmable = 0;
     let inProgress = 0;
     let linked = 0;
     let completed = 0;
     for (const c of campaigns) {
+      if (c.isFarmable) {
+        farmable++;
+      }
       if (c.isCompleted) {
         completed++;
       } else if (
-        c.isAutoFarmTarget ||
-        c.isFarming ||
-        c.hasProgress ||
-        c.readyToClaimCount > 0
+        c.isFarmable &&
+        (c.isAutoFarmTarget ||
+          c.isFarming ||
+          c.hasProgress ||
+          c.readyToClaimCount > 0)
       ) {
         inProgress++;
       }
-      if (!c.requiresAccountLink) {
+      if (c.isFarmable && !c.requiresAccountLink) {
         linked++;
       }
     }
     return {
+      farmable,
       all: campaigns.length,
       inProgress,
       linked,
@@ -344,8 +416,11 @@
   const filteredCampaigns = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
     return campaigns.filter((c) => {
-      if (filter === "in_progress") {
+      if (filter === "farmable") {
+        if (!c.isFarmable) return false;
+      } else if (filter === "in_progress") {
         if (
+          !c.isFarmable ||
           c.isCompleted ||
           !(
             c.isAutoFarmTarget ||
@@ -357,7 +432,7 @@
           return false;
         }
       } else if (filter === "linked") {
-        if (c.requiresAccountLink) return false;
+        if (!c.isFarmable || c.requiresAccountLink) return false;
       } else if (filter === "completed") {
         if (!c.isCompleted) return false;
       }
@@ -455,6 +530,49 @@
   function pct(cur: number, req: number): number {
     if (req <= 0) return 0;
     return Math.min(100, Math.round((cur / req) * 100));
+  }
+
+  function formatSubBadge(requiredSubs: number | null | undefined): string {
+    if (requiredSubs && requiredSubs > 0) {
+      return requiredSubs === 1
+        ? t("drops.badge.sub_gift_one", { count: requiredSubs })
+        : t("drops.badge.sub_gift_other", { count: requiredSubs });
+    }
+    return t("drops.badge.sub_required");
+  }
+
+  function formatNonFarmableNotice(campaign: GroupedDropCampaign): string {
+    if (campaign.campaignType === "sub_gift") {
+      if (campaign.requiredSubs && campaign.requiredSubs > 0) {
+        return campaign.requiredSubs === 1
+          ? t("drops.non_farmable.sub_gift_count_one", {
+              count: campaign.requiredSubs,
+            })
+          : t("drops.non_farmable.sub_gift_count_other", {
+              count: campaign.requiredSubs,
+            });
+      }
+      return t("drops.non_farmable.sub_gift_generic");
+    }
+    return t("drops.non_farmable.other");
+  }
+
+  function formatItemRequirement(
+    drop: DropProgressItem,
+    campaign: GroupedDropCampaign,
+  ): string {
+    if (drop.required_minutes > 0 && drop.is_farmable !== false) {
+      return formatRequiredTime(drop.required_minutes);
+    }
+    const subs = drop.required_subs ?? campaign.requiredSubs;
+    if (
+      drop.campaign_type === "sub_gift" ||
+      campaign.campaignType === "sub_gift" ||
+      (subs && subs > 0)
+    ) {
+      return formatSubBadge(subs);
+    }
+    return t("drops.badge.special_condition");
   }
 
   function formatRequiredTime(mins: number): string {
@@ -594,6 +712,12 @@
       />
       <div class="filter-bar">
         <button
+          class:active={filter === "farmable"}
+          onclick={() => (filter = "farmable")}
+        >
+          {t("drops.filter.farmable", { count: filterCounts.farmable })}
+        </button>
+        <button
           class:active={filter === "all"}
           onclick={() => (filter = "all")}
         >
@@ -635,6 +759,7 @@
           class="campaign-card"
           class:is-farming={campaign.isFarming || campaign.isAutoFarmTarget}
           class:is-completed={campaign.isCompleted}
+          class:is-non-farmable={!campaign.isFarmable}
         >
           <div
             class="campaign-header"
@@ -686,7 +811,29 @@
                         })}
                       </span>
                     {/if}
-                    {#if campaign.requiresAccountLink && campaign.accountLinkUrl}
+                    {#if !campaign.isFarmable}
+                {@const externalUrl =
+                  campaign.detailsUrl ?? campaign.accountLinkUrl}
+                <div
+                  class="non-farmable-notice"
+                  class:is-sub-gift={campaign.campaignType === "sub_gift"}
+                  role="note"
+                >
+                  <span>{formatNonFarmableNotice(campaign)}</span>
+                  {#if externalUrl}
+                    <button
+                      class="details-link-btn"
+                      type="button"
+                      title={t("drops.btn.view_details_tip")}
+                      onclick={() => openUrl(externalUrl)}
+                    >
+                      {t("drops.btn.view_details")} ↗
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+
+              {#if campaign.requiresAccountLink && campaign.accountLinkUrl}
                       <button
                         class="badge badge-link-btn"
                         type="button"
@@ -720,28 +867,46 @@
               </div>
 
               <div class="campaign-summary-right">
-                <div class="claimed-ratio">
-                  {t("drops.campaign.claimed_ratio", {
-                    claimed: campaign.claimedCount,
-                    total: campaign.totalCount,
-                  })}
-                </div>
-                {#if showCompactBar}
-                  <div class="mini-progress">
-                    <div class="bar-track mini-track">
-                      <div
-                        class="bar-fill"
-                        class:completed={campaign.isCompleted}
-                        style:width="{campaign.overallPercent}%"
-                      ></div>
-                    </div>
-                    <span class="mini-pct">{campaign.overallPercent}%</span>
+                {#if campaign.isFarmable}
+                  <div class="claimed-ratio">
+                    {t("drops.campaign.claimed_ratio", {
+                      claimed: campaign.claimedCount,
+                      total: campaign.totalCount,
+                    })}
                   </div>
+                  {#if showCompactBar}
+                    <div class="mini-progress">
+                      <div class="bar-track mini-track">
+                        <div
+                          class="bar-fill"
+                          class:completed={campaign.isCompleted}
+                          style:width="{campaign.overallPercent}%"
+                        ></div>
+                      </div>
+                      <span class="mini-pct">{campaign.overallPercent}%</span>
+                    </div>
+                  {/if}
                 {/if}
               </div>
 
               <div class="campaign-action-col">
-                {#if campaign.isAutoFarmTarget}
+                {#if !campaign.isFarmable}
+                  {#if campaign.campaignType === "sub_gift"}
+                    <span
+                      class="badge badge-sub-gift"
+                      title={formatNonFarmableNotice(campaign)}
+                    >
+                      {formatSubBadge(campaign.requiredSubs)}
+                    </span>
+                  {:else}
+                    <span
+                      class="badge badge-non-farmable"
+                      title={formatNonFarmableNotice(campaign)}
+                    >
+                      {t("drops.badge.non_farmable")}
+                    </span>
+                  {/if}
+                {:else if campaign.isAutoFarmTarget}
                   <button
                     class="stop-btn"
                     type="button"
@@ -808,6 +973,28 @@
                 </div>
               </div>
 
+              {#if !campaign.isFarmable}
+                {@const externalUrl =
+                  campaign.detailsUrl ?? campaign.accountLinkUrl}
+                <div
+                  class="non-farmable-notice"
+                  class:is-sub-gift={campaign.campaignType === "sub_gift"}
+                  role="note"
+                >
+                  <span>{formatNonFarmableNotice(campaign)}</span>
+                  {#if externalUrl}
+                    <button
+                      class="details-link-btn"
+                      type="button"
+                      title={t("drops.btn.view_details_tip")}
+                      onclick={() => openUrl(externalUrl)}
+                    >
+                      {t("drops.btn.view_details")} ↗
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+
               {#if campaign.requiresAccountLink && campaign.accountLinkUrl}
                 <div
                   class="account-warning"
@@ -852,13 +1039,20 @@
                           {drop.benefit_name}
                         </div>
                         <div class="item-req">
-                          {formatRequiredTime(drop.required_minutes)}
+                          {formatItemRequirement(drop, campaign)}
                         </div>
                       </div>
                       <div class="item-status-col">
                         {#if status === "claimed"}
                           <span class="pill claimed">
                             {t("drops.item.status.claimed")}
+                          </span>
+                        {:else if drop.is_farmable === false || drop.required_minutes <= 0}
+                          <span class="pill non-farmable">
+                            {drop.campaign_type === "sub_gift" ||
+                            campaign.campaignType === "sub_gift"
+                              ? t("drops.badge.sub_required")
+                              : t("drops.badge.special_condition")}
                           </span>
                         {:else if status === "ready" && drop.drop_instance_id}
                           <button
@@ -887,25 +1081,28 @@
                       </div>
                     </div>
 
-                    <div class="bar-track">
-                      <div
-                        class="bar-fill"
-                        class:completed={status === "claimed" || status === "ready"}
-                        style:width="{percent}%"
-                      ></div>
-                    </div>
+                    {#if drop.required_minutes > 0 && drop.is_farmable !== false}
+                      <div class="bar-track">
+                        <div
+                          class="bar-fill"
+                          class:completed={status === "claimed" ||
+                            status === "ready"}
+                          style:width="{percent}%"
+                        ></div>
+                      </div>
 
-                    <div class="bar-footer">
-                      <span>
-                        {t("drops.progress_mins", {
-                          cur: drop.is_claimed
-                            ? drop.required_minutes
-                            : drop.current_minutes,
-                          req: drop.required_minutes,
-                        })}
-                      </span>
-                      <span>{percent}%</span>
-                    </div>
+                      <div class="bar-footer">
+                        <span>
+                          {t("drops.progress_mins", {
+                            cur: drop.is_claimed
+                              ? drop.required_minutes
+                              : drop.current_minutes,
+                            req: drop.required_minutes,
+                          })}
+                        </span>
+                        <span>{percent}%</span>
+                      </div>
+                    {/if}
                   </div>
                 {/each}
               </div>
@@ -1048,6 +1245,11 @@
     opacity: 0.85;
   }
 
+  .campaign-card.is-non-farmable {
+    opacity: 0.9;
+    border-style: dashed;
+  }
+
   .campaign-header {
     padding: 9px 12px;
     cursor: pointer;
@@ -1181,6 +1383,64 @@
 
   .badge-link-btn:hover {
     background: rgba(245, 158, 11, 0.3);
+  }
+
+  .badge-sub-gift {
+    background: rgba(236, 72, 153, 0.14);
+    border: 1px solid rgba(236, 72, 153, 0.42);
+    color: #fbcfe8;
+    font-size: 11px;
+    padding: 3px 9px;
+  }
+
+  .badge-non-farmable {
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #cbd5e1;
+    font-size: 11px;
+    padding: 3px 9px;
+  }
+
+  .non-farmable-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    border-radius: 7px;
+    background: rgba(148, 163, 184, 0.1);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .non-farmable-notice.is-sub-gift {
+    background: rgba(236, 72, 153, 0.09);
+    border-color: rgba(236, 72, 153, 0.35);
+    color: #fce7f3;
+  }
+
+  .details-link-btn {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+    flex-shrink: 0;
+  }
+
+  .details-link-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+
+  .pill.non-farmable {
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    color: #cbd5e1;
   }
 
   .campaign-sub-row {

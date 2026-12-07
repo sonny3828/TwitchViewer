@@ -357,6 +357,8 @@ export interface ChannelRuntimeState {
   sub_tier: number | null;
 }
 
+export type DropCampaignType = "watch" | "sub_gift" | "other";
+
 export interface DropProgressItem {
   drop_id: string;
   drop_instance_id: string | null;
@@ -369,8 +371,12 @@ export interface DropProgressItem {
   campaign_image_url?: string | null;
   campaign_description?: string | null;
   account_link_url: string | null;
+  details_url?: string | null;
   current_minutes: number;
   required_minutes: number;
+  required_subs?: number | null;
+  campaign_type?: DropCampaignType;
+  is_farmable?: boolean;
   is_claimed: boolean;
   start_at: string | null;
   end_at: string | null;
@@ -384,10 +390,15 @@ export interface DropProgressItem {
 export interface ActiveDropCampaign {
   id: string;
   name: string;
+  description?: string | null;
   game_id: string | null;
   game_name: string | null;
   image_url: string | null;
   account_link_url: string | null;
+  details_url?: string | null;
+  campaign_type?: DropCampaignType;
+  is_farmable?: boolean;
+  required_subs?: number | null;
   start_at: string | null;
   end_at: string | null;
   allowed_channel_ids: string[];

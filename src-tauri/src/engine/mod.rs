@@ -793,6 +793,9 @@ async fn refresh_drops_and_autoclaim_with_force(
                 if existing.name.is_empty() && !camp.name.is_empty() {
                     existing.name = camp.name.clone();
                 }
+                if existing.description.is_none() {
+                    existing.description = camp.description.clone();
+                }
                 if existing.game_id.is_none() {
                     existing.game_id = camp.game_id.clone();
                 }
@@ -810,6 +813,16 @@ async fn refresh_drops_and_autoclaim_with_force(
                 }
                 if existing.account_link_url.is_none() {
                     existing.account_link_url = camp.account_link_url.clone();
+                }
+                if existing.details_url.is_none() {
+                    existing.details_url = camp.details_url.clone();
+                }
+                if existing.required_subs.is_none() {
+                    existing.required_subs = camp.required_subs;
+                }
+                if !camp.is_farmable {
+                    existing.is_farmable = false;
+                    existing.campaign_type = camp.campaign_type;
                 }
                 existing.is_account_connected =
                     existing.is_account_connected || camp.is_account_connected;
@@ -4042,11 +4055,21 @@ pub async fn start_campaign_auto_farm_internal(
         .clone()
         .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
-    // Resolve campaign metadata from active_campaigns or drops
+    // Resolve campaign metadata from active_campaigns or drops & enforce `is_farmable == true`
     let (camp_name, game_id, game_name, allowed_logins, allowed_ids) = {
         let campaigns = state.active_campaigns.read().await;
         let drops = state.drops.read().await;
+        let matching_drops: Vec<_> = drops.iter().filter(|d| d.campaign_id == cid).collect();
+        let has_farmable_drop = matching_drops.iter().any(|d| d.is_farmable);
+
         if let Some(c) = campaigns.iter().find(|c| c.id == cid) {
+            if !c.is_farmable || (!matching_drops.is_empty() && !has_farmable_drop) {
+                return Err(AppError::InvalidConfig(i18n::err_campaign_not_farmable(
+                    lang,
+                    c.campaign_type,
+                    c.required_subs,
+                )));
+            }
             (
                 if c.name.trim().is_empty() {
                     c.game_name.clone().unwrap_or_else(|| cid.to_string())
@@ -4058,7 +4081,14 @@ pub async fn start_campaign_auto_farm_internal(
                 c.allowed_channel_logins.clone(),
                 c.allowed_channel_ids.clone(),
             )
-        } else if let Some(d) = drops.iter().find(|d| d.campaign_id == cid) {
+        } else if let Some(d) = matching_drops.first() {
+            if !has_farmable_drop {
+                return Err(AppError::InvalidConfig(i18n::err_campaign_not_farmable(
+                    lang,
+                    d.campaign_type,
+                    d.required_subs,
+                )));
+            }
             (
                 if d.campaign_name.trim().is_empty() {
                     d.game_name.clone().unwrap_or_else(|| cid.to_string())

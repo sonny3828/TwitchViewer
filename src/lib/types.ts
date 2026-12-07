@@ -1,6 +1,8 @@
 export type LanguageSetting = "auto" | "en" | "fr";
 export type ResolvedLanguage = "en" | "fr";
 export type WatchGoalAction = "notify_only" | "notify_and_switch";
+export type SlotSelectionMode = "auto" | "manual";
+export type ChannelMode = "watch_and_chat" | "chat_only" | "paused";
 export type LogCategory =
   | "points"
   | "drops"
@@ -63,6 +65,9 @@ export interface UpdateProgressPayload {
 
 export interface WatchingConfig {
   max_active_watching_slots: number;
+  slot_selection_mode: SlotSelectionMode;
+  manual_slot_1: string | null;
+  manual_slot_2: string | null;
   irc_chat_presence_enabled: boolean;
   prioritize_active_drops: boolean;
   prioritize_watch_streaks: boolean;
@@ -210,6 +215,7 @@ export interface ChannelConfig {
   avatar_url: string | null;
   priority: number;
   enabled: boolean;
+  mode: ChannelMode | null;
   giveaway_monitor: boolean;
   giveaway_auto_send: boolean | null;
   watch_goal: WatchGoalConfig | null;
@@ -394,6 +400,8 @@ export interface AppSnapshot {
   auth: AuthSummary;
   hermes_connected: boolean;
   irc_connected: boolean;
+  slot_1: string | null;
+  slot_2: string | null;
   channels_runtime: Record<string, ChannelRuntimeState>;
   drops: DropProgressItem[];
   claimed_drops_history: ClaimedDropRecord[];

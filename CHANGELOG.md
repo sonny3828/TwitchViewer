@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Explicit 2-Slot Active Watching Management UI & 3-State Channel Modes**:
+  - **Active Watching Banner (`Active Watching (X / 2 slots)`)** at the top of the Channels tab displaying **Slot 1** and **Slot 2** side-by-side (avatar, streamer, category, `SUB` badge, `~XXX pts/h`, quick **Change / Assign / Release** buttons, or `"Free — Waiting for a stream"` empty state).
+  - **Auto (Priorities) vs. Manual (Locked)** slot selection mode switcher: Auto fills Slot 1 and Slot 2 strictly with the first 2 eligible live channels in saved priority order (plus optional Drops / Sub / Watch Streak rules); Manual keeps manually assigned channels locked to Slot 1 and Slot 2 as long as they remain live.
+  - **1-click "Watch" button** on every live non-watched channel card (immediately assigns to a free slot, or prompts **Put in Slot 1** / **Put in Slot 2** when both slots are occupied and switches Spade immediately without waiting for the next 60 s tick).
+  - **3-state per-channel behavior selector**: `Watching + Chat` (default), `Chat only` (IRC giveaways/raids/3rd-party bot watchtime, never occupies a watching slot), and `Paused`, paired with exclusive status badges (`SLOT 1`, `SLOT 2`, `WAITING`, `CHAT ONLY`, `PAUSED`, `OFFLINE`).
+- **Global GraphQL `HTTP 200` Error Interceptor & `DropCampaignDetails` Fallback**:
+  - Automatically inspects every GraphQL response (single and batched) for JSON `"errors"` even on `HTTP 200 OK` and logs the exact operation name and error message directly to the Logs tab.
+  - Added `DropCampaignDetails` fallback for active `ViewerDropsDashboard` campaigns missing `timeBasedDrops`, tightened Drops polling to every 3 minutes, and logged exact Slot 1 / Slot 2 transitions (`[Spade] Slot 1 -> <channel> (broadcast_id=...)`) plus first `HTTP 204 No Content` confirmation per broadcast.
+
+### Fixed
+- **Watching slot #1 / #3 selection bug**: exposed `slot_1` and `slot_2` (`Option<String>` exact channel logins) directly from Rust as the single source of truth, fixed `select_watching_slots` to follow exact saved list order (`index 0` -> Slot 1, `index 1` -> Slot 2), prevented arbitrary `"Drops"` stream tags from hijacking slots when no real Drop campaign matches, and disabled default automatic Watch Streak displacement of Slot 2.
+
 ## [1.5.1] - 2026-12-07
 
 ### Fixed

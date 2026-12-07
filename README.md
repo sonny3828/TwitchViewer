@@ -36,9 +36,10 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 
 ## 3. Core Features
 
-### 2-Tier Multi-Channel Architecture
-- **Tier 1 — Active Watching (Spade `minute-watched`)**: capped at **2 concurrent slots** by default to respect Twitch's server-side channel points limit, prioritizing **1 active Twitch Drops campaign** at a time with automatic priority rotation as channels go online or offline.
-- **Tier 2 — Multiplexed IRC Chat Presence**: a **single IRC WebSocket connection** (`wss://irc-ws.chat.twitch.tv:443`) issues `JOIN` for **all enabled live channels** in your list (no 2-slot cap) so third-party bots (**StreamElements**, **Wizebot**, **Streamlabs**…) accumulate watchtime/uptime, and automatically sends `PART` as soon as channels go offline. No chat history is retained in memory.
+### 2-Tier Multi-Channel Architecture & Explicit 2-Slot Management
+- **Tier 1 — Active Watching (Spade `minute-watched`)**: explicit **Slot 1** and **Slot 2** banner at the top of the Channels tab with **Auto (Priorities)** vs. **Manual (Locked)** modes, 1-click **Watch** / **Put in Slot 1** / **Put in Slot 2** switching with immediate Spade heartbeats, and exclusive per-channel status badges (`SLOT 1`, `SLOT 2`, `WAITING`, `CHAT ONLY`, `PAUSED`, `OFFLINE`).
+- **Per-channel 3-state behavior**: choose **Watching + Chat** (default), **Chat only** (IRC giveaways & third-party bot watchtime without ever occupying a watching slot), or **Paused** independently for every channel.
+- **Tier 2 — Multiplexed IRC Chat Presence**: a **single IRC WebSocket connection** (`wss://irc-ws.chat.twitch.tv:443`) issues `JOIN` for **all live channels in Watching+Chat or Chat-only mode** (no 2-slot cap) so third-party bots (**StreamElements**, **Wizebot**, **Streamlabs**…) accumulate watchtime/uptime, and automatically sends `PART` as soon as channels go offline. No chat history is retained in memory.
 
 ### Real-Time Monitoring & Offline Points
 - Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and **zero-overhead live watch timers** (`14m 20s` / `01:14:20`, distinguishing Active Watching vs. IRC Chat Presence, computed purely in the UI from Rust Unix timestamps).

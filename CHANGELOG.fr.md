@@ -11,6 +11,19 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Gestion explicite des 2 slots de visionnage actif & comportement par chaîne à 3 états** :
+  - **Bandeau « Visionnage actif (X / 2 slots) »** en haut de l'onglet Chaînes affichant **Slot 1** et **Slot 2** côte à côte (avatar, streamer, catégorie, badge `SUB`, débit `~XXX pts/h`, boutons rapides **Changer / Assigner / Libérer** ou état vide « Libre — En attente d'un stream »).
+  - **Sélecteur de mode Auto (Priorités) / Manuel (Verrouillé)** : le mode Auto remplit strictement les Slots 1 et 2 avec les 2 premières chaînes en ligne éligibles dans l'ordre sauvegardé (avec options Drops / Sub / Watch Streak si activées) ; le mode Manuel conserve strictement les chaînes assignées au Slot 1 et au Slot 2 tant qu'elles sont en ligne.
+  - **Bouton « Regarder » (1 clic)** sur chaque carte de chaîne en ligne non regardée (assigne immédiatement un slot libre ou propose **Mettre en Slot 1** / **Mettre en Slot 2** si les 2 slots sont occupés, avec bascule Spade immédiate sans attendre le cycle de 60 s).
+  - **Sélecteur de comportement à 3 états par chaîne** : `Visionnage + Chat` (défaut), `Chat uniquement` (chat IRC pour giveaways/raids/watchtime bots tiers sans jamais occuper un slot de visionnage) et `En pause`, avec badges d'état exclusifs (`SLOT 1`, `SLOT 2`, `EN ATTENTE`, `CHAT SEUL`, `EN PAUSE`, `HORS LIGNE`).
+- **Intercepteur global d'erreurs GraphQL (`HTTP 200` + `"errors"`) & secours `DropCampaignDetails`** :
+  - Inspecte systématiquement chaque réponse GraphQL (simple ou batch) même en `HTTP 200 OK` et journalise immédiatement le nom d'opération et le détail de l'erreur dans l'onglet Logs.
+  - Ajout du secours `DropCampaignDetails` pour les campagnes actives sans `timeBasedDrops`, rafraîchissement Drops toutes les 3 minutes, logs explicites des transitions de slots (`[Spade] Slot 1 -> <channel> (broadcast_id=...)`) et confirmation du premier `HTTP 204 No Content`.
+
+### Corrections
+- **Bug de sélection des slots #1 / #3 au lieu de #1 / #2** : exposition explicite de `slot_1` et `slot_2` (`Option<String>` logins exacts) depuis le backend Rust comme source unique de vérité, sélection stricte des 2 premières chaînes éligibles dans l'ordre sauvegardé (`index 0` -> Slot 1, `index 1` -> Slot 2), suppression du détournement de slot par un simple tag `"Drops"` sans campagne active correspondante, et désactivation par défaut de l'éviction automatique du Slot 2 par Watch Streak.
+
 ## [1.5.1] - 2026-12-07
 
 ### Corrections

@@ -2,9 +2,15 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import {
+    effectiveChannelMode,
+    getHourlyPointsEstimate,
+    getSubBadgeInfo,
+  } from "../lib/points";
   import { i18n, t } from "../i18n/index.svelte";
   import type {
     ChannelConfig,
+    ChannelMode,
     ChannelRuntimeState,
     WatchGoalAction,
   } from "../lib/types";
@@ -12,12 +18,17 @@
   interface Props {
     channel: ChannelConfig;
     runtime: ChannelRuntimeState | undefined;
+    slotNumber: 1 | 2 | null;
+    slot1Login: string | null;
+    slot2Login: string | null;
+    maxSlots: number;
     globalAutoSend: boolean;
     autoClaimBonusChests: boolean;
     nowSec: number;
     index: number;
     total: number;
     onMove: (from: number, to: number) => void;
+    onAssignSlot: (slot: 1 | 2, login: string | null, displayName?: string) => void;
     onDragStart: (idx: number) => void;
     onDragOver: (e: DragEvent, idx: number) => void;
     onDrop: (idx: number) => void;
@@ -26,12 +37,17 @@
   let {
     channel,
     runtime,
+    slotNumber,
+    slot1Login,
+    slot2Login,
+    maxSlots,
     globalAutoSend,
     autoClaimBonusChests,
     nowSec,
     index,
     total,
     onMove,
+    onAssignSlot,
     onDragStart,
     onDragOver,
     onDrop,
@@ -40,11 +56,15 @@
   let editingGoal = $state(false);
   let goalMinutes = $state(120);
   let goalAction = $state<WatchGoalAction>("notify_and_switch");
+  let choosingSlot = $state(false);
 
   const isLive = $derived(runtime?.is_live ?? false);
-  const isWatching = $derived(runtime?.is_watching ?? false);
-  const isSubscribed = $derived(runtime?.is_subscribed ?? false);
-  const subTier = $derived(runtime?.sub_tier ?? null);
+  const mode = $derived<ChannelMode>(effectiveChannelMode(channel));
+  const isWatching = $derived(slotNumber !== null && isLive);
+  const subInfo = $derived(getSubBadgeInfo(runtime));
+  const hourlyEstimate = $derived(
+    getHourlyPointsEstimate(runtime, autoClaimBonusChests),
+  );
   const points = $derived(runtime?.points_balance ?? null);
   const sessionGain = $derived(runtime?.points_session_gain ?? 0);
   const effectiveAutoSend = $derived(
@@ -53,45 +73,47 @@
       : channel.giveaway_auto_send,
   );
 
-  const subBadgeLabel = $derived.by(() => {
-    if (subTier !== null) {
-      return t("channel.badge.sub_tier", { tier: subTier });
+  const primaryStatus = $derived.by(() => {
+    if (slotNumber === 1 && isLive) {
+      return {
+        kind: "slot1",
+        label: t("channel.status.slot1"),
+        tip: t("channel.badge.watching_tip"),
+      };
     }
-    return t("channel.badge.sub");
-  });
-
-  const subTooltip = $derived.by(() => {
-    const rawMult =
-      subTier === 3 ? "2.0" : subTier === 2 ? "1.4" : "1.2";
-    const mult = i18n.lang === "fr" ? rawMult.replace(".", ",") : rawMult;
-    if (subTier !== null) {
-      return t("channel.badge.sub_tier_tip", { tier: subTier, mult });
+    if (slotNumber === 2 && isLive) {
+      return {
+        kind: "slot2",
+        label: t("channel.status.slot2"),
+        tip: t("channel.badge.watching_tip"),
+      };
     }
-    return t("channel.badge.sub_tip", { mult });
-  });
-
-  const hourlyEstimate = $derived.by(() => {
-    const passive = !isSubscribed
-      ? 120
-      : subTier === 3
-        ? 240
-        : subTier === 2
-          ? 168
-          : 144;
-    const chests = !autoClaimBonusChests
-      ? 0
-      : !isSubscribed
-        ? 200
-        : subTier === 3
-          ? 400
-          : subTier === 2
-            ? 280
-            : 240;
-    const total = passive + chests;
-    const tooltip = autoClaimBonusChests
-      ? t("channel.rate.tooltip_full", { passive, chests })
-      : t("channel.rate.tooltip_watch_only", { passive });
-    return { total, passive, chests, tooltip };
+    if (mode === "paused") {
+      return {
+        kind: "paused",
+        label: t("channel.status.paused"),
+        tip: t("channel.mode.paused"),
+      };
+    }
+    if (mode === "chat_only") {
+      return {
+        kind: "chat_only",
+        label: t("channel.status.chat_only"),
+        tip: t("channel.status.chat_only_tip"),
+      };
+    }
+    if (!isLive) {
+      return {
+        kind: "offline",
+        label: t("channel.status.offline_badge"),
+        tip: t("channel.status.offline"),
+      };
+    }
+    return {
+      kind: "waiting",
+      label: t("channel.status.waiting"),
+      tip: t("channel.status.waiting_tip"),
+    };
   });
 
   const activeWatchSecs = $derived.by(() => {
@@ -135,14 +157,33 @@
       : t("channel.chip.auto_off");
   }
 
-  async function toggleEnabled() {
+  function handleWatchClick() {
+    if (!slot1Login) {
+      onAssignSlot(1, channel.login, channel.display_name);
+      return;
+    }
+    if (maxSlots >= 2 && !slot2Login) {
+      onAssignSlot(2, channel.login, channel.display_name);
+      return;
+    }
+    if (maxSlots === 1) {
+      onAssignSlot(1, channel.login, channel.display_name);
+      return;
+    }
+    choosingSlot = !choosingSlot;
+  }
+
+  function pickSlot(slot: 1 | 2) {
+    choosingSlot = false;
+    onAssignSlot(slot, channel.login, channel.display_name);
+  }
+
+  async function handleModeChange(e: Event) {
+    const nextMode = (e.currentTarget as HTMLSelectElement).value as ChannelMode;
     try {
-      await api.updateChannelSettings({
-        channelId: channel.channel_id,
-        enabled: !channel.enabled,
-      });
-    } catch (e) {
-      appStore.setError(e);
+      await api.setChannelMode(channel.channel_id, nextMode);
+    } catch (err) {
+      appStore.setError(err);
     }
   }
 
@@ -226,7 +267,7 @@
 
 <div
   class="row-card"
-  class:disabled={!channel.enabled}
+  class:disabled={mode === "paused"}
   class:watching={isWatching}
   draggable="true"
   ondragstart={() => onDragStart(index)}
@@ -275,20 +316,25 @@
           {channel.display_name}
         </button>
 
-        {#if isSubscribed}
-          <span class="badge sub-badge" title={subTooltip}>
-            {subBadgeLabel}
+        {#if subInfo.isSubscribed}
+          <span class="badge sub-badge" title={subInfo.tooltip}>
+            {subInfo.label}
           </span>
         {/if}
-        {#if isLive && isWatching}
-          <span class="badge watching-badge" title={t("channel.badge.watching_tip")}>
-            {t("channel.badge.watching")}
-          </span>
+
+        <span
+          class="badge status-badge status-{primaryStatus.kind}"
+          title={primaryStatus.tip}
+        >
+          {primaryStatus.label}
+        </span>
+
+        {#if isWatching}
           <span class="badge rate-badge" title={hourlyEstimate.tooltip}>
             {t("channel.rate.pill", { rate: hourlyEstimate.total })}
           </span>
         {/if}
-        {#if isLive && runtime?.irc_joined}
+        {#if isLive && runtime?.irc_joined && mode !== "chat_only"}
           <span class="badge irc-badge" title={t("channel.badge.chat_tip")}>
             {t("channel.badge.chat")}
           </span>
@@ -364,9 +410,45 @@
     </div>
 
     <div class="controls">
+      {#if isLive && !isWatching}
+        {#if choosingSlot}
+          <div class="slot-chooser">
+            <button class="chip watch-btn" onclick={() => pickSlot(1)}>
+              {t("channel.btn.put_slot1")}
+            </button>
+            <button class="chip watch-btn slot2" onclick={() => pickSlot(2)}>
+              {t("channel.btn.put_slot2")}
+            </button>
+            <button class="chip" onclick={() => (choosingSlot = false)}>✕</button>
+          </div>
+        {:else}
+          <button
+            class="chip watch-btn"
+            title={t("channel.btn.watch_tip")}
+            onclick={handleWatchClick}
+          >
+            ▶ {t("channel.btn.watch")}
+          </button>
+        {/if}
+      {/if}
+
+      <select
+        class="mode-select"
+        class:mode-chat={mode === "chat_only"}
+        class:mode-paused={mode === "paused"}
+        title={t("channel.mode.label_tip")}
+        value={mode}
+        onchange={handleModeChange}
+      >
+        <option value="watch_and_chat">{t("channel.mode.watch_and_chat")}</option>
+        <option value="chat_only">{t("channel.mode.chat_only")}</option>
+        <option value="paused">{t("channel.mode.paused")}</option>
+      </select>
+
       <button
         class="chip"
-        class:chip-on={channel.giveaway_monitor}
+        class:chip-on={channel.giveaway_monitor && mode !== "paused"}
+        disabled={mode === "paused"}
         title={t("channel.chip.gw_tip")}
         onclick={toggleGiveawayMonitor}
       >
@@ -375,8 +457,8 @@
 
       <button
         class="chip"
-        class:chip-on={effectiveAutoSend && channel.giveaway_monitor}
-        disabled={!channel.giveaway_monitor}
+        class:chip-on={effectiveAutoSend && channel.giveaway_monitor && mode !== "paused"}
+        disabled={!channel.giveaway_monitor || mode === "paused"}
         title={t("channel.chip.auto_tip")}
         onclick={cycleAutoSend}
       >
@@ -390,15 +472,6 @@
         onclick={openGoalEditor}
       >
         ⏱
-      </button>
-
-      <button
-        class="chip"
-        class:chip-on={channel.enabled}
-        title={channel.enabled ? t("channel.chip.disable_tip") : t("channel.chip.enable_tip")}
-        onclick={toggleEnabled}
-      >
-        {channel.enabled ? t("channel.chip.active") : t("channel.chip.inactive")}
       </button>
 
       <button class="chip danger" title={t("channel.chip.remove_tip")} onclick={removeSelf}>
@@ -556,10 +629,35 @@
     border: 1px solid rgba(217, 179, 98, 0.42);
   }
 
-  .watching-badge {
+  .status-slot1 {
     background: rgba(145, 70, 255, 0.25);
     color: #d8b4fe;
     border: 1px solid var(--accent);
+  }
+
+  .status-slot2 {
+    background: rgba(99, 102, 241, 0.24);
+    color: #c7d2fe;
+    border: 1px solid #6366f1;
+  }
+
+  .status-waiting {
+    background: rgba(245, 158, 11, 0.14);
+    color: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+  }
+
+  .status-chat_only {
+    background: rgba(56, 189, 248, 0.15);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.48);
+  }
+
+  .status-paused,
+  .status-offline {
+    background: rgba(148, 163, 184, 0.12);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
   }
 
   .rate-badge {
@@ -680,10 +778,51 @@
     flex-wrap: wrap;
   }
 
+  .slot-chooser {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .chip {
     font-size: 11px;
     padding: 4px 8px;
     border-radius: 5px;
+  }
+
+  .watch-btn {
+    border-color: var(--accent);
+    background: rgba(145, 70, 255, 0.22);
+    color: #ede9fe;
+    font-weight: 600;
+  }
+
+  .watch-btn:hover {
+    background: rgba(145, 70, 255, 0.36);
+  }
+
+  .watch-btn.slot2 {
+    border-color: #6366f1;
+    background: rgba(99, 102, 241, 0.22);
+    color: #e0e7ff;
+  }
+
+  .mode-select {
+    font-size: 11px;
+    padding: 4px 6px;
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+
+  .mode-select.mode-chat {
+    border-color: rgba(56, 189, 248, 0.5);
+    color: #bae6fd;
+  }
+
+  .mode-select.mode-paused {
+    color: var(--text-muted);
   }
 
   .chip-on {

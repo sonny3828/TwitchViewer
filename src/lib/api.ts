@@ -4,6 +4,7 @@ import type {
   AppSnapshot,
   AuthSummary,
   ChannelConfig,
+  ChannelMode,
   DeviceCodeStart,
   DevicePollResult,
   DiscordTestResult,
@@ -18,6 +19,7 @@ import type {
   RadarSnapshot,
   ReadTextFileResult,
   ResolvedLanguage,
+  SlotSelectionMode,
   SystemConfig,
   TwitchCategorySuggestion,
   UpdateInfo,
@@ -85,11 +87,18 @@ export const api = {
   updateChannelSettings: (params: {
     channelId: string;
     enabled?: boolean;
+    mode?: ChannelMode;
     giveawayMonitor?: boolean;
     giveawayAutoSend?: boolean | null;
     watchGoal?: WatchGoalConfig | null;
     resetWatchGoalProgress?: boolean;
   }) => invoke<ChannelConfig>("update_channel_settings", params),
+  setChannelMode: (channelId: string, mode: ChannelMode) =>
+    invoke<ChannelConfig>("set_channel_mode", { channelId, mode }),
+  setSlotSelectionMode: (mode: SlotSelectionMode) =>
+    invoke<WatchingConfig>("set_slot_selection_mode", { mode }),
+  assignWatchingSlot: (slot: 1 | 2, channelLogin: string | null) =>
+    invoke<WatchingConfig>("assign_watching_slot", { slot, channelLogin }),
   updateWatchingConfig: (watching: WatchingConfig) =>
     invoke<WatchingConfig>("update_watching_config", { watching }),
   updateGiveawayConfig: (giveaways: GiveawayConfig) =>

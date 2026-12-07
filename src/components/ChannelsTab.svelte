@@ -1,7 +1,18 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
+  import {
+    effectiveChannelMode,
+    getHourlyPointsEstimate,
+    getSubBadgeInfo,
+  } from "../lib/points";
+  import type {
+    ChannelConfig,
+    ChannelRuntimeState,
+    SlotSelectionMode,
+  } from "../lib/types";
   import { t } from "../i18n/index.svelte";
   import ChannelRow from "./ChannelRow.svelte";
 
@@ -11,6 +22,8 @@
   let search = $state("");
   let filter = $state<"all" | "online" | "sub" | "watching" | "chat">("all");
   let draggedIndex = $state<number | null>(null);
+  let pickingSlot = $state<1 | 2 | null>(null);
+  let slotBusy = $state(false);
   let nowSec = $state(Math.floor(Date.now() / 1000));
   let clockTimer: number | null = null;
 
@@ -30,14 +43,58 @@
   const snapshot = $derived(appStore.snapshot);
   const channels = $derived(snapshot?.config.channels ?? []);
   const runtimeMap = $derived(snapshot?.channels_runtime ?? {});
+  const slotSelectionMode = $derived<SlotSelectionMode>(
+    snapshot?.config.watching.slot_selection_mode ?? "auto",
+  );
+  const maxSlots = $derived(
+    Math.min(2, Math.max(1, snapshot?.config.watching.max_active_watching_slots ?? 2)),
+  );
+  const autoClaimBonusChests = $derived(
+    snapshot?.config.watching.auto_claim_bonus_chests ?? true,
+  );
+
+  // Single source of truth strictly from Rust backend (`snapshot.slot_1` & `snapshot.slot_2`)
+  const slot1Login = $derived(snapshot?.slot_1?.toLowerCase() ?? null);
+  const slot2Login = $derived(snapshot?.slot_2?.toLowerCase() ?? null);
+  const manualSlot1Login = $derived(
+    snapshot?.config.watching.manual_slot_1?.toLowerCase() ?? null,
+  );
+  const manualSlot2Login = $derived(
+    snapshot?.config.watching.manual_slot_2?.toLowerCase() ?? null,
+  );
+
+  function findChannelByLogin(login: string | null): {
+    channel: ChannelConfig;
+    runtime: ChannelRuntimeState | undefined;
+  } | null {
+    if (!login) return null;
+    const ch = channels.find((c) => c.login.toLowerCase() === login);
+    if (!ch) return null;
+    return { channel: ch, runtime: runtimeMap[ch.channel_id] };
+  }
+
+  const slot1Info = $derived(findChannelByLogin(slot1Login));
+  const slot2Info = $derived(findChannelByLogin(slot2Login));
+  const activeSlotCount = $derived(
+    (slot1Login ? 1 : 0) + (slot2Login ? 1 : 0),
+  );
+
+  const livePickerCandidates = $derived.by(() => {
+    return channels.filter((ch) => {
+      const rt = runtimeMap[ch.channel_id];
+      return Boolean(rt?.is_live);
+    });
+  });
 
   const filteredChannels = $derived.by(() => {
     const q = search.trim().toLowerCase();
     return channels.filter((ch) => {
       const rt = runtimeMap[ch.channel_id];
+      const chLogin = ch.login.toLowerCase();
+      const inActiveSlot = chLogin === slot1Login || chLogin === slot2Login;
       if (filter === "online" && !rt?.is_live) return false;
       if (filter === "sub" && !rt?.is_subscribed) return false;
-      if (filter === "watching" && !rt?.is_watching) return false;
+      if (filter === "watching" && !inActiveSlot) return false;
       if (filter === "chat" && !rt?.irc_joined) return false;
       if (q) {
         const hay = `${ch.login} ${ch.display_name} ${rt?.game_name ?? ""} ${rt?.title ?? ""}`.toLowerCase();
@@ -53,12 +110,54 @@
   const subCount = $derived(
     channels.filter((c) => runtimeMap[c.channel_id]?.is_subscribed).length,
   );
-  const watchingCount = $derived(
-    channels.filter((c) => runtimeMap[c.channel_id]?.is_watching).length,
-  );
   const ircChatsCount = $derived(
     channels.filter((c) => runtimeMap[c.channel_id]?.irc_joined).length,
   );
+
+  function slotNumberFor(login: string): 1 | 2 | null {
+    const lower = login.toLowerCase();
+    if (slot1Login === lower) return 1;
+    if (slot2Login === lower) return 2;
+    return null;
+  }
+
+  async function setSelectionMode(mode: SlotSelectionMode) {
+    if (mode === slotSelectionMode || slotBusy) return;
+    slotBusy = true;
+    pickingSlot = null;
+    try {
+      await api.setSlotSelectionMode(mode);
+      appStore.notify(
+        mode === "auto"
+          ? t("slots.toast.mode_auto")
+          : t("slots.toast.mode_manual"),
+      );
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      slotBusy = false;
+    }
+  }
+
+  async function assignSlot(slot: 1 | 2, login: string | null, displayName?: string) {
+    if (slotBusy) return;
+    slotBusy = true;
+    pickingSlot = null;
+    try {
+      await api.assignWatchingSlot(slot, login);
+      if (login) {
+        appStore.notify(
+          t("slots.toast.assigned", { name: displayName ?? login, slot }),
+        );
+      } else {
+        appStore.notify(t("slots.toast.released", { slot }));
+      }
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      slotBusy = false;
+    }
+  }
 
   async function handleAdd(e: SubmitEvent) {
     e.preventDefault();
@@ -117,6 +216,177 @@
 </script>
 
 <section class="channels-tab">
+  {#if snapshot?.auth.authenticated}
+    <div class="slots-banner">
+      <div class="slots-header">
+        <div class="slots-title">
+          <span class="slots-dot" class:live={activeSlotCount > 0}></span>
+          <strong>
+            {t("slots.banner.title", { used: activeSlotCount, max: maxSlots })}
+          </strong>
+        </div>
+
+        <div class="mode-switch" role="group">
+          <button
+            class="mode-btn"
+            class:selected={slotSelectionMode === "auto"}
+            disabled={slotBusy}
+            title={t("slots.mode.auto_tip")}
+            onclick={() => setSelectionMode("auto")}
+          >
+            {t("slots.mode.auto")}
+          </button>
+          <button
+            class="mode-btn"
+            class:selected={slotSelectionMode === "manual"}
+            disabled={slotBusy}
+            title={t("slots.mode.manual_tip")}
+            onclick={() => setSelectionMode("manual")}
+          >
+            {t("slots.mode.manual")}
+          </button>
+        </div>
+      </div>
+
+      <div class="slots-grid">
+        {#each [1, 2] as slotNum (slotNum)}
+          {@const slot = slotNum as 1 | 2}
+          {@const info = slot === 1 ? slot1Info : slot2Info}
+          {@const manualLocked = slot === 1 ? manualSlot1Login : manualSlot2Login}
+          {@const slotDisabledByCap = slot === 2 && maxSlots < 2}
+          {@const subInfo = getSubBadgeInfo(info?.runtime)}
+          {@const estimate = getHourlyPointsEstimate(info?.runtime, autoClaimBonusChests)}
+
+          <div
+            class="slot-card"
+            class:occupied={Boolean(info)}
+            class:slot-dim={slotDisabledByCap}
+          >
+            <div class="slot-card-top">
+              <span class="slot-pill" class:slot2={slot === 2}>
+                {slot === 1 ? t("slots.card.slot1") : t("slots.card.slot2")}
+              </span>
+
+              {#if info}
+                <div class="slot-card-actions">
+                  <button
+                    class="slot-action"
+                    disabled={slotBusy}
+                    onclick={() => (pickingSlot = pickingSlot === slot ? null : slot)}
+                  >
+                    {t("slots.btn.change")}
+                  </button>
+                  <button
+                    class="slot-action subtle"
+                    disabled={slotBusy}
+                    onclick={() => assignSlot(slot, null)}
+                  >
+                    {t("slots.btn.release")}
+                  </button>
+                </div>
+              {:else if !slotDisabledByCap}
+                <div class="slot-card-actions">
+                  {#if livePickerCandidates.length > 0}
+                    <button
+                      class="slot-action"
+                      disabled={slotBusy}
+                      onclick={() => (pickingSlot = pickingSlot === slot ? null : slot)}
+                    >
+                      {t("slots.btn.assign")}
+                    </button>
+                  {/if}
+                  {#if slotSelectionMode === "manual" && manualLocked}
+                    <button
+                      class="slot-action subtle"
+                      disabled={slotBusy}
+                      onclick={() => assignSlot(slot, null)}
+                    >
+                      {t("slots.btn.release")}
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+
+            {#if slotDisabledByCap}
+              <div class="slot-empty">{t("slots.card.disabled_cap")}</div>
+            {:else if info}
+              <div class="slot-body">
+                {#if info.channel.avatar_url}
+                  <img
+                    class="slot-avatar"
+                    src={info.channel.avatar_url}
+                    alt={info.channel.display_name}
+                  />
+                {:else}
+                  <div class="slot-avatar placeholder">
+                    {info.channel.display_name.slice(0, 2).toUpperCase()}
+                  </div>
+                {/if}
+                <div class="slot-meta">
+                  <div class="slot-name-row">
+                    <button
+                      class="slot-name-link"
+                      title={t("channel.open_tooltip")}
+                      onclick={() => openUrl(`https://twitch.tv/${info.channel.login}`)}
+                    >
+                      {info.channel.display_name}
+                    </button>
+                    {#if subInfo.isSubscribed}
+                      <span class="mini-badge sub-badge" title={subInfo.tooltip}>
+                        {subInfo.label}
+                      </span>
+                    {/if}
+                    <span class="mini-badge rate-badge" title={estimate.tooltip}>
+                      {t("channel.rate.pill", { rate: estimate.total })}
+                    </span>
+                  </div>
+                  <div class="slot-game">
+                    {info.runtime?.game_name ?? t("channel.live.fallback")}
+                  </div>
+                </div>
+              </div>
+            {:else if slotSelectionMode === "manual" && manualLocked}
+              <div class="slot-empty">
+                {t("slots.card.locked_offline", { login: manualLocked })}
+              </div>
+            {:else}
+              <div class="slot-empty">{t("slots.card.empty")}</div>
+            {/if}
+
+            {#if pickingSlot === slot && !slotDisabledByCap}
+              <div class="slot-picker">
+                {#if livePickerCandidates.length === 0}
+                  <span class="picker-none">{t("slots.picker.none_live")}</span>
+                {:else}
+                  <select
+                    onchange={(e) => {
+                      const chosen = (e.currentTarget as HTMLSelectElement).value;
+                      if (!chosen) return;
+                      const match = channels.find((c) => c.login.toLowerCase() === chosen);
+                      assignSlot(slot, chosen, match?.display_name);
+                    }}
+                  >
+                    <option value="">{t("slots.picker.placeholder")}</option>
+                    {#each livePickerCandidates as cand (cand.channel_id)}
+                      {@const candRt = runtimeMap[cand.channel_id]}
+                      {@const candMode = effectiveChannelMode(cand)}
+                      <option value={cand.login.toLowerCase()}>
+                        {cand.display_name}
+                        {candRt?.game_name ? ` — ${candRt.game_name}` : ""}
+                        {candMode === "chat_only" ? ` (${t("channel.status.chat_only")})` : ""}
+                      </option>
+                    {/each}
+                  </select>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   <div class="toolbar">
     <form class="add-form" onsubmit={handleAdd}>
       <input
@@ -160,7 +430,7 @@
         class:active={filter === "watching"}
         onclick={() => (filter = "watching")}
       >
-        {t("channels.filter.watching", { count: watchingCount })}
+        {t("channels.filter.watching", { count: activeSlotCount })}
       </button>
       <button
         class:active={filter === "chat"}
@@ -190,12 +460,17 @@
         <ChannelRow
           channel={ch}
           runtime={runtimeMap[ch.channel_id]}
+          slotNumber={slotNumberFor(ch.login)}
+          {slot1Login}
+          {slot2Login}
+          {maxSlots}
           globalAutoSend={snapshot.config.giveaways.auto_send_global}
-          autoClaimBonusChests={snapshot.config.watching.auto_claim_bonus_chests}
+          {autoClaimBonusChests}
           {nowSec}
           index={realIdx}
           total={channels.length}
           onMove={moveChannel}
+          onAssignSlot={assignSlot}
           onDragStart={handleDragStart}
           onDragOver={handleDragOver}
           onDrop={handleDrop}
@@ -209,9 +484,251 @@
   .channels-tab {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     height: 100%;
     min-height: 0;
+  }
+
+  .slots-banner {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .slots-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .slots-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+  }
+
+  .slots-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+
+  .slots-dot.live {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px rgba(145, 70, 255, 0.22);
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .mode-btn {
+    font-size: 11px;
+    padding: 3px 9px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+  }
+
+  .mode-btn.selected {
+    background: rgba(145, 70, 255, 0.24);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .slots-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  @media (max-width: 720px) {
+    .slots-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .slot-card {
+    background: var(--bg);
+    border: 1px dashed var(--border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .slot-card.occupied {
+    border-style: solid;
+    border-color: rgba(145, 70, 255, 0.55);
+  }
+
+  .slot-card.slot-dim {
+    opacity: 0.5;
+  }
+
+  .slot-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .slot-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.4px;
+    background: rgba(145, 70, 255, 0.22);
+    color: #d8b4fe;
+    border: 1px solid rgba(145, 70, 255, 0.55);
+  }
+
+  .slot-pill.slot2 {
+    background: rgba(99, 102, 241, 0.22);
+    color: #c7d2fe;
+    border-color: rgba(99, 102, 241, 0.55);
+  }
+
+  .slot-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .slot-action {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 4px;
+  }
+
+  .slot-action.subtle {
+    color: var(--text-muted);
+  }
+
+  .slot-action.subtle:hover {
+    color: #fca5a5;
+    border-color: var(--red);
+  }
+
+  .slot-body {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .slot-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: var(--surface-2);
+  }
+
+  .slot-avatar.placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .slot-meta {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .slot-name-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .slot-name-link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--text);
+    font-weight: 700;
+    font-size: 13px;
+  }
+
+  .slot-name-link:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+  }
+
+  .slot-game {
+    font-size: 11px;
+    color: #c4b5fd;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .slot-empty {
+    font-size: 12px;
+    color: var(--text-muted);
+    padding: 4px 0;
+  }
+
+  .slot-picker select {
+    width: 100%;
+    font-size: 11px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 4px 6px;
+  }
+
+  .picker-none {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .mini-badge {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    letter-spacing: 0.3px;
+  }
+
+  .mini-badge.sub-badge {
+    background: rgba(217, 179, 98, 0.14);
+    color: #e2c885;
+    border: 1px solid rgba(217, 179, 98, 0.42);
+  }
+
+  .mini-badge.rate-badge {
+    background: rgba(52, 211, 153, 0.12);
+    color: #6ee7b7;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    font-variant-numeric: tabular-nums;
   }
 
   .toolbar {

@@ -181,6 +181,17 @@ jobs:
           }
           Copy-Item -Path $portableSrc -Destination (Join-Path $outDir $portableName)
 
+          # 1b. Portable ZIP archive containing TwitchViewer.exe directly (lower AV false-positive rate)
+          $portableZipName = "TwitchViewer-${version}-x64-portable.zip"
+          $zipStageDir = Join-Path $PWD "portable-zip-stage"
+          if (Test-Path $zipStageDir) {
+            Remove-Item -Recurse -Force $zipStageDir
+          }
+          New-Item -ItemType Directory -Force -Path $zipStageDir | Out-Null
+          Copy-Item -Path $portableSrc -Destination (Join-Path $zipStageDir "TwitchViewer.exe")
+          Compress-Archive -Path (Join-Path $zipStageDir "TwitchViewer.exe") -DestinationPath (Join-Path $outDir $portableZipName) -Force
+          Remove-Item -Recurse -Force $zipStageDir
+
           # 2. NSIS installer(s)
           $nsisDir = Join-Path $PWD "src-tauri\target\release\bundle\nsis"
           if (Test-Path $nsisDir) {

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Windows PE Metadata, Release Profile & Antivirus Compatibility**:
+  - Embedded complete and consistent Windows PE `VS_VERSION_INFO` metadata (`FileDescription`, `ProductName`, `OriginalFilename`, `InternalName`, `CompanyName`, `LegalCopyright`, plus verified `icon.ico` embedding) via `src-tauri/build.rs`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+  - Tuned `[profile.release]` (`opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) instead of aggressive size-packing + full symbol stripping (`opt-level = "z"`, `lto = true`, `strip = true`) to reduce static ML antivirus false positives.
+  - Switched the NSIS installer to `"compression": "zlib"` (replacing LZMA to avoid `obfuscated` heuristics) with `"installMode": "currentUser"` (no unnecessary UAC prompt), kept both `"nsis"` and `"msi"` targets enabled, and added a portable `.zip` archive (`TwitchViewer-<version>-x64-portable.zip` containing `TwitchViewer.exe`) to the GitHub Actions release workflow alongside the standalone `.exe`, `.msi`, and NSIS setup installer.
+
 ## [1.9.0] - 2026-12-07
 
 ### Added

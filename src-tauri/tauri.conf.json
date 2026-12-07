@@ -19,6 +19,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "publisher": "NKMSonny",
+    "copyright": "Copyright (c) 2026 NKMSonny",
+    "shortDescription": "TwitchViewer - Twitch Drops, Channel Points & Chat Monitor",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -28,6 +31,10 @@
     "windows": {
       "webviewInstallMode": {
         "type": "skip"
+      },
+      "nsis": {
+        "compression": "zlib",
+        "installMode": "currentUser"
       }
     }
   }

@@ -4647,6 +4647,7 @@ version = "1.9.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "embed-resource",
  "futures-util",
  "keyring",
  "rand 0.8.8",

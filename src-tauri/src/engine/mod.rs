@@ -497,6 +497,8 @@ async fn refresh_drops_and_autoclaim_with_force(
         }
     };
 
+    let mut dashboard_gql_err: Option<String> = None;
+    let mut dashboard_empty_trace: Option<String> = None;
     let (mut dashboard_campaigns, mut dashboard_drops) =
         match state.gql.fetch_active_drop_campaigns(session).await {
             Ok(outcome) => {
@@ -523,53 +525,144 @@ async fn refresh_drops_and_autoclaim_with_force(
                             is_debug: true,
                         });
                     }
+                    (outcome.campaigns, outcome.drops)
                 } else {
-                    let already_warned = state
-                        .warned_empty_dashboard
-                        .swap(true, Ordering::Relaxed);
-                    if force || !already_warned || state.is_debug_mode() {
-                        tracing::warn!(
-                            "ViewerDropsDashboard returned 0 active campaigns (session client_id={}): {}",
-                            session.client_id,
-                            outcome.diagnostic_trace
-                        );
+                    dashboard_empty_trace = Some(outcome.diagnostic_trace);
+                    (Vec::new(), Vec::new())
+                }
+            }
+            Err(err) => {
+                tracing::warn!("ViewerDropsDashboard GraphQL error: {err}");
+                dashboard_gql_err = Some(err.to_string());
+                (Vec::new(), Vec::new())
+            }
+        };
+
+    // Fallback to the cookie-less, token-free public Drops catalog when Twitch restricts
+    // `ViewerDropsDashboard` on the active OAuth Client-ID (e.g. Smart TV Device Code Flow
+    // returning `dropCampaigns: null` or `IntegrityCheckFailed`).
+    // Cached for 6-10 minutes to strictly stay below the free API's 5-minute IP rate limit.
+    let mut used_public_catalog = false;
+    if dashboard_campaigns.is_empty() {
+        let fresh_ttl = if force {
+            Duration::from_secs(360)
+        } else {
+            Duration::from_secs(600)
+        };
+        let cached_opt = {
+            let guard = state.cached_public_catalog.read().await;
+            guard.0.and_then(|ts| {
+                if !guard.1.is_empty() && ts.elapsed() < fresh_ttl {
+                    Some((guard.1.clone(), guard.2.clone()))
+                } else {
+                    None
+                }
+            })
+        };
+
+        if let Some((cat_camps, cat_drops)) = cached_opt {
+            state.warned_empty_dashboard.store(false, Ordering::Relaxed);
+            if state.is_debug_mode() {
+                error_logs.push(LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: None,
+                    message: i18n::log_drops_public_catalog_fallback(lang, cat_camps.len(), true),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: true,
+                });
+            }
+            dashboard_campaigns = cat_camps;
+            dashboard_drops = cat_drops;
+            used_public_catalog = true;
+        } else {
+            match state.gql.fetch_public_drops_catalog().await {
+                Ok((cat_camps, cat_drops)) if !cat_camps.is_empty() => {
+                    *state.cached_public_catalog.write().await = (
+                        Some(Instant::now()),
+                        cat_camps.clone(),
+                        cat_drops.clone(),
+                    );
+                    state.warned_empty_dashboard.store(false, Ordering::Relaxed);
+                    if state.is_debug_mode() {
                         error_logs.push(LogEntry {
                             id: uuid::Uuid::new_v4().to_string(),
                             timestamp: Utc::now(),
                             category: LogCategory::Drops,
                             channel_login: None,
-                            message: i18n::log_drops_dashboard_empty_diag(
+                            message: i18n::log_drops_public_catalog_fallback(
                                 lang,
-                                &session.client_id,
-                                &outcome.diagnostic_trace,
+                                cat_camps.len(),
+                                false,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: true,
+                        });
+                    }
+                    dashboard_campaigns = cat_camps;
+                    dashboard_drops = cat_drops;
+                    used_public_catalog = true;
+                }
+                Ok(_) | Err(_) => {
+                    // If the free API temporarily rate-limits (HTTP 429) or fails, gracefully reuse
+                    // any cached snapshot younger than 60 minutes before surfacing an error.
+                    let stale_grace = {
+                        let guard = state.cached_public_catalog.read().await;
+                        guard.0.and_then(|ts| {
+                            if !guard.1.is_empty() && ts.elapsed() < Duration::from_secs(3600) {
+                                Some((guard.1.clone(), guard.2.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some((cat_camps, cat_drops)) = stale_grace {
+                        dashboard_campaigns = cat_camps;
+                        dashboard_drops = cat_drops;
+                        used_public_catalog = true;
+                    } else if let Some(ref err_msg) = dashboard_gql_err {
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Error,
+                            channel_login: None,
+                            message: i18n::log_drops_gql_error(
+                                lang,
+                                "ViewerDropsDashboard",
+                                err_msg,
                             ),
                             giveaway_command: None,
                             giveaway_auto_sent: None,
                             is_debug: false,
                         });
+                    } else if let Some(ref trace) = dashboard_empty_trace {
+                        let already_warned = state
+                            .warned_empty_dashboard
+                            .swap(true, Ordering::Relaxed);
+                        if force || !already_warned || state.is_debug_mode() {
+                            error_logs.push(LogEntry {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                timestamp: Utc::now(),
+                                category: LogCategory::Drops,
+                                channel_login: None,
+                                message: i18n::log_drops_dashboard_empty_diag(
+                                    lang,
+                                    &session.client_id,
+                                    trace,
+                                ),
+                                giveaway_command: None,
+                                giveaway_auto_sent: None,
+                                is_debug: false,
+                            });
+                        }
                     }
                 }
-                (outcome.campaigns, outcome.drops)
             }
-            Err(err) => {
-                tracing::warn!("ViewerDropsDashboard GraphQL error: {err}");
-                error_logs.push(LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::Error,
-                    channel_login: None,
-                    message: i18n::log_drops_gql_error(
-                        lang,
-                        "ViewerDropsDashboard",
-                        &err.to_string(),
-                    ),
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
-                    is_debug: false,
-                });
-                (Vec::new(), Vec::new())
-            }
-        };
+        }
+    }
 
     // Enrich ALL ACTIVE campaigns returned by ViewerDropsDashboard that do not yet include
     // `timeBasedDrops`, using batched `DropCampaignDetails` (20 campaigns per POST) + a 10-min cache.
@@ -583,7 +676,7 @@ async fn refresh_drops_and_autoclaim_with_force(
         .map(|c| c.id.clone())
         .collect();
 
-    if !missing_detail_ids.is_empty() {
+    if !used_public_catalog && !missing_detail_ids.is_empty() {
         let mut cached_camps = Vec::new();
         let mut cached_drops = Vec::new();
         let mut ids_to_fetch = missing_detail_ids.clone();

@@ -6,6 +6,12 @@ pub const HERMES_WS_URL: &str = "wss://hermes.twitch.tv/v1";
 pub const IRC_WS_URL: &str = "wss://irc-ws.chat.twitch.tv:443";
 pub const SPADE_FALLBACK_URL: &str = "https://spade.twitch.tv/track";
 
+/// Public, cookie-less, token-free Twitch Drops metadata catalog fallback used ONLY when
+/// Twitch's `ViewerDropsDashboard` is restricted on the active OAuth Client-ID (e.g. Smart TV
+/// Device Code Flow returning `dropCampaigns: null` / `IntegrityCheckFailed`).
+/// Authentication, Inventory progress, watch heartbeats, and Drop claims always stay 100% direct to Twitch.
+pub const PUBLIC_DROPS_CATALOG_URL: &str = "https://twitch-drops-api.sunkwi.com/v2/drops";
+
 /// Official Twitch Android/TV first-party Client-ID supporting OAuth Device Code Flow
 /// (`https://id.twitch.tv/oauth2/device` -> `twitch.tv/activate`), GQL ChannelPoints/Drops,
 /// Spade, Hermes, and IRC.

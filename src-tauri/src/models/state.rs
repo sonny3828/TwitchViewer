@@ -329,6 +329,9 @@ pub struct AppState {
     pub auto_farm: RwLock<DropsAutoFarmState>,
     /// Cached `DropCampaignDetails` fetched for all active Twitch campaigns (10-minute TTL).
     pub cached_campaign_details: RwLock<(Option<Instant>, Vec<ActiveDropCampaign>, Vec<DropProgressItem>)>,
+    /// Cached public Drops catalog fallback (`https://twitch-drops-api.sunkwi.com/v2/drops`,
+    /// 6–10 min TTL to stay well under the free 5-min rate limit).
+    pub cached_public_catalog: RwLock<(Option<Instant>, Vec<ActiveDropCampaign>, Vec<DropProgressItem>)>,
     /// Prevents concurrent Auto-Farm channel rotation lookups from racing each other.
     pub auto_farm_rotate_guard: Mutex<()>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
@@ -441,6 +444,7 @@ impl AppState {
             selected_drops_channel: RwLock::new(None),
             auto_farm: RwLock::new(DropsAutoFarmState::default()),
             cached_campaign_details: RwLock::new((None, Vec::new(), Vec::new())),
+            cached_public_catalog: RwLock::new((None, Vec::new(), Vec::new())),
             auto_farm_rotate_guard: Mutex::new(()),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             warned_no_drops_channels: RwLock::new(HashSet::new()),

@@ -836,6 +836,27 @@ pub fn log_drops_dashboard_empty_diag(lang: Lang, client_id: &str, trace: &str) 
     }
 }
 
+pub fn log_drops_public_catalog_fallback(
+    lang: Lang,
+    active_count: usize,
+    from_cache: bool,
+) -> String {
+    match (lang, from_cache) {
+        (Lang::En, false) => format!(
+            "[Drops Catalog] {active_count} active Twitch campaign(s) loaded via public catalog fallback (Twitch restricts ViewerDropsDashboard on this Client-Id; Inventory & claims stay 100% direct to Twitch)."
+        ),
+        (Lang::En, true) => format!(
+            "[Drops Catalog] {active_count} active Twitch campaign(s) reused from public catalog cache."
+        ),
+        (Lang::Fr, false) => format!(
+            "[Drops Catalogue] {active_count} campagne(s) Twitch active(s) chargée(s) via le catalogue public (Twitch restreint ViewerDropsDashboard sur ce Client-Id ; l'inventaire et les réclamations restent 100 % directs sur Twitch)."
+        ),
+        (Lang::Fr, true) => format!(
+            "[Drops Catalogue] {active_count} campagne(s) Twitch active(s) réutilisée(s) depuis le cache du catalogue public."
+        ),
+    }
+}
+
 pub fn log_drop_progress_unknown_reload(lang: Lang, drop_id: &str, current: u32, required: u32) -> String {
     match lang {
         Lang::En => format!(

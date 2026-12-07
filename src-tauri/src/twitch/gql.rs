@@ -16,6 +16,7 @@ use crate::twitch::constants::{
     GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS, HASH_CLAIM_DROP_REWARDS,
     HASH_CLAIM_MOMENT, HASH_DROPS_AVAILABLE, HASH_DROPS_CAMPAIGN_DETAILS, HASH_DROPS_DASHBOARD,
     HASH_DROPS_INVENTORY, HASH_DROP_CURRENT_SESSION, HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
+    PUBLIC_DROPS_CATALOG_URL,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -1251,11 +1252,44 @@ impl TwitchGqlClient {
             });
         }
 
-        Err(last_err.unwrap_or_else(|| {
-            AppError::Twitch(format!(
-                "ViewerDropsDashboard GraphQL returned no dropCampaigns across all profiles ({diagnostic_trace})"
-            ))
-        }))
+        if let Some(err) = last_err {
+            return Err(AppError::Twitch(format!(
+                "{err} [trace: {diagnostic_trace}]"
+            )));
+        }
+
+        Err(AppError::Twitch(format!(
+            "ViewerDropsDashboard GraphQL returned no dropCampaigns across all profiles [trace: {diagnostic_trace}]"
+        )))
+    }
+
+    /// Fetches public metadata for ALL currently `ACTIVE` Twitch Drop campaigns from the
+    /// cookie-less, token-free public catalog (`PUBLIC_DROPS_CATALOG_URL`).
+    ///
+    /// Used ONLY as a fallback when Twitch restricts `ViewerDropsDashboard` on the active OAuth
+    /// Client-ID (e.g. Smart TV Device Code Flow returning `dropCampaigns: null` or Web returning
+    /// `IntegrityCheckFailed`). Zero Twitch tokens or cookies are ever sent to this endpoint;
+    /// Twitch remains 100% authoritative for Inventory progress, watch heartbeats, and claims.
+    pub async fn fetch_public_drops_catalog(
+        &self,
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        let resp = self
+            .http
+            .get(PUBLIC_DROPS_CATALOG_URL)
+            .header("Accept", "application/json")
+            .header("User-Agent", "TwitchViewer-DropsCatalog/1.9")
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::Twitch(format!(
+                "Public Drops catalog returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let payload = resp.json::<Value>().await?;
+        parse_public_drops_catalog(&payload, Utc::now())
     }
 
     /// Fetches detailed campaign metadata (`timeBasedDrops`, `allow.channels`, `game`,
@@ -3519,6 +3553,158 @@ struct DropParseStats {
     status_breakdown: String,
 }
 
+/// Parses the public, unauthenticated Twitch Drops catalog JSON (`data[].rewards[]`) into
+/// standard `ActiveDropCampaign` and `DropProgressItem` lists.
+///
+/// Validates snapshot freshness (`lastUpdatedAt`), excludes non-`ACTIVE` or expired (`endAt <= now`)
+/// campaigns, injects `game.boxArtURL` from each parent group, and leaves `self` unset so real
+/// Twitch `Inventory` account-link & progress data always take precedence during merge.
+pub fn parse_public_drops_catalog(
+    payload: &Value,
+    now: DateTime<Utc>,
+) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+    let groups = payload
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            AppError::Twitch("Public Drops catalog returned invalid payload (missing data array)".to_string())
+        })?;
+
+    if let Some(last_updated_raw) = payload.get("lastUpdatedAt").and_then(Value::as_str) {
+        let last_updated = parse_rfc3339_opt(Some(last_updated_raw)).ok_or_else(|| {
+            AppError::Twitch("Public Drops catalog returned invalid lastUpdatedAt timestamp".to_string())
+        })?;
+        let refresh_secs = payload
+            .get("refreshIntervalSeconds")
+            .and_then(Value::as_i64)
+            .unwrap_or(60)
+            .max(60);
+        let max_age_secs = (refresh_secs * 10).max(1800);
+        if last_updated > now + chrono::Duration::minutes(5)
+            || now - last_updated > chrono::Duration::seconds(max_age_secs)
+        {
+            return Err(AppError::Twitch(format!(
+                "Public Drops catalog snapshot is stale (lastUpdatedAt={last_updated_raw})"
+            )));
+        }
+    }
+
+    let mut active_raw_campaigns: Vec<Value> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+
+    for group in groups {
+        let Some(group_obj) = group.as_object() else {
+            continue;
+        };
+        let group_box_art = group_obj
+            .get("gameBoxArtURL")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let group_game_id = group_obj
+            .get("gameId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0");
+        let group_game_name = group_obj
+            .get("gameDisplayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let Some(rewards) = group_obj.get("rewards").and_then(Value::as_array) else {
+            continue;
+        };
+
+        for reward in rewards {
+            let Some(mut obj) = reward.as_object().cloned() else {
+                continue;
+            };
+            let Some(cid) = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+            else {
+                continue;
+            };
+            if !seen_ids.insert(cid) {
+                continue;
+            }
+            let status = obj
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !status.eq_ignore_ascii_case("ACTIVE") {
+                continue;
+            }
+            if let Some(end_at) = parse_rfc3339_opt(obj.get("endAt").and_then(Value::as_str)) {
+                if end_at <= now {
+                    continue;
+                }
+            }
+            if let Some(start_at) = parse_rfc3339_opt(obj.get("startAt").and_then(Value::as_str)) {
+                if start_at > now + chrono::Duration::minutes(5) {
+                    continue;
+                }
+            }
+            // Skip paid gift-sub-only reward campaigns that have zero watch-time drops
+            let has_time_drops = obj
+                .get("timeBasedDrops")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            let has_event_drops = obj
+                .get("eventBasedDrops")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            if !has_time_drops && has_event_drops {
+                continue;
+            }
+
+            // Ensure `game` carries `boxArtURL` (and id/displayName) from the parent group
+            let mut game_obj = obj
+                .get("game")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(art) = group_box_art {
+                let has_art = game_obj
+                    .get("boxArtURL")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_art {
+                    game_obj.insert("boxArtURL".to_string(), Value::String(art.to_string()));
+                }
+            }
+            if let Some(gid) = group_game_id {
+                if !game_obj.contains_key("id") {
+                    game_obj.insert("id".to_string(), Value::String(gid.to_string()));
+                }
+            }
+            if let Some(gname) = group_game_name {
+                if !game_obj.contains_key("displayName") {
+                    game_obj.insert("displayName".to_string(), Value::String(gname.to_string()));
+                }
+            }
+            if !game_obj.is_empty() {
+                obj.insert("game".to_string(), Value::Object(game_obj));
+            }
+
+            // Public catalog cannot know per-user account connection status; omit `self` so
+            // real Twitch Inventory values win during merge without false unlinked warnings.
+            obj.remove("self");
+
+            active_raw_campaigns.push(Value::Object(obj));
+        }
+    }
+
+    let wrapped = Value::Array(active_raw_campaigns);
+    parse_drop_campaigns(&wrapped, None, true, "PublicDropsCatalog")
+}
+
 fn parse_drop_campaigns(
     campaigns_val: &Value,
     extra_channel_id: Option<&str>,
@@ -4130,6 +4316,84 @@ mod tests {
             "data": {},
             "errors": [{ "message": "PersistedQueryNotFound" }]
         })));
+    }
+
+    #[test]
+    fn parses_public_drops_catalog_payload_and_filters_expired_and_upcoming() {
+        let now = DateTime::parse_from_rfc3339("2026-12-07T23:20:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let payload = json!({
+            "lastUpdatedAt": "2026-12-07T23:18:00Z",
+            "refreshIntervalSeconds": 60,
+            "data": [
+                {
+                    "gameId": "263490",
+                    "gameDisplayName": "Rust",
+                    "gameBoxArtURL": "https://static-cdn.jtvnw.net/ttv-boxart/263490-120x160.jpg",
+                    "rewards": [
+                        {
+                            "id": "camp-active-1",
+                            "name": "Rust Drops Round 54",
+                            "status": "ACTIVE",
+                            "startAt": "2026-12-01T00:00:00Z",
+                            "endAt": "2026-12-10T23:59:59Z",
+                            "accountLinkURL": "https://twitch.facepunch.com/",
+                            "game": { "id": "263490", "displayName": "Rust" },
+                            "allow": {
+                                "isEnabled": true,
+                                "channels": [{ "id": "101", "name": "ruststreamer", "displayName": "RustStreamer" }]
+                            },
+                            "timeBasedDrops": [
+                                {
+                                    "id": "drop-1",
+                                    "name": "Door Skin",
+                                    "requiredMinutesWatched": 120,
+                                    "benefitEdges": [{ "benefit": { "id": "b1", "name": "AK Skin", "imageAssetURL": "https://img/ak.png" } }]
+                                }
+                            ]
+                        },
+                        {
+                            "id": "camp-expired",
+                            "name": "Old Campaign",
+                            "status": "ACTIVE",
+                            "startAt": "2026-11-01T00:00:00Z",
+                            "endAt": "2026-12-07T20:00:00Z",
+                            "game": { "id": "263490", "displayName": "Rust" }
+                        },
+                        {
+                            "id": "camp-upcoming",
+                            "name": "Future Campaign",
+                            "status": "UPCOMING",
+                            "startAt": "2026-12-20T00:00:00Z",
+                            "endAt": "2026-12-25T00:00:00Z",
+                            "game": { "id": "263490", "displayName": "Rust" }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let (camps, drops) = parse_public_drops_catalog(&payload, now).unwrap();
+        assert_eq!(camps.len(), 1);
+        assert_eq!(camps[0].id, "camp-active-1");
+        assert_eq!(
+            camps[0].image_url.as_deref(),
+            Some("https://static-cdn.jtvnw.net/ttv-boxart/263490-120x160.jpg")
+        );
+        assert!(!camps[0].requires_account_link);
+        assert_eq!(camps[0].allowed_channel_logins, vec!["ruststreamer".to_string()]);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].benefit_name, "AK Skin");
+        assert_eq!(drops[0].required_minutes, 120);
+
+        // Stale snapshot (> 30 min old) must be rejected
+        let stale = json!({
+            "lastUpdatedAt": "2026-12-07T20:00:00Z",
+            "refreshIntervalSeconds": 60,
+            "data": []
+        });
+        assert!(parse_public_drops_catalog(&stale, now).is_err());
     }
 
     #[test]

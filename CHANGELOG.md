@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-07
+
 ### Changed
 - **Windows PE Metadata, Release Profile & Antivirus Compatibility**:
   - Embedded complete and consistent Windows PE `VS_VERSION_INFO` metadata (`FileDescription`, `ProductName`, `OriginalFilename`, `InternalName`, `CompanyName`, `LegalCopyright`, plus verified `icon.ico` embedding) via `src-tauri/build.rs`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
@@ -195,7 +197,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0

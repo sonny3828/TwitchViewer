@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-07
+
 ### Modifications
 - **Métadonnées Windows PE, Profil Release & Compatibilité Antivirus** :
   - Embarquement complet et cohérent des métadonnées Windows PE `VS_VERSION_INFO` (`FileDescription`, `ProductName`, `OriginalFilename`, `InternalName`, `CompanyName`, `LegalCopyright`, ainsi que l'icône `icon.ico` vérifiée) via `src-tauri/build.rs`, `src-tauri/Cargo.toml` et `src-tauri/tauri.conf.json`.
@@ -195,7 +197,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0

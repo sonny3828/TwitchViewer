@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-07
+
 ### Added
 - **Optional Debug Mode (`debug_mode`) for Live Activity Logs**:
   - Added a persistent `debug_mode` setting in `SystemConfig` (disabled by default, hot-toggleable in **Settings** without restarting) backed by an atomic flag in `AppState` and an `is_debug` marker on `LogEntry`.
@@ -187,7 +189,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...v1.6.0

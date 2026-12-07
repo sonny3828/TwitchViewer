@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Automated VirusTotal API v3 binary scanning in GitHub Actions releases**: `.github/workflows/release.yml` automatically uploads each built Windows binary (`-portable.exe`, `-setup.exe`, `.msi`) to VirusTotal using `secrets.VT_API_KEY` (with automatic `upload_url` support for files > 32 MB, 3-second spacing between uploads, and non-blocking graceful fallback if the secret is missing or VirusTotal returns an error) and populates clickable `[View scan]` links alongside SHA-256 hashes in the `## Checksums (SHA-256) & VirusTotal` release notes table.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

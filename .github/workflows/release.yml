@@ -64,8 +64,10 @@ jobs:
       - name: Build Tauri v2 release binaries
         run: npm run tauri build
 
-      - name: Collect Windows artifacts, SHA-256 sums & bilingual release notes
+      - name: Collect Windows artifacts, SHA-256 sums, VirusTotal scan & bilingual release notes
         shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -97,6 +99,68 @@ jobs:
               }
             }
             return $FallbackText
+          }
+
+          function Submit-VirusTotalFile {
+            param(
+              [System.IO.FileInfo]$File,
+              [string]$ApiKey
+            )
+            $localPrevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $uploadEndpoint = "https://www.virustotal.com/api/v3/files"
+              if ($File.Length -gt 32MB) {
+                $urlRaw = & curl.exe -sS --max-time 60 `
+                  -H "x-apikey: $ApiKey" `
+                  -w "`n%{http_code}" `
+                  "https://www.virustotal.com/api/v3/files/upload_url" 2>$null
+                if ($LASTEXITCODE -ne 0 -or -not $urlRaw) {
+                  Write-Output "::warning::VirusTotal upload_url request failed for $($File.Name) (curl exit $LASTEXITCODE)."
+                  return $false
+                }
+                $urlLines = @($urlRaw -split "`r?`n")
+                $urlHttpCode = $urlLines[-1].Trim()
+                $urlBody = ($urlLines[0..([Math]::Max(0, $urlLines.Length - 2))] -join "`n").Trim()
+                if ($urlHttpCode -notmatch '^2\d\d$') {
+                  Write-Output "::warning::VirusTotal upload_url returned HTTP $urlHttpCode for $($File.Name)."
+                  return $false
+                }
+                $parsedUrl = ($urlBody | ConvertFrom-Json).data
+                if ([string]::IsNullOrWhiteSpace($parsedUrl)) {
+                  Write-Output "::warning::VirusTotal upload_url response missing data URL for $($File.Name)."
+                  return $false
+                }
+                $uploadEndpoint = $parsedUrl
+              }
+
+              $respRaw = & curl.exe -sS --max-time 300 `
+                -X POST `
+                -H "x-apikey: $ApiKey" `
+                -F "file=@$($File.FullName)" `
+                -w "`n%{http_code}" `
+                "$uploadEndpoint" 2>$null
+
+              if ($LASTEXITCODE -ne 0 -or -not $respRaw) {
+                Write-Output "::warning::VirusTotal upload failed for $($File.Name) (curl exit $LASTEXITCODE)."
+                return $false
+              }
+
+              $respLines = @($respRaw -split "`r?`n")
+              $httpCode = $respLines[-1].Trim()
+              if ($httpCode -match '^2\d\d$' -or $httpCode -eq '409') {
+                Write-Output "VirusTotal upload succeeded for $($File.Name) (HTTP $httpCode)."
+                return $true
+              }
+
+              Write-Output "::warning::VirusTotal upload returned HTTP $httpCode for $($File.Name); continuing release without failing."
+              return $false
+            } catch {
+              Write-Output "::warning::VirusTotal upload exception for $($File.Name): $($_.Exception.Message)"
+              return $false
+            } finally {
+              $ErrorActionPreference = $localPrevEap
+            }
           }
 
           $enNotes = Extract-ChangelogSection `
@@ -138,15 +202,37 @@ jobs:
             throw "No binary artifacts found in $outDir"
           }
 
+          $vtApiKey = if ($null -ne $env:VT_API_KEY) { $env:VT_API_KEY.Trim() } else { "" }
+          $hasVtKey = -not [string]::IsNullOrWhiteSpace($vtApiKey)
+          if (-not $hasVtKey) {
+            Write-Output "::warning::VT_API_KEY secret is not configured; skipping VirusTotal uploads (fallback: N/A)."
+          }
+
           $sumLines = New-Object System.Collections.Generic.List[string]
           $mdRows = New-Object System.Collections.Generic.List[string]
           $bt = [char]96
+          $vtUploadsDone = 0
 
           foreach ($file in $artifacts) {
             $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $sumLines.Add("$hash  $($file.Name)")
-            $sizeMb = [math]::Round($file.Length / 1MB, 2)
-            $mdRows.Add("| ${bt}$($file.Name)${bt} | $sizeMb MB | ${bt}$hash${bt} |")
+
+            $vtCell = "N/A"
+            if ($hasVtKey) {
+              if ($vtUploadsDone -gt 0) {
+                Start-Sleep -Seconds 3
+              }
+              $uploaded = Submit-VirusTotalFile -File $file -ApiKey $vtApiKey
+              $vtUploadsDone++
+              if ($uploaded) {
+                $vtUrl = "https://www.virustotal.com/gui/file/$hash"
+                $vtCell = "[View scan]($vtUrl)"
+              } else {
+                $vtCell = "N/A (upload skipped)"
+              }
+            }
+
+            $mdRows.Add("| ${bt}$($file.Name)${bt} | ${bt}$hash${bt} | $vtCell |")
           }
 
           $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
@@ -194,11 +280,9 @@ jobs:
 
           > **Transparent build / Compilation transparente**: All binaries attached to this release were compiled automatically on official **GitHub Actions** (`windows-latest`) servers directly from the public source code of tag `__TAG__`.
 
-          | File / Fichier | Size / Taille | SHA-256 |
+          | File | SHA-256 | VirusTotal |
           | :--- | :--- | :--- |
           __HASH_TABLE__
-
-          - **VirusTotal Scan / Analyse VirusTotal**: _[Add VirusTotal report link after publication / Lien VirusTotal à ajouter après publication]_
           '@
 
           $notes = $template

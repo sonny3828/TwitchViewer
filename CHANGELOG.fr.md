@@ -11,6 +11,9 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Analyse VirusTotal API v3 automatisée dans GitHub Actions** : `.github/workflows/release.yml` envoie automatiquement chaque binaire Windows généré (`-portable.exe`, `-setup.exe`, `.msi`) vers VirusTotal via `secrets.VT_API_KEY` (avec gestion de `/files/upload_url` au-delà de 32 Mo, pause de 3 secondes entre chaque envoi et mode dégradé non bloquant si le secret est absent ou en cas d'erreur/rate-limit) et génère automatiquement les liens cliquables `[View scan]` aux côtés des empreintes SHA-256 dans le tableau `## Checksums (SHA-256) & VirusTotal` des notes de release.
+
 ## [1.2.0] - 2026-12-07
 
 ### Ajouts

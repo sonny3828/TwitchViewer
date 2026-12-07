@@ -165,6 +165,7 @@ export const fr: Record<TranslationKey, string> = {
   "drops.btn.refreshing": "Synchronisation...",
   "drops.btn.refresh": "Actualiser les Drops",
   "drops.fallback_game": "Événement Twitch",
+  "drops.notice.no_campaign_on_slots": "Aucune campagne Drop active détectée sur {channels}.",
   "drops.empty": "Aucun Drop en progression détecté pour le moment. Les campagnes actives apparaîtront automatiquement dès qu'une chaîne éligible est regardée.",
   "drops.claimed": "Réclamé",
   "drops.claim_now": "Réclamer",

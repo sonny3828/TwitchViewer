@@ -305,6 +305,7 @@ pub struct AppState {
     pub drops_conflict: RwLock<bool>,
     pub selected_drops_channel: RwLock<Option<String>>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
+    pub warned_no_drops_channels: RwLock<HashSet<String>>,
     pub spade_confirmed_broadcasts: RwLock<HashSet<String>>,
     /// Tracks `channel_id::broadcast_id` keys whose `PlaybackAccessToken_Template` session has been initialized.
     pub playback_initialized_broadcasts: RwLock<HashSet<String>>,
@@ -394,6 +395,7 @@ impl AppState {
             drops_conflict: RwLock::new(false),
             selected_drops_channel: RwLock::new(None),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
+            warned_no_drops_channels: RwLock::new(HashSet::new()),
             spade_confirmed_broadcasts: RwLock::new(HashSet::new()),
             playback_initialized_broadcasts: RwLock::new(HashSet::new()),
             spade_last_sent_at: RwLock::new(HashMap::new()),

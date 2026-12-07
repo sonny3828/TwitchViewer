@@ -11,6 +11,27 @@
   const snapshot = $derived(appStore.snapshot);
   const drops = $derived(snapshot?.drops ?? []);
   const history = $derived(snapshot?.claimed_drops_history ?? []);
+  const watchedWithoutDrops = $derived.by(() => {
+    if (!snapshot) return [] as { name: string; game: string | null }[];
+    const slots = [snapshot.slot_1, snapshot.slot_2]
+      .filter((s): s is string => Boolean(s))
+      .map((s) => s.toLowerCase());
+    const out: { name: string; game: string | null }[] = [];
+    for (const login of slots) {
+      const ch = snapshot.config.channels.find(
+        (c) => c.login.toLowerCase() === login,
+      );
+      if (!ch) continue;
+      const rt = snapshot.channels_runtime[ch.channel_id];
+      if (rt?.is_live && !rt.has_active_drops) {
+        out.push({
+          name: ch.display_name,
+          game: rt.game_name?.trim() || null,
+        });
+      }
+    }
+    return out;
+  });
 
   async function refreshDrops() {
     refreshing = true;
@@ -74,6 +95,19 @@
   </div>
 
   <DropsConflictBanner />
+
+  {#if watchedWithoutDrops.length > 0}
+    <div class="no-drops-notice" role="status">
+      <span class="notice-dot"></span>
+      <span>
+        {t("drops.notice.no_campaign_on_slots", {
+          channels: watchedWithoutDrops
+            .map((c) => (c.game ? `${c.name} (${c.game})` : c.name))
+            .join(", "),
+        })}
+      </span>
+    </div>
+  {/if}
 
   {#if drops.length === 0}
     <div class="empty">{t("drops.empty")}</div>
@@ -287,6 +321,26 @@
 
   .link-account-btn:hover {
     background: rgba(245, 158, 11, 0.35);
+  }
+
+  .no-drops-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.1);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .notice-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f59e0b;
+    flex-shrink: 0;
   }
 
   .bar-track {

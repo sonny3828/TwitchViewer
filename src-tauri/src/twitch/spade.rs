@@ -8,9 +8,24 @@ use serde_json::{json, Map, Value};
 use tokio::sync::RwLock;
 
 use crate::error::{AppError, AppResult};
-use crate::twitch::constants::{CLIENT_ID_WEB, DEFAULT_USER_AGENT, SPADE_FALLBACK_URL};
+use crate::twitch::constants::{
+    CLIENT_ID_DEVICE_TV, CLIENT_ID_WEB, DEFAULT_USER_AGENT, SPADE_FALLBACK_URL,
+};
 
 pub const SPADE_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+
+/// Always resolves a Drops-eligible Web `client_id` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) for
+/// Twitch Web Spade `minute-watched` payloads (`platform: "web"`, `player: "site"`,
+/// `domain: "www.twitch.tv"`). Never allows a TV/Console OAuth `client_id`
+/// (`ue6666qo983tsx6so1t0vnawi233wa`, excluded by Twitch from Drops) to leak into Spade.
+pub fn resolve_spade_drops_client_id(raw_client_id: &str) -> &'static str {
+    let trimmed = raw_client_id.trim();
+    if trimmed == CLIENT_ID_DEVICE_TV || trimmed != CLIENT_ID_WEB {
+        CLIENT_ID_WEB
+    } else {
+        CLIENT_ID_WEB
+    }
+}
 
 /// Parameters required to send a valid Twitch Spade `minute-watched` beacon.
 #[derive(Debug, Clone)]
@@ -104,14 +119,7 @@ impl SpadeClient {
         let channel_login = params.channel_login.trim().to_lowercase();
         let user_id = params.user_id.trim();
         let user_login = params.user_login.trim().to_lowercase();
-        let effective_client_id = {
-            let trimmed = params.client_id.trim();
-            if trimmed.is_empty() {
-                CLIENT_ID_WEB
-            } else {
-                trimmed
-            }
-        };
+        let effective_client_id = resolve_spade_drops_client_id(params.client_id);
 
         if channel_id.is_empty() || broadcast_id.is_empty() || channel_login.is_empty() {
             return Err(AppError::Twitch(format!(
@@ -251,14 +259,7 @@ pub fn build_minute_watched_payload_with_json(
 ) -> (String, String) {
     let clean_channel = channel_login.trim().to_lowercase();
     let clean_login = user_login.trim().to_lowercase();
-    let clean_client_id = {
-        let trimmed = client_id.trim();
-        if trimmed.is_empty() {
-            CLIENT_ID_WEB
-        } else {
-            trimmed
-        }
-    };
+    let clean_client_id = resolve_spade_drops_client_id(client_id);
 
     let mut props = Map::new();
     props.insert("app_session_id".into(), Value::String(app_session_id.to_string()));
@@ -496,7 +497,7 @@ mod tests {
             "streamer",
             "333",
             "myviewer",
-            "",
+            CLIENT_ID_DEVICE_TV,
             "dev12345678901234567890123456789",
             "sess1234567890abcdef1234567890ab",
             "page1234567890abcdef1234567890ab",
@@ -509,8 +510,9 @@ mod tests {
         let val_hidden: serde_json::Value = serde_json::from_slice(&decoded_hidden).unwrap();
         assert_eq!(val_hidden[0]["properties"]["hidden"], true);
         assert_eq!(val_hidden[0]["properties"]["tab_hidden"], true);
-        // Empty client_id safely defaults to Twitch Web Client-Id
+        // TV/Console OAuth client_id MUST NEVER leak into Spade — always overridden with Web client_id
         assert_eq!(val_hidden[0]["properties"]["client_id"], CLIENT_ID_WEB);
+        assert_ne!(val_hidden[0]["properties"]["client_id"], CLIENT_ID_DEVICE_TV);
     }
 
     #[test]

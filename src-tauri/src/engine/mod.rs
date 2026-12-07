@@ -650,6 +650,57 @@ async fn refresh_drops_and_autoclaim_with_force(
     drop(refresh_guard);
 
     sync_all_sockets_and_slots(app).await;
+
+    // Warn once per (channel_id, game_id) if an actively watched slot has no active Drop campaign
+    {
+        let s1 = state.slot_1.read().await.clone();
+        let s2 = state.slot_2.read().await.clone();
+        let rt_map = state.channels_runtime.read().await;
+        let mut warned = state.warned_no_drops_channels.write().await;
+        let mut no_drop_logs: Vec<LogEntry> = Vec::new();
+
+        for slot_login in [s1, s2].into_iter().flatten() {
+            if let Some(rt) = rt_map
+                .values()
+                .find(|r| r.login.eq_ignore_ascii_case(&slot_login) && r.is_live)
+            {
+                let prefix = format!("{}::", rt.channel_id);
+                if rt.has_active_drops {
+                    warned.retain(|k| !k.starts_with(&prefix));
+                } else {
+                    let key = format!(
+                        "{}::{}",
+                        rt.channel_id,
+                        rt.game_id.as_deref().unwrap_or("-")
+                    );
+                    if warned.insert(key) {
+                        no_drop_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: Some(rt.login.clone()),
+                            message: i18n::log_drops_no_campaign_on_channel(
+                                lang,
+                                &rt.login,
+                                rt.game_name.as_deref(),
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                        });
+                    }
+                }
+            }
+        }
+        drop(warned);
+        drop(rt_map);
+
+        for entry in no_drop_logs {
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+        }
+    }
+
     count
 }
 
@@ -769,9 +820,9 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
 const SPADE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const SPADE_MIN_CADENCE_GUARD: Duration = Duration::from_secs(59);
 
-/// Calls `PlaybackAccessToken_Template` (`isLive: true`, `playerType: "site"`) once per
-/// `channel_id::broadcast_id` before sending the first Spade `minute-watched` beacon so Twitch
-/// initializes the live playback session for Drops tracking.
+/// Calls `PlaybackAccessToken_Template` (`isLive: true`, `playerType: "site"`, `platform: "web"`)
+/// strictly once per `(channel_id, broadcast_id)` before sending the first Spade `minute-watched`
+/// beacon so Twitch associates the playback session with the logged-in account for Drops tracking.
 async fn ensure_playback_session_initialized(
     app: &AppHandle,
     session: &StoredSession,
@@ -781,22 +832,24 @@ async fn ensure_playback_session_initialized(
 ) {
     let state = app.state::<AppState>();
     let key = format!("{channel_id}::{broadcast_id}");
+    // Atomic check-and-insert BEFORE awaiting network I/O so concurrent immediate + tick tasks
+    // can never invoke `PlaybackAccessToken_Template` twice in a row for the same broadcast.
     {
-        let seen = state.playback_initialized_broadcasts.read().await;
+        let mut seen = state.playback_initialized_broadcasts.write().await;
         if seen.contains(&key) {
             return;
         }
+        if seen.len() > 256 {
+            seen.clear();
+        }
+        seen.insert(key.clone());
     }
 
     let lang = state.lang();
     match state.gql.fetch_playback_access_token(session, login).await {
         Ok(ok) => {
-            if ok {
-                let mut seen = state.playback_initialized_broadcasts.write().await;
-                if seen.len() > 256 {
-                    seen.clear();
-                }
-                seen.insert(key);
+            if !ok {
+                state.playback_initialized_broadcasts.write().await.remove(&key);
             }
             let entry = LogEntry {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -807,10 +860,12 @@ async fn ensure_playback_session_initialized(
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
-            state.push_log(entry.clone()).await;
-            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
         }
         Err(err) => {
+            state.playback_initialized_broadcasts.write().await.remove(&key);
             let err_str = err.to_string();
             tracing::warn!("PlaybackAccessToken_Template failed for {login}: {err_str}");
             let entry = LogEntry {

@@ -12,6 +12,10 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Corrections
+- **Remplacement du `client_id` Console/TV par le `client_id` Web dans Spade, déduplication atomique de `PlaybackAccessToken_Template` & alerte sans campagne Drop** :
+  - Empêche strictement tout `client_id` TV/Console (`ue6666qo983tsx6so1t0vnawi233wa`, exclu des Drops par Twitch) d'être envoyé dans le payload ou les headers Spade `minute-watched` : force systématiquement le `client_id` Web officiel (`kimne78kx3ncx6brgo4mv6wki5h1ko`) cohérent avec `"platform": "web"` / `"player": "site"`, avec un message clair dans les Logs si un token TV/Console est détecté.
+  - Déduplication atomique avant appel réseau de `PlaybackAccessToken_Template` par `(channel, broadcast_id)` pour éviter deux appels consécutifs identiques sur le même live.
+  - Affichage d'un avertissement clair dans l'onglet **Drops** et dans les Logs (`Aucune campagne Drop active détectée sur <channel>`) lorsqu'une chaîne regardée n'a aucune campagne Drop active.
 - **Contournement `IntegrityCheckFailed` sur GraphQL Drops (`Client-Id` Android), variable `platform` sur `PlaybackAccessToken_Template` & anti-spam des logs d'erreurs** :
   - Passage de toutes les opérations GraphQL Drops (`ViewerDropsDashboard`, `Inventory`, `DropCampaignDetails`, `DropsHighlightService_AvailableDrops`, `DropsPage_ClaimDropRewards`) sur le `Client-Id` mobile Android Twitch (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) avec un `User-Agent` Android cohérent (sans headers Web `Origin`/`Referer`/`Client-Integrity`), complété par un fallback automatique global vers Android dès qu'une requête renvoie `failed integrity check` / `IntegrityCheckFailed`.
   - Ajout de la variable obligatoire `"platform": "web"` (avec `isLive`, `login`, `isVod`, `vodID`, `playerType`) dans `PlaybackAccessToken_Template` (requête persistée et fallback inline) avec vérification stricte de `value` + `signature` avant les heartbeats Spade.

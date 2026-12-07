@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Spade Drops `client_id` Console/TV Override, Atomic `PlaybackAccessToken_Template` Deduplication & No-Campaign Notice**:
+  - Never injects a TV/Console OAuth `client_id` (`ue6666qo983tsx6so1t0vnawi233wa`, excluded by Twitch from Drops) into Spade `minute-watched` payloads or headers: always enforces the official Twitch Web `client_id` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) consistent with `"platform": "web"` / `"player": "site"`, and logs an explicit notice when a TV/Console token is detected.
+  - Made `PlaybackAccessToken_Template` per-`(channel, broadcast_id)` deduplication atomic before awaiting network I/O so concurrent triggers never invoke it twice in a row for the same broadcast.
+  - Added a clear localized notice in the **Drops** tab and Logs whenever an actively watched slot has no active Drop campaign returned by `DropsHighlightService_AvailableDrops`.
 - **Drops GraphQL `IntegrityCheckFailed` Bypass (Android `Client-Id`), `PlaybackAccessToken_Template` `platform` Variable & Error Log Deduplication**:
   - Switched all Drops GraphQL operations (`ViewerDropsDashboard`, `Inventory`, `DropCampaignDetails`, `DropsHighlightService_AvailableDrops`, `DropsPage_ClaimDropRewards`) to Twitch's Android mobile `Client-Id` (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) paired with a matching Android Twitch `User-Agent` (without Web `Origin`/`Referer`/`Client-Integrity` headers), plus a global automatic single retry on Android whenever any non-Android GraphQL call returns `failed integrity check` / `IntegrityCheckFailed`.
   - Added the mandatory `"platform": "web"` variable (alongside `isLive`, `login`, `isVod`, `vodID`, `playerType`) to `PlaybackAccessToken_Template` (both persisted and inline fallback) and verified both `value` and `signature` before Spade `minute-watched` heartbeats.

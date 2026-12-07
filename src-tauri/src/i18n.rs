@@ -279,6 +279,17 @@ pub fn log_oauth_validated(
     }
 }
 
+pub fn log_auth_console_token_override(lang: Lang, client_id: &str, web_client_id: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Auth] TV/Console token detected ({client_id}) — using official Web client_id ({web_client_id}) for Spade Drops."
+        ),
+        Lang::Fr => format!(
+            "[Auth] Token TV/Console détecté ({client_id}) — utilisation du client_id Web officiel ({web_client_id}) pour Spade Drops."
+        ),
+    }
+}
+
 pub fn log_device_login(lang: Lang, user: &str, read: bool, edit: bool) -> String {
     match lang {
         Lang::En => format!("Signed in to Twitch via Device Code ({user}) — IRC read: {read}, edit: {edit}."),
@@ -524,6 +535,27 @@ pub fn log_drops_account_not_connected(
         Lang::Fr => format!(
             "[Drops] Liaison de compte requise pour « {campaign_name} » ({account_link_url})"
         ),
+    }
+}
+
+pub fn log_drops_no_campaign_on_channel(
+    lang: Lang,
+    channel_login: &str,
+    game_name: Option<&str>,
+) -> String {
+    match (lang, game_name.map(str::trim).filter(|s| !s.is_empty())) {
+        (Lang::En, Some(game)) => {
+            format!("[Drops] No active Drop campaign detected on {channel_login} ({game}).")
+        }
+        (Lang::En, None) => {
+            format!("[Drops] No active Drop campaign detected on {channel_login}.")
+        }
+        (Lang::Fr, Some(game)) => {
+            format!("[Drops] Aucune campagne Drop active détectée sur {channel_login} ({game}).")
+        }
+        (Lang::Fr, None) => {
+            format!("[Drops] Aucune campagne Drop active détectée sur {channel_login}.")
+        }
     }
 }
 

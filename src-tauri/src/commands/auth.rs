@@ -55,6 +55,33 @@ pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSe
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+    if client_id == crate::twitch::constants::CLIENT_ID_DEVICE_TV
+        || (client_id != crate::twitch::constants::CLIENT_ID_WEB
+            && client_id != crate::twitch::constants::CLIENT_ID_ANDROID)
+    {
+        let override_entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Drops,
+            channel_login: None,
+            message: i18n::log_auth_console_token_override(
+                lang,
+                &client_id,
+                crate::twitch::constants::CLIENT_ID_WEB,
+            ),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        };
+        state.push_log(override_entry.clone()).await;
+        emit_if_window_open(
+            app,
+            EVENT_LOG_ADDED,
+            LogAddedPayload {
+                entry: override_entry,
+            },
+        );
+    }
 }
 
 #[tauri::command]

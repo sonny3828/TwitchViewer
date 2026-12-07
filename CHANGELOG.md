@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-07
+
 ### Fixed
 - **In-App Updater Windows `'\\'` Shell error**: sanitized all Windows executable and temp paths (`clean_windows_path`, stripping `\\?\` / `\\?\UNC\` extended prefixes and redundant `\\`), verified target file presence on disk before launch, and replaced the fragile inline `cmd.exe /C "... \"...\" ..."` invocation (whose MSVCRT `\"` escaping caused Windows Shell `Cannot find '\\'`) with a clean temporary `.cmd` helper invoked via `cmd.exe /D /C call` receiving `%1`/`%2` paths safely across both Installed (NSIS/MSI) and Portable self-update flows.
 
@@ -85,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...v1.2.1

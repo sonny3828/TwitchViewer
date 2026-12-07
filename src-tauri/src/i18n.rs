@@ -1009,6 +1009,71 @@ pub fn log_debug_mode_toggled(lang: Lang, enabled: bool) -> String {
     }
 }
 
+pub fn log_auto_farm_started(lang: Lang, channel: &str, campaign: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops Auto-Farm] Started farming {channel} for \"{campaign}\"."),
+        Lang::Fr => format!("[Drops Auto-Farm] Farm démarré sur {channel} pour « {campaign} »."),
+    }
+}
+
+pub fn log_auto_farm_switched(
+    lang: Lang,
+    old_channel: &str,
+    new_channel: &str,
+    campaign: &str,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops Auto-Farm] {old_channel} went offline — auto-switched to {new_channel} for \"{campaign}\"."
+        ),
+        Lang::Fr => format!(
+            "[Drops Auto-Farm] {old_channel} hors ligne — bascule automatique vers {new_channel} pour « {campaign} »."
+        ),
+    }
+}
+
+pub fn log_auto_farm_waiting(lang: Lang, campaign: &str, prev_channel: Option<&str>) -> String {
+    match (lang, prev_channel) {
+        (Lang::En, Some(prev)) => format!(
+            "[Drops Auto-Farm] {prev} went offline and no other eligible channel is live for \"{campaign}\" — waiting for a live stream (retrying every 60s)."
+        ),
+        (Lang::En, None) => format!(
+            "[Drops Auto-Farm] No eligible channel is currently live for \"{campaign}\" — waiting for a live stream (retrying every 60s)."
+        ),
+        (Lang::Fr, Some(prev)) => format!(
+            "[Drops Auto-Farm] {prev} hors ligne et aucune autre chaîne compatible en direct pour « {campaign} » — en attente d'un live (nouvel essai toutes les 60 s)."
+        ),
+        (Lang::Fr, None) => format!(
+            "[Drops Auto-Farm] Aucune chaîne compatible en ligne pour « {campaign} » — en attente d'un live (nouvel essai toutes les 60 s)."
+        ),
+    }
+}
+
+pub fn log_auto_farm_completed(lang: Lang, campaign: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops Auto-Farm] All Drops for \"{campaign}\" are claimed (100%) — auto-farm stopped automatically."
+        ),
+        Lang::Fr => format!(
+            "[Drops Auto-Farm] Tous les Drops de « {campaign} » sont réclamés (100 %) — arrêt automatique."
+        ),
+    }
+}
+
+pub fn log_auto_farm_stopped(lang: Lang, campaign: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops Auto-Farm] Stopped farming \"{campaign}\"."),
+        Lang::Fr => format!("[Drops Auto-Farm] Farm arrêté pour « {campaign} »."),
+    }
+}
+
+pub fn err_campaign_not_found(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Drop campaign not found. Click Refresh Drops first.".to_string(),
+        Lang::Fr => "Campagne de Drops introuvable. Clique d'abord sur Actualiser les Drops.".to_string(),
+    }
+}
+
 // ---------- IRC NOTICE descriptions ----------
 
 pub fn describe_irc_notice(lang: Lang, msg_id: Option<&str>, fallback_msg: &str) -> String {

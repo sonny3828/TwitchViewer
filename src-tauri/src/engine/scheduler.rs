@@ -668,6 +668,7 @@ mod tests {
             start_at: None,
             end_at: None,
             allowed_channel_ids: ch_ids.into_iter().map(String::from).collect(),
+            allowed_channel_logins: Vec::new(),
             allow_is_enabled: true,
             is_account_connected: true,
             requires_account_link: false,

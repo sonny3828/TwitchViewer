@@ -664,3 +664,16 @@ pub async fn claim_drop_now(
     }
     Ok(claimed)
 }
+
+#[tauri::command]
+pub async fn start_campaign_auto_farm(
+    app: AppHandle,
+    campaign_id: String,
+) -> AppResult<crate::models::state::DropsAutoFarmState> {
+    crate::engine::start_campaign_auto_farm_internal(&app, &campaign_id).await
+}
+
+#[tauri::command]
+pub async fn stop_campaign_auto_farm(app: AppHandle) -> AppResult<()> {
+    crate::engine::stop_campaign_auto_farm_internal(&app, false).await
+}

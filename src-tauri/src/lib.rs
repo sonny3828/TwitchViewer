@@ -252,6 +252,8 @@ pub fn run() {
             commands::channels::refresh_all_channels_now,
             commands::channels::refresh_drops_now,
             commands::channels::claim_drop_now,
+            commands::channels::start_campaign_auto_farm,
+            commands::channels::stop_campaign_auto_farm,
             commands::radar::get_radar_snapshot,
             commands::radar::set_radar_enabled,
             commands::radar::update_radar_settings,

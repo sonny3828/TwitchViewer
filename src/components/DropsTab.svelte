@@ -6,7 +6,7 @@
   import type { DropProgressItem } from "../lib/types";
   import DropsConflictBanner from "./DropsConflictBanner.svelte";
 
-  type CampaignFilter = "all" | "in_progress" | "available" | "completed";
+  type CampaignFilter = "all" | "in_progress" | "linked" | "completed";
 
   interface GroupedDropCampaign {
     id: string;
@@ -18,6 +18,7 @@
     description: string | null;
     startAt: string | null;
     endAt: string | null;
+    isAccountConnected: boolean;
     requiresAccountLink: boolean;
     accountLinkUrl: string | null;
     allowIsEnabled: boolean;
@@ -29,6 +30,8 @@
     isCompleted: boolean;
     hasProgress: boolean;
     isFarming: boolean;
+    isAutoFarmTarget: boolean;
+    isAutoFarmWaiting: boolean;
     farmingChannels: string[];
     eligibleMonitoredChannels: string[];
     activeTier: DropProgressItem | null;
@@ -37,13 +40,17 @@
 
   let refreshing = $state(false);
   let claimingId = $state<string | null>(null);
+  let farmingBusyId = $state<string | null>(null);
+  let stoppingAutoFarm = $state(false);
   let filter = $state<CampaignFilter>("all");
   let searchQuery = $state("");
-  let expandedOverrides = $state<Record<string, boolean>>({});
+  // Strictly collapsed by default (`false` for every campaign until manually clicked)
+  let expandedMap = $state<Record<string, boolean>>({});
 
   const snapshot = $derived(appStore.snapshot);
   const drops = $derived(snapshot?.drops ?? []);
   const history = $derived(snapshot?.claimed_drops_history ?? []);
+  const autoFarm = $derived(snapshot?.drops_auto_farm ?? null);
 
   const watchedWithoutDrops = $derived.by(() => {
     if (!snapshot) return [] as { name: string; game: string | null }[];
@@ -96,7 +103,7 @@
     const grouped: GroupedDropCampaign[] = [];
 
     for (const [id, rawItems] of byKey.entries()) {
-      // Sort reward tiers ascending by required minutes (e.g. 10 min -> 30 min -> 60 min)
+      // Sort reward tiers ascending by required watch time (e.g. 10 min -> 30 min -> 60 min)
       const items = [...rawItems].sort((a, b) => {
         if (a.required_minutes !== b.required_minutes) {
           return a.required_minutes - b.required_minutes;
@@ -124,6 +131,7 @@
 
       let startAt: string | null = null;
       let endAt: string | null = null;
+      let isAccountConnected = false;
       let requiresAccountLink = false;
       let accountLinkUrl: string | null = null;
       let allowIsEnabled = false;
@@ -138,6 +146,9 @@
         }
         if (it.account_link_url && !accountLinkUrl) {
           accountLinkUrl = it.account_link_url;
+        }
+        if (it.is_account_connected) {
+          isAccountConnected = true;
         }
         if (it.requires_account_link) {
           requiresAccountLink = true;
@@ -164,9 +175,21 @@
         claimedCount > 0 || items.some((i) => i.current_minutes > 0);
       const activeTier = items.find((i) => !i.is_claimed) ?? null;
 
-      // Match actively watched channels farming this campaign
+      const isAutoFarmTarget = Boolean(
+        autoFarm?.campaign_id && autoFarm.campaign_id === id,
+      );
+      const isAutoFarmWaiting = Boolean(
+        isAutoFarmTarget && autoFarm?.waiting_for_live,
+      );
+
+      // Match actively watched channels farming this campaign (including temporary Auto-Farm channel)
       const farmingChannels: string[] = [];
       const eligibleMonitoredChannels: string[] = [];
+
+      if (isAutoFarmTarget && !isAutoFarmWaiting && autoFarm?.channel_display_name) {
+        farmingChannels.push(autoFarm.channel_display_name);
+      }
+
       for (const ch of configuredChannels) {
         const rt = runtimeMap[ch.channel_id];
         const isWatchedSlot = activeSlotLogins.has(ch.login.toLowerCase());
@@ -180,16 +203,24 @@
               first.campaign_name.toLowerCase());
 
         if (isWatchedSlot && rt?.is_live && rt.has_active_drops && matchesCampaign) {
-          farmingChannels.push(ch.display_name);
+          if (
+            !farmingChannels.some(
+              (n) => n.toLowerCase() === ch.display_name.toLowerCase(),
+            )
+          ) {
+            farmingChannels.push(ch.display_name);
+          }
         }
         if (allowedSet.size > 0 && allowedSet.has(ch.channel_id)) {
           eligibleMonitoredChannels.push(ch.display_name);
         }
       }
 
-      const isFarming = farmingChannels.length > 0 && !isCompleted;
+      const isFarming =
+        (farmingChannels.length > 0 || (isAutoFarmTarget && !isAutoFarmWaiting)) &&
+        !isCompleted;
 
-      // Global progress bar percentage across all campaign tiers
+      // Global progress percentage across campaign tiers
       let overallPercent = 0;
       if (isCompleted) {
         overallPercent = 100;
@@ -219,6 +250,7 @@
         description,
         startAt,
         endAt,
+        isAccountConnected,
         requiresAccountLink,
         accountLinkUrl,
         allowIsEnabled,
@@ -230,6 +262,8 @@
         isCompleted,
         hasProgress,
         isFarming,
+        isAutoFarmTarget,
+        isAutoFarmWaiting,
         farmingChannels,
         eligibleMonitoredChannels,
         activeTier,
@@ -237,14 +271,16 @@
       });
     }
 
-    // Order: farming -> ready to claim -> in progress -> available -> completed
+    // Order: active Auto-Farm -> farming -> ready to claim -> in progress -> linked/available -> completed
     grouped.sort((a, b) => {
       const rank = (c: GroupedDropCampaign): number => {
-        if (c.isFarming) return 0;
-        if (c.readyToClaimCount > 0) return 1;
-        if (c.hasProgress && !c.isCompleted) return 2;
-        if (!c.isCompleted) return 3;
-        return 4;
+        if (c.isAutoFarmTarget) return 0;
+        if (c.isFarming) return 1;
+        if (c.readyToClaimCount > 0) return 2;
+        if (c.hasProgress && !c.isCompleted) return 3;
+        if (!c.isCompleted && !c.requiresAccountLink) return 4;
+        if (!c.isCompleted) return 5;
+        return 6;
       };
       const diff = rank(a) - rank(b);
       if (diff !== 0) return diff;
@@ -256,21 +292,27 @@
 
   const filterCounts = $derived.by(() => {
     let inProgress = 0;
-    let available = 0;
+    let linked = 0;
     let completed = 0;
     for (const c of campaigns) {
       if (c.isCompleted) {
         completed++;
-      } else if (c.isFarming || c.hasProgress || c.readyToClaimCount > 0) {
+      } else if (
+        c.isAutoFarmTarget ||
+        c.isFarming ||
+        c.hasProgress ||
+        c.readyToClaimCount > 0
+      ) {
         inProgress++;
-      } else {
-        available++;
+      }
+      if (!c.requiresAccountLink) {
+        linked++;
       }
     }
     return {
       all: campaigns.length,
       inProgress,
-      available,
+      linked,
       completed,
     };
   });
@@ -281,14 +323,17 @@
       if (filter === "in_progress") {
         if (
           c.isCompleted ||
-          !(c.isFarming || c.hasProgress || c.readyToClaimCount > 0)
+          !(
+            c.isAutoFarmTarget ||
+            c.isFarming ||
+            c.hasProgress ||
+            c.readyToClaimCount > 0
+          )
         ) {
           return false;
         }
-      } else if (filter === "available") {
-        if (c.isCompleted || c.isFarming || c.hasProgress || c.readyToClaimCount > 0) {
-          return false;
-        }
+      } else if (filter === "linked") {
+        if (c.requiresAccountLink) return false;
       } else if (filter === "completed") {
         if (!c.isCompleted) return false;
       }
@@ -301,25 +346,21 @@
     });
   });
 
-  function isCampaignExpanded(c: GroupedDropCampaign): boolean {
-    if (c.id in expandedOverrides) {
-      return expandedOverrides[c.id];
-    }
-    // Active / in-progress / available campaigns expanded by default; 100% completed collapsed
-    return !c.isCompleted;
+  function isCampaignExpanded(id: string): boolean {
+    return Boolean(expandedMap[id]);
   }
 
-  function toggleCampaign(c: GroupedDropCampaign) {
-    expandedOverrides = {
-      ...expandedOverrides,
-      [c.id]: !isCampaignExpanded(c),
+  function toggleCampaign(id: string) {
+    expandedMap = {
+      ...expandedMap,
+      [id]: !expandedMap[id],
     };
   }
 
-  function handleHeaderKeydown(e: KeyboardEvent, c: GroupedDropCampaign) {
+  function handleHeaderKeydown(e: KeyboardEvent, id: string) {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      toggleCampaign(c);
+      toggleCampaign(id);
     }
   }
 
@@ -346,6 +387,43 @@
       appStore.setError(e);
     } finally {
       claimingId = null;
+    }
+  }
+
+  async function startFarm(campaign: GroupedDropCampaign, e: MouseEvent) {
+    e.stopPropagation();
+    farmingBusyId = campaign.id;
+    try {
+      const res = await api.startCampaignAutoFarm(campaign.id);
+      if (res.waiting_for_live || !res.channel_display_name) {
+        appStore.notify(
+          t("drops.autofarm.toast_waiting", { campaign: campaign.name }),
+        );
+      } else {
+        appStore.notify(
+          t("drops.autofarm.toast_started", {
+            channel: res.channel_display_name,
+            campaign: campaign.name,
+          }),
+        );
+      }
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      farmingBusyId = null;
+    }
+  }
+
+  async function stopFarm(e?: MouseEvent) {
+    e?.stopPropagation();
+    stoppingAutoFarm = true;
+    try {
+      await api.stopCampaignAutoFarm();
+      appStore.notify(t("drops.autofarm.toast_stopped"));
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      stoppingAutoFarm = false;
     }
   }
 
@@ -430,9 +508,45 @@
     </div>
   </div>
 
+  {#if autoFarm?.campaign_id}
+    <div
+      class="autofarm-banner"
+      class:is-waiting={autoFarm.waiting_for_live}
+      role="status"
+    >
+      <div class="autofarm-banner-text">
+        <span
+          class="live-dot"
+          class:waiting-dot={autoFarm.waiting_for_live}
+        ></span>
+        <span>
+          {#if autoFarm.waiting_for_live || !autoFarm.channel_display_name}
+            {t("drops.autofarm.banner_waiting", {
+              campaign: autoFarm.campaign_name ?? autoFarm.campaign_id,
+            })}
+          {:else}
+            {t("drops.autofarm.banner_active", {
+              campaign: autoFarm.campaign_name ?? autoFarm.campaign_id,
+              channel: autoFarm.channel_display_name,
+            })}
+          {/if}
+        </span>
+      </div>
+      <button
+        class="stop-btn"
+        type="button"
+        disabled={stoppingAutoFarm}
+        title={t("drops.autofarm.btn_stop_tip")}
+        onclick={() => stopFarm()}
+      >
+        {t("drops.autofarm.btn_stop")}
+      </button>
+    </div>
+  {/if}
+
   <DropsConflictBanner />
 
-  {#if watchedWithoutDrops.length > 0}
+  {#if watchedWithoutDrops.length > 0 && !autoFarm?.campaign_id}
     <div class="no-drops-notice" role="status">
       <span class="notice-dot"></span>
       <span>
@@ -467,10 +581,10 @@
           {t("drops.filter.in_progress", { count: filterCounts.inProgress })}
         </button>
         <button
-          class:active={filter === "available"}
-          onclick={() => (filter = "available")}
+          class:active={filter === "linked"}
+          onclick={() => (filter = "linked")}
         >
-          {t("drops.filter.available", { count: filterCounts.available })}
+          {t("drops.filter.linked", { count: filterCounts.linked })}
         </button>
         <button
           class:active={filter === "completed"}
@@ -489,10 +603,12 @@
   {:else}
     <div class="campaigns-list">
       {#each filteredCampaigns as campaign (campaign.id)}
-        {@const expanded = isCampaignExpanded(campaign)}
+        {@const expanded = isCampaignExpanded(campaign.id)}
+        {@const showCompactBar =
+          campaign.hasProgress || campaign.isFarming || campaign.isCompleted}
         <article
           class="campaign-card"
-          class:is-farming={campaign.isFarming}
+          class:is-farming={campaign.isFarming || campaign.isAutoFarmTarget}
           class:is-completed={campaign.isCompleted}
         >
           <div
@@ -501,8 +617,8 @@
             tabindex="0"
             aria-expanded={expanded}
             title={t("drops.campaign.toggle_tip")}
-            onclick={() => toggleCampaign(campaign)}
-            onkeydown={(e) => handleHeaderKeydown(e, campaign)}
+            onclick={() => toggleCampaign(campaign.id)}
+            onkeydown={(e) => handleHeaderKeydown(e, campaign.id)}
           >
             <div class="campaign-header-top">
               <div class="campaign-thumb-wrap">
@@ -527,10 +643,15 @@
                       <span class="badge badge-completed">
                         {t("drops.badge.completed")}
                       </span>
+                    {:else if campaign.isAutoFarmWaiting}
+                      <span class="badge badge-waiting">
+                        <span class="live-dot waiting-dot"></span>
+                        {t("drops.autofarm.badge_waiting")}
+                      </span>
                     {:else if campaign.isFarming}
                       <span class="badge badge-farming">
                         <span class="live-dot"></span>
-                        {t("drops.badge.farming")}
+                        {t("drops.autofarm.badge_farming")}
                       </span>
                     {/if}
                     {#if campaign.readyToClaimCount > 0}
@@ -580,28 +701,48 @@
                     total: campaign.totalCount,
                   })}
                 </div>
-                {#if !campaign.isCompleted && campaign.activeTier}
-                  <div class="active-tier-mini">
-                    {t("drops.campaign.active_tier", {
-                      cur: campaign.activeTier.current_minutes,
-                      req: campaign.activeTier.required_minutes,
-                    })}
+                {#if showCompactBar}
+                  <div class="mini-progress">
+                    <div class="bar-track mini-track">
+                      <div
+                        class="bar-fill"
+                        class:completed={campaign.isCompleted}
+                        style:width="{campaign.overallPercent}%"
+                      ></div>
+                    </div>
+                    <span class="mini-pct">{campaign.overallPercent}%</span>
                   </div>
                 {/if}
               </div>
 
-              <span class="chevron" class:open={expanded} aria-hidden="true">▸</span>
-            </div>
-
-            <div class="campaign-progress-row">
-              <div class="bar-track compact">
-                <div
-                  class="bar-fill"
-                  class:completed={campaign.isCompleted}
-                  style:width="{campaign.overallPercent}%"
-                ></div>
+              <div class="campaign-action-col">
+                {#if campaign.isAutoFarmTarget}
+                  <button
+                    class="stop-btn"
+                    type="button"
+                    disabled={stoppingAutoFarm}
+                    title={t("drops.autofarm.btn_stop_tip")}
+                    onclick={(e) => stopFarm(e)}
+                  >
+                    {t("drops.autofarm.btn_stop")}
+                  </button>
+                {:else if !campaign.isCompleted}
+                  <button
+                    class="farm-btn"
+                    type="button"
+                    disabled={!snapshot?.auth.authenticated ||
+                      farmingBusyId === campaign.id}
+                    title={t("drops.autofarm.btn_farm_tip")}
+                    onclick={(e) => startFarm(campaign, e)}
+                  >
+                    {farmingBusyId === campaign.id
+                      ? t("drops.autofarm.btn_starting")
+                      : t("drops.autofarm.btn_farm")}
+                  </button>
+                {/if}
               </div>
-              <span class="overall-pct">{campaign.overallPercent}%</span>
+
+              <span class="chevron" class:open={expanded} aria-hidden="true">▸</span>
             </div>
           </div>
 
@@ -774,7 +915,7 @@
   .drops-tab {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     height: 100%;
     overflow-y: auto;
     padding-right: 2px;
@@ -802,6 +943,32 @@
     gap: 8px;
   }
 
+  .autofarm-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(145, 70, 255, 0.14);
+    border: 1px solid rgba(145, 70, 255, 0.45);
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .autofarm-banner.is-waiting {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+
+  .autofarm-banner-text {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .toolbar {
     display: flex;
     align-items: center;
@@ -813,7 +980,7 @@
   .search-input {
     min-width: 220px;
     flex: 1;
-    max-width: 340px;
+    max-width: 360px;
     font-size: 12px;
     padding: 6px 10px;
   }
@@ -838,7 +1005,7 @@
   .campaigns-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
 
   .campaign-card {
@@ -849,25 +1016,22 @@
   }
 
   .campaign-card.is-farming {
-    border-color: rgba(145, 70, 255, 0.45);
+    border-color: rgba(145, 70, 255, 0.48);
   }
 
   .campaign-card.is-completed {
-    opacity: 0.9;
+    opacity: 0.85;
   }
 
   .campaign-header {
-    padding: 12px 14px;
+    padding: 9px 12px;
     cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
     user-select: none;
     transition: background 0.12s ease;
   }
 
   .campaign-header:hover {
-    background: rgba(255, 255, 255, 0.02);
+    background: rgba(255, 255, 255, 0.025);
   }
 
   .campaign-header:focus-visible {
@@ -878,7 +1042,7 @@
   .campaign-header-top {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
   }
 
   .campaign-thumb-wrap {
@@ -887,8 +1051,8 @@
 
   .campaign-thumb,
   .campaign-thumb-fallback {
-    width: 44px;
-    height: 44px;
+    width: 38px;
+    height: 38px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--bg);
@@ -903,7 +1067,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     color: var(--text-muted);
   }
@@ -913,18 +1077,18 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
 
   .campaign-title-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     flex-wrap: wrap;
   }
 
   .campaign-title {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
     margin: 0;
   }
@@ -932,19 +1096,19 @@
   .campaign-badges {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: wrap;
   }
 
   .badge {
     font-size: 10px;
     font-weight: 700;
-    padding: 2px 7px;
+    padding: 1px 7px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    line-height: 1.3;
+    line-height: 1.4;
   }
 
   .badge-farming {
@@ -953,12 +1117,22 @@
     color: #e9d5ff;
   }
 
+  .badge-waiting {
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+  }
+
   .live-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: #4ade80;
     flex-shrink: 0;
+  }
+
+  .live-dot.waiting-dot {
+    background: #f59e0b;
   }
 
   .badge-ready {
@@ -987,9 +1161,9 @@
   .campaign-sub-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: wrap;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-muted);
   }
 
@@ -1011,21 +1185,68 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 2px;
+    gap: 4px;
     flex-shrink: 0;
-    text-align: right;
+    min-width: 96px;
   }
 
   .claimed-ratio {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--text);
   }
 
-  .active-tier-mini {
-    font-size: 11px;
-    color: var(--text-muted);
+  .mini-progress {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 110px;
+  }
+
+  .mini-track {
+    height: 4px;
+  }
+
+  .mini-pct {
+    font-size: 10.5px;
     font-family: Consolas, monospace;
+    color: var(--text-muted);
+    min-width: 28px;
+    text-align: right;
+  }
+
+  .campaign-action-col {
+    flex-shrink: 0;
+  }
+
+  .farm-btn {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 6px;
+    border: 1px solid rgba(145, 70, 255, 0.55);
+    background: rgba(145, 70, 255, 0.18);
+    color: #e9d5ff;
+  }
+
+  .farm-btn:hover:not(:disabled) {
+    background: rgba(145, 70, 255, 0.32);
+    color: #fff;
+  }
+
+  .stop-btn {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 6px;
+    border: 1px solid rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.18);
+    color: #fecaca;
+  }
+
+  .stop-btn:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.32);
+    color: #fff;
   }
 
   .chevron {
@@ -1040,20 +1261,6 @@
 
   .chevron.open {
     transform: rotate(90deg);
-  }
-
-  .campaign-progress-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .overall-pct {
-    font-size: 11px;
-    font-family: Consolas, monospace;
-    color: var(--text-muted);
-    min-width: 32px;
-    text-align: right;
   }
 
   .campaign-body {
@@ -1096,7 +1303,7 @@
 
   .items-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
     gap: 8px;
   }
 
@@ -1260,10 +1467,6 @@
     background: var(--bg);
     border-radius: 4px;
     overflow: hidden;
-  }
-
-  .bar-track.compact {
-    height: 5px;
   }
 
   .bar-fill {

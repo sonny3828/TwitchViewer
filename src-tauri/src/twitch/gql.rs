@@ -171,6 +171,8 @@ pub struct DropProgressItem {
     #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
     #[serde(default)]
+    pub allowed_channel_logins: Vec<String>,
+    #[serde(default)]
     pub allow_is_enabled: bool,
     /// True when Twitch explicitly reports the user's external game account as connected.
     #[serde(default)]
@@ -201,11 +203,27 @@ pub struct ActiveDropCampaign {
     #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
     #[serde(default)]
+    pub allowed_channel_logins: Vec<String>,
+    #[serde(default)]
     pub allow_is_enabled: bool,
     #[serde(default)]
     pub is_account_connected: bool,
     #[serde(default)]
     pub requires_account_link: bool,
+}
+
+/// A verified live Twitch channel candidate eligible for a Drops campaign Auto-Farm slot.
+#[derive(Debug, Clone)]
+pub struct DropsLiveCandidate {
+    pub channel_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub broadcast_id: String,
+    pub game_id: Option<String>,
+    pub game_name: Option<String>,
+    pub title: Option<String>,
+    pub viewer_count: u64,
+    pub has_drops_tag: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1175,6 +1193,395 @@ impl TwitchGqlClient {
 
         let wrapped = Value::Array(vec![camp_val.clone()]);
         parse_drop_campaigns(&wrapped, None, false, "DropCampaignDetails")
+    }
+
+    /// Fetches `DropCampaignDetails` for many active campaigns in fast batched HTTP/2 POSTs
+    /// (up to 20 campaigns per request), falling back to inline batch queries if persisted hashes
+    /// are rejected.
+    pub async fn fetch_drop_campaign_details_batch(
+        &self,
+        session: &StoredSession,
+        campaign_ids: &[String],
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        if campaign_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let login_lower = session.login.to_lowercase();
+        let inline_query = r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
+            user(login: $channelLogin) {
+                dropCampaign(id: $dropID) {
+                    id
+                    name
+                    description
+                    status
+                    startAt
+                    endAt
+                    accountLinkURL
+                    imageURL
+                    self {
+                        isAccountConnected
+                    }
+                    game {
+                        id
+                        name
+                        displayName
+                    }
+                    allow {
+                        isEnabled
+                        channels {
+                            id
+                            name
+                            displayName
+                        }
+                    }
+                    timeBasedDrops {
+                        id
+                        name
+                        startAt
+                        endAt
+                        requiredMinutesWatched
+                        benefitEdges {
+                            benefit {
+                                id
+                                name
+                                imageAssetURL
+                            }
+                        }
+                        self {
+                            currentMinutesWatched
+                            dropInstanceID
+                            isClaimed
+                            hasPreconditionsMet
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let mut all_campaigns = Vec::new();
+        let mut all_drops = Vec::new();
+
+        for chunk in campaign_ids.chunks(20) {
+            let persisted_ops: Vec<Value> = chunk
+                .iter()
+                .map(|cid| {
+                    json!({
+                        "operationName": "DropCampaignDetails",
+                        "variables": {
+                            "dropID": cid,
+                            "channelLogin": login_lower
+                        },
+                        "extensions": {
+                            "persistedQuery": {
+                                "version": 1,
+                                "sha256Hash": HASH_DROPS_CAMPAIGN_DETAILS
+                            }
+                        }
+                    })
+                })
+                .collect();
+
+            let mut responses = match self
+                .post_drops_batch(session, &persisted_ops, "DropCampaignDetails")
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => Vec::new(),
+            };
+
+            let needs_inline = responses.len() != chunk.len()
+                || responses.iter().any(is_persisted_query_rejected);
+
+            if needs_inline {
+                let inline_ops: Vec<Value> = chunk
+                    .iter()
+                    .map(|cid| {
+                        json!({
+                            "operationName": "DropCampaignDetails",
+                            "query": inline_query,
+                            "variables": {
+                                "dropID": cid,
+                                "channelLogin": login_lower
+                            }
+                        })
+                    })
+                    .collect();
+                if let Ok(inline_res) = self
+                    .post_drops_batch(session, &inline_ops, "DropCampaignDetails")
+                    .await
+                {
+                    responses = inline_res;
+                }
+            }
+
+            let mut raw_camps = Vec::new();
+            for item in responses {
+                if let Some(camp_val) = item
+                    .pointer("/data/user/dropCampaign")
+                    .filter(|v| !v.is_null())
+                {
+                    raw_camps.push(camp_val.clone());
+                }
+            }
+
+            if !raw_camps.is_empty() {
+                let wrapped = Value::Array(raw_camps);
+                if let Ok((camps, drops)) =
+                    parse_drop_campaigns(&wrapped, None, true, "DropCampaignDetails")
+                {
+                    all_campaigns.extend(camps);
+                    all_drops.extend(drops);
+                }
+            }
+        }
+
+        Ok((all_campaigns, all_drops))
+    }
+
+    /// Finds live Twitch streams eligible for a Drops campaign, sorted by suitability and viewers.
+    /// - When `allowed_logins` / `allowed_ids` are non-empty (restricted campaign), checks which of
+    ///   those specific channels are currently live via batched GraphQL.
+    /// - Otherwise queries live streams in the campaign's game category filtered by Twitch's
+    ///   `DropsEnabled` tag (`c2542d6d-cd10-4532-919b-3d19f30a768b`), falling back to category
+    ///   streams if tag filtering yields empty results.
+    pub async fn fetch_live_channels_for_drops_campaign(
+        &self,
+        session: &StoredSession,
+        allowed_logins: &[String],
+        allowed_ids: &[String],
+        game_id: Option<&str>,
+        game_name: Option<&str>,
+        exclude_logins: &[String],
+    ) -> AppResult<Vec<DropsLiveCandidate>> {
+        let excluded: HashSet<String> = exclude_logins
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        // 1. Restricted campaign (`allow.channels` non-empty)
+        if !allowed_logins.is_empty() || !allowed_ids.is_empty() {
+            let mut candidates: Vec<DropsLiveCandidate> = Vec::new();
+            let mut seen_ids: HashSet<String> = HashSet::new();
+
+            if !allowed_logins.is_empty() {
+                let query_by_login = r#"query($login: String!) {
+                    user(login: $login) {
+                        id
+                        login
+                        displayName
+                        stream {
+                            id
+                            title
+                            viewersCount
+                            type
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
+                    }
+                }"#;
+                let filtered: Vec<String> = allowed_logins
+                    .iter()
+                    .map(|l| l.trim().to_lowercase())
+                    .filter(|l| !l.is_empty() && !excluded.contains(l))
+                    .take(90)
+                    .collect();
+
+                for chunk in filtered.chunks(GQL_MAX_BATCH_SIZE) {
+                    let ops: Vec<Value> = chunk
+                        .iter()
+                        .map(|login| {
+                            json!({
+                                "query": query_by_login,
+                                "variables": { "login": login }
+                            })
+                        })
+                        .collect();
+                    if let Ok(responses) = self.post_batch(session, &ops).await {
+                        for resp in responses {
+                            if let Some(cand) = parse_user_live_candidate(&resp, &excluded) {
+                                if seen_ids.insert(cand.channel_id.clone()) {
+                                    candidates.push(cand);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let query_by_id = r#"query($id: ID!) {
+                    user(id: $id) {
+                        id
+                        login
+                        displayName
+                        stream {
+                            id
+                            title
+                            viewersCount
+                            type
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
+                    }
+                }"#;
+                let limited: Vec<&String> = allowed_ids.iter().take(90).collect();
+                for chunk in limited.chunks(GQL_MAX_BATCH_SIZE) {
+                    let ops: Vec<Value> = chunk
+                        .iter()
+                        .map(|id| {
+                            json!({
+                                "query": query_by_id,
+                                "variables": { "id": id }
+                            })
+                        })
+                        .collect();
+                    if let Ok(responses) = self.post_batch(session, &ops).await {
+                        for resp in responses {
+                            if let Some(cand) = parse_user_live_candidate(&resp, &excluded) {
+                                if seen_ids.insert(cand.channel_id.clone()) {
+                                    candidates.push(cand);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            candidates.sort_by(|a, b| {
+                let a_game_match = game_id
+                    .map(|gid| a.game_id.as_deref() == Some(gid))
+                    .unwrap_or(true);
+                let b_game_match = game_id
+                    .map(|gid| b.game_id.as_deref() == Some(gid))
+                    .unwrap_or(true);
+                b_game_match
+                    .cmp(&a_game_match)
+                    .then_with(|| b.has_drops_tag.cmp(&a.has_drops_tag))
+                    .then_with(|| b.viewer_count.cmp(&a.viewer_count))
+            });
+            return Ok(candidates);
+        }
+
+        // 2. Open category campaign -> query live streams in the game category with DropsEnabled tag
+        const DROPS_ENABLED_TAG_ID: &str = "c2542d6d-cd10-4532-919b-3d19f30a768b";
+
+        let game_query_by_name = r#"query DirectoryPage_Game($name: String!, $tags: [ID!]) {
+            game(name: $name) {
+                id
+                displayName
+                streams(first: 30, options: { sort: VIEWER_COUNT, tags: $tags }) {
+                    edges {
+                        node {
+                            id
+                            title
+                            viewersCount
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                            }
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let game_query_by_id = r#"query DirectoryPage_GameById($id: ID!, $tags: [ID!]) {
+            game(id: $id) {
+                id
+                displayName
+                streams(first: 30, options: { sort: VIEWER_COUNT, tags: $tags }) {
+                    edges {
+                        node {
+                            id
+                            title
+                            viewersCount
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                            }
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let mut candidates: Vec<DropsLiveCandidate> = Vec::new();
+        for use_tag_filter in [true, false] {
+            let tags_val = if use_tag_filter {
+                json!([DROPS_ENABLED_TAG_ID])
+            } else {
+                Value::Null
+            };
+
+            let payload_opt = if let Some(gname) = game_name.filter(|s| !s.trim().is_empty()) {
+                Some(json!({
+                    "query": game_query_by_name,
+                    "variables": { "name": gname, "tags": tags_val }
+                }))
+            } else if let Some(gid) = game_id.filter(|s| !s.trim().is_empty()) {
+                Some(json!({
+                    "query": game_query_by_id,
+                    "variables": { "id": gid, "tags": tags_val }
+                }))
+            } else {
+                None
+            };
+
+            let Some(payload) = payload_opt else {
+                break;
+            };
+
+            if let Ok(data) = self.send_public_with_backoff(&payload).await {
+                let mut found = parse_directory_drops_candidates(&data, &excluded, use_tag_filter);
+                if found.is_empty() && game_name.is_some() && game_id.is_some() {
+                    let by_id_payload = json!({
+                        "query": game_query_by_id,
+                        "variables": { "id": game_id.unwrap(), "tags": tags_val }
+                    });
+                    if let Ok(id_data) = self.send_public_with_backoff(&by_id_payload).await {
+                        found =
+                            parse_directory_drops_candidates(&id_data, &excluded, use_tag_filter);
+                    }
+                }
+                if !found.is_empty() {
+                    candidates = found;
+                    break;
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| {
+            b.has_drops_tag
+                .cmp(&a.has_drops_tag)
+                .then_with(|| b.viewer_count.cmp(&a.viewer_count))
+        });
+        Ok(candidates)
     }
 
     /// Queries `DropsHighlightService_AvailableDrops` (`channel(id: $channelID).viewerDropCampaigns`)
@@ -2689,6 +3096,140 @@ pub fn compute_requires_account_link(
         && !any_drop_progressed_or_claimed
 }
 
+fn parse_user_live_candidate(
+    resp: &Value,
+    excluded: &HashSet<String>,
+) -> Option<DropsLiveCandidate> {
+    let user = resp.pointer("/data/user").filter(|u| !u.is_null())?;
+    let channel_id = str_field(user, "id")?;
+    let login = str_field(user, "login")?.to_lowercase();
+    if login.is_empty() || excluded.contains(&login) {
+        return None;
+    }
+    let display_name = str_field(user, "displayName").unwrap_or_else(|| login.clone());
+    let stream = user.get("stream").filter(|s| !s.is_null())?;
+    let stream_type = str_field(stream, "type").unwrap_or_default();
+    if !stream_type.is_empty() && !stream_type.eq_ignore_ascii_case("live") {
+        return None;
+    }
+    let broadcast_id = str_field(stream, "id")?;
+    let title = str_field(stream, "title");
+    let viewer_count = stream
+        .get("viewersCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let game_id = stream
+        .pointer("/game/id")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .filter(|s| !s.is_empty() && s != "0");
+    let game_name = stream
+        .pointer("/game/displayName")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .filter(|s| !s.is_empty());
+    let has_drops_tag = stream
+        .get("freeformTags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter().any(|t| {
+                t.get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| n.to_lowercase().contains("drop"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    Some(DropsLiveCandidate {
+        channel_id,
+        login,
+        display_name,
+        broadcast_id,
+        game_id,
+        game_name,
+        title,
+        viewer_count,
+        has_drops_tag,
+    })
+}
+
+fn parse_directory_drops_candidates(
+    data: &Value,
+    excluded: &HashSet<String>,
+    tag_filtered: bool,
+) -> Vec<DropsLiveCandidate> {
+    let edges = data
+        .pointer("/data/game/streams/edges")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for edge in edges {
+        let Some(node) = edge.get("node").filter(|n| !n.is_null()) else {
+            continue;
+        };
+        let Some(broadcast_id) = str_field(node, "id") else {
+            continue;
+        };
+        let Some(broadcaster) = node.get("broadcaster").filter(|b| !b.is_null()) else {
+            continue;
+        };
+        let Some(channel_id) = str_field(broadcaster, "id") else {
+            continue;
+        };
+        let Some(login) = str_field(broadcaster, "login").map(|s| s.to_lowercase()) else {
+            continue;
+        };
+        if login.is_empty() || excluded.contains(&login) || !seen.insert(channel_id.clone()) {
+            continue;
+        }
+        let display_name = str_field(broadcaster, "displayName").unwrap_or_else(|| login.clone());
+        let title = str_field(node, "title");
+        let viewer_count = node
+            .get("viewersCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let game_id = node
+            .pointer("/game/id")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .filter(|s| !s.is_empty() && s != "0");
+        let game_name = node
+            .pointer("/game/displayName")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .filter(|s| !s.is_empty());
+        let freeform_drops = node
+            .get("freeformTags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter().any(|t| {
+                    t.get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| n.to_lowercase().contains("drop"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+
+        out.push(DropsLiveCandidate {
+            channel_id,
+            login,
+            display_name,
+            broadcast_id,
+            game_id,
+            game_name,
+            title,
+            viewer_count,
+            has_drops_tag: tag_filtered || freeform_drops,
+        });
+    }
+    out
+}
+
 fn parse_drop_campaigns(
     campaigns_val: &Value,
     extra_channel_id: Option<&str>,
@@ -2751,6 +3292,23 @@ fn parse_drop_campaigns(
                     .collect()
             })
             .unwrap_or_default();
+        let allowed_channel_logins: Vec<String> = camp
+            .allow
+            .as_ref()
+            .and_then(|a| a.channels.as_ref())
+            .map(|channels| {
+                let mut out = Vec::new();
+                for c in channels {
+                    if let Some(name) = non_empty(c.name.clone()) {
+                        let lower = name.to_lowercase();
+                        if !out.contains(&lower) {
+                            out.push(lower);
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
 
         if let Some(extra_id) = extra_channel_id.filter(|s| !s.is_empty()) {
             if !allowed_channel_ids.iter().any(|id| id == extra_id) {
@@ -2784,6 +3342,7 @@ fn parse_drop_campaigns(
             start_at,
             end_at,
             allowed_channel_ids: allowed_channel_ids.clone(),
+            allowed_channel_logins: allowed_channel_logins.clone(),
             allow_is_enabled,
             is_account_connected,
             requires_account_link,
@@ -2840,6 +3399,7 @@ fn parse_drop_campaigns(
                 start_at: drop_start,
                 end_at: drop_end,
                 allowed_channel_ids: allowed_channel_ids.clone(),
+                allowed_channel_logins: allowed_channel_logins.clone(),
                 allow_is_enabled,
                 is_account_connected,
                 requires_account_link,
@@ -2915,6 +3475,15 @@ pub fn merge_drop_progress_items(
                     existing.allowed_channel_ids.push(ch_id);
                 }
             }
+            for ch_login in item.allowed_channel_logins {
+                if !existing
+                    .allowed_channel_logins
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&ch_login))
+                {
+                    existing.allowed_channel_logins.push(ch_login);
+                }
+            }
         } else {
             merged.insert(key, item);
         }
@@ -2926,23 +3495,10 @@ pub fn merge_drop_progress_items(
     for item in channel_drops {
         upsert(item);
     }
+    // Include ALL active Twitch Drop campaigns from ViewerDropsDashboard (not only monitored games)
+    let _ = (monitored_channel_ids, monitored_game_ids);
     for item in dashboard_drops {
-        let matches_channel = item
-            .allowed_channel_ids
-            .iter()
-            .any(|id| monitored_channel_ids.contains(id));
-        let matches_game = item
-            .game_id
-            .as_ref()
-            .map(|gid| monitored_game_ids.contains(gid))
-            .unwrap_or(false);
-        let is_global_badge = item.game_id.is_none()
-            && (!item.allow_is_enabled || item.allowed_channel_ids.is_empty() || matches_channel);
-        let already_started = item.current_minutes > 0 || item.drop_instance_id.is_some();
-
-        if already_started || matches_channel || matches_game || is_global_badge {
-            upsert(item);
-        }
+        upsert(item);
     }
 
     let mut list: Vec<DropProgressItem> = merged.into_values().collect();
@@ -3180,6 +3736,7 @@ mod tests {
             start_at: None,
             end_at: None,
             allowed_channel_ids: vec![],
+            allowed_channel_logins: vec![],
             allow_is_enabled: false,
             is_account_connected: true,
             requires_account_link: false,
@@ -3202,6 +3759,7 @@ mod tests {
             start_at: None,
             end_at: None,
             allowed_channel_ids: vec!["ch-1".into()],
+            allowed_channel_logins: vec!["streamer1".into()],
             allow_is_enabled: false,
             is_account_connected: true,
             requires_account_link: false,
@@ -3224,6 +3782,7 @@ mod tests {
             start_at: None,
             end_at: None,
             allowed_channel_ids: vec![],
+            allowed_channel_logins: vec![],
             allow_is_enabled: false,
             is_account_connected: false,
             requires_account_link: false,
@@ -3240,12 +3799,13 @@ mod tests {
             &monitored_games,
         );
 
-        assert_eq!(merged.len(), 1);
+        assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].drop_id, "d1");
         assert_eq!(merged[0].current_minutes, 15);
         assert_eq!(merged[0].drop_instance_id.as_deref(), Some("inst-1"));
         assert_eq!(merged[0].image_url.as_deref(), Some("https://img/badge.png"));
         assert_eq!(merged[0].allowed_channel_ids, vec!["ch-1".to_string()]);
+        assert_eq!(merged[1].drop_id, "d-other");
     }
 
     #[test]

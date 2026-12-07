@@ -26,6 +26,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
     let slot_2 = state.slot_2.read().await.clone();
     let drops_conflict = *state.drops_conflict.read().await;
     let selected_drops_channel = state.selected_drops_channel.read().await.clone();
+    let drops_auto_farm = state.auto_farm.read().await.clone();
     let channels_runtime = state.channels_runtime.read().await.clone();
     let drops = state.drops.read().await.clone();
     let claimed_drops_history = state.cache.read().await.claimed_drops_history.clone();
@@ -49,6 +50,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
         slot_2,
         drops_conflict,
         selected_drops_channel,
+        drops_auto_farm,
         channels_runtime,
         drops,
         claimed_drops_history,

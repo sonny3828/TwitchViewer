@@ -375,6 +375,7 @@ export interface DropProgressItem {
   start_at: string | null;
   end_at: string | null;
   allowed_channel_ids: string[];
+  allowed_channel_logins?: string[];
   allow_is_enabled: boolean;
   is_account_connected: boolean;
   requires_account_link: boolean;
@@ -430,6 +431,17 @@ export interface MemoryMetrics {
   private_bytes_mb: number;
 }
 
+export interface DropsAutoFarmState {
+  campaign_id: string | null;
+  campaign_name: string | null;
+  game_name: string | null;
+  channel_id: string | null;
+  channel_login: string | null;
+  channel_display_name: string | null;
+  is_temporary_channel: boolean;
+  waiting_for_live: boolean;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
   resolved_language: ResolvedLanguage;
@@ -441,6 +453,7 @@ export interface AppSnapshot {
   slot_2: string | null;
   drops_conflict: boolean;
   selected_drops_channel: string | null;
+  drops_auto_farm: DropsAutoFarmState;
   channels_runtime: Record<string, ChannelRuntimeState>;
   drops: DropProgressItem[];
   claimed_drops_history: ClaimedDropRecord[];

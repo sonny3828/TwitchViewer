@@ -8,6 +8,7 @@ import type {
   DevicePollResult,
   DiscordTestResult,
   DiscordWebhookConfig,
+  DropsAutoFarmState,
   GiveawayConfig,
   LanguageSetting,
   LogEntry,
@@ -106,6 +107,9 @@ export const api = {
   refreshDropsNow: () => invoke<number>("refresh_drops_now"),
   claimDropNow: (dropInstanceId: string) =>
     invoke<boolean>("claim_drop_now", { dropInstanceId }),
+  startCampaignAutoFarm: (campaignId: string) =>
+    invoke<DropsAutoFarmState>("start_campaign_auto_farm", { campaignId }),
+  stopCampaignAutoFarm: () => invoke<void>("stop_campaign_auto_farm"),
 
   // Giveaways Radar (Anonymous sharded IRC + Public GQL)
   getRadarSnapshot: () => invoke<RadarSnapshot>("get_radar_snapshot"),

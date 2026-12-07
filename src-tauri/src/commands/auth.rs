@@ -198,6 +198,7 @@ pub async fn logout_twitch(app: AppHandle, state: State<'_, AppState>) -> AppRes
     secrets::clear_session()?;
     *state.session.write().await = None;
     *state.auth.write().await = AuthSummary::default();
+    *state.auto_farm.write().await = crate::models::state::DropsAutoFarmState::default();
     state.broadcast_session_to_sockets(None).await;
 
     let entry = LogEntry {

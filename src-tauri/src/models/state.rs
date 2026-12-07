@@ -267,6 +267,21 @@ pub struct RadarSnapshot {
     pub last_category_scan_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DropsAutoFarmState {
+    pub campaign_id: Option<String>,
+    pub campaign_name: Option<String>,
+    pub game_name: Option<String>,
+    pub channel_id: Option<String>,
+    pub channel_login: Option<String>,
+    pub channel_display_name: Option<String>,
+    /// True when the channel is not part of the user's saved channels list and will be cleaned up
+    /// automatically when Auto-Farm stops or completes.
+    pub is_temporary_channel: bool,
+    /// True when Auto-Farm is active for a campaign but no eligible live channel is currently online.
+    pub waiting_for_live: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub config: AppConfig,
@@ -283,6 +298,8 @@ pub struct AppSnapshot {
     pub drops_conflict: bool,
     /// Exact lowercase `channel_login` currently receiving foreground Drops focus (`hidden: false`).
     pub selected_drops_channel: Option<String>,
+    /// Active campaign Auto-Farm state (with automatic live channel rotation).
+    pub drops_auto_farm: DropsAutoFarmState,
     pub channels_runtime: HashMap<String, ChannelRuntimeState>,
     pub drops: Vec<DropProgressItem>,
     pub claimed_drops_history: Vec<ClaimedDropRecord>,
@@ -307,6 +324,12 @@ pub struct AppState {
     pub slot_2: RwLock<Option<String>>,
     pub drops_conflict: RwLock<bool>,
     pub selected_drops_channel: RwLock<Option<String>>,
+    /// Active campaign Auto-Farm state (`auto_farm_campaign_id` + temporary live channel rotation).
+    pub auto_farm: RwLock<DropsAutoFarmState>,
+    /// Cached `DropCampaignDetails` fetched for all active Twitch campaigns (10-minute TTL).
+    pub cached_campaign_details: RwLock<(Option<Instant>, Vec<ActiveDropCampaign>, Vec<DropProgressItem>)>,
+    /// Prevents concurrent Auto-Farm channel rotation lookups from racing each other.
+    pub auto_farm_rotate_guard: Mutex<()>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
     pub warned_no_drops_channels: RwLock<HashSet<String>>,
     /// Tracks last Drops sync diagnostic signature so Logs stay clean (only logged on change or forced refresh).
@@ -413,6 +436,9 @@ impl AppState {
             slot_2: RwLock::new(None),
             drops_conflict: RwLock::new(false),
             selected_drops_channel: RwLock::new(None),
+            auto_farm: RwLock::new(DropsAutoFarmState::default()),
+            cached_campaign_details: RwLock::new((None, Vec::new(), Vec::new())),
+            auto_farm_rotate_guard: Mutex::new(()),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             warned_no_drops_channels: RwLock::new(HashSet::new()),
             last_drops_sync_diag: RwLock::new(None),

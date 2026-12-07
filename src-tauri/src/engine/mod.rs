@@ -22,11 +22,13 @@ use crate::engine::scheduler::{
     select_irc_presence_channels, select_watching_slots, WatchingSlotAllocation,
     WATCH_STREAK_LOAN_MINUTES,
 };
+use crate::error::{AppError, AppResult};
 use crate::i18n;
 use crate::models::config::{SlotSelectionMode, WatchGoalAction, WebhookEventType};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
-    AppState, ChannelRuntimeState, GiveawayRecord, LogCategory, LogEntry, MAX_RECENT_GIVEAWAYS,
+    AppState, ChannelRuntimeState, DropsAutoFarmState, GiveawayRecord, LogCategory, LogEntry,
+    MAX_RECENT_GIVEAWAYS,
 };
 use crate::storage::secrets::StoredSession;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
@@ -130,6 +132,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                             refresh_drops_and_autoclaim(&app, &session).await;
                         }
                     }
+                    check_auto_farm_health(&app).await;
                 }
 
                 _ = bonus_fallback_tick.tick() => {
@@ -213,7 +216,7 @@ async fn run_batched_gql_sync(
     include_offline_channels: bool,
 ) {
     let state = app.state::<AppState>();
-    let logins: Vec<String> = {
+    let mut logins: Vec<String> = {
         let cfg = state.config.read().await;
         let rt = state.channels_runtime.read().await;
         cfg.channels
@@ -225,6 +228,11 @@ async fn run_batched_gql_sync(
             .map(|c| c.login.clone())
             .collect()
     };
+    if let Some(af_login) = state.auto_farm.read().await.channel_login.clone() {
+        if !logins.iter().any(|l| l.eq_ignore_ascii_case(&af_login)) {
+            logins.push(af_login);
+        }
+    }
 
     if logins.is_empty() {
         sync_all_sockets_and_slots(app).await;
@@ -387,6 +395,10 @@ async fn run_batched_gql_sync(
                 tokio::spawn(async move {
                     refresh_drops_and_autoclaim(&app_clone, &sess_clone).await;
                 });
+                let app_af = app.clone();
+                tokio::spawn(async move {
+                    check_auto_farm_health(&app_af).await;
+                });
             }
         }
         Err(err) => {
@@ -508,32 +520,60 @@ async fn refresh_drops_and_autoclaim_with_force(
             }
         };
 
-    // Fallback: if ViewerDropsDashboard returned active campaigns matching our games or with
-    // `game: null` (Twitch badge campaigns) without `timeBasedDrops`, fetch their details via `DropCampaignDetails`.
+    // Enrich ALL ACTIVE campaigns returned by ViewerDropsDashboard that do not yet include
+    // `timeBasedDrops`, using batched `DropCampaignDetails` (20 campaigns per POST) + a 10-min cache.
     let camps_with_drops: HashSet<String> = dashboard_drops
         .iter()
         .map(|d| d.campaign_id.clone())
         .collect();
-    let detail_candidates: Vec<String> = dashboard_campaigns
+    let missing_detail_ids: Vec<String> = dashboard_campaigns
         .iter()
         .filter(|c| !c.id.is_empty() && !camps_with_drops.contains(&c.id))
-        .filter(|c| {
-            c.game_id.is_none()
-                || c.game_id
-                    .as_ref()
-                    .map(|g| monitored_game_ids.contains(g))
-                    .unwrap_or(false)
-        })
-        .take(10)
         .map(|c| c.id.clone())
         .collect();
-    for camp_id in detail_candidates {
-        if let Ok((extra_camps, extra_drops)) =
-            state.gql.fetch_drop_campaign_details(session, &camp_id).await
-        {
-            dashboard_campaigns.extend(extra_camps);
-            dashboard_drops.extend(extra_drops);
+
+    if !missing_detail_ids.is_empty() {
+        let mut cached_camps = Vec::new();
+        let mut cached_drops = Vec::new();
+        let mut ids_to_fetch = missing_detail_ids.clone();
+
+        if !force {
+            let cache_guard = state.cached_campaign_details.read().await;
+            if let Some(ts) = cache_guard.0 {
+                if ts.elapsed() < Duration::from_secs(600) {
+                    let cached_id_set: HashSet<&str> =
+                        cache_guard.1.iter().map(|c| c.id.as_str()).collect();
+                    ids_to_fetch.retain(|id| !cached_id_set.contains(id.as_str()));
+                    cached_camps = cache_guard.1.clone();
+                    cached_drops = cache_guard.2.clone();
+                }
+            }
         }
+
+        if !ids_to_fetch.is_empty() {
+            if let Ok((extra_camps, extra_drops)) = state
+                .gql
+                .fetch_drop_campaign_details_batch(session, &ids_to_fetch)
+                .await
+            {
+                if force || cached_camps.is_empty() {
+                    *state.cached_campaign_details.write().await = (
+                        Some(Instant::now()),
+                        extra_camps.clone(),
+                        extra_drops.clone(),
+                    );
+                } else {
+                    let mut guard = state.cached_campaign_details.write().await;
+                    guard.0 = Some(Instant::now());
+                    guard.1.extend(extra_camps.clone());
+                    guard.2.extend(extra_drops.clone());
+                }
+                dashboard_campaigns.extend(extra_camps);
+                dashboard_drops.extend(extra_drops);
+            }
+        }
+        dashboard_campaigns.extend(cached_camps);
+        dashboard_drops.extend(cached_drops);
     }
 
     let (channel_campaigns, channel_drops, _per_channel_campaigns) = if !live_channel_ids.is_empty() {
@@ -604,6 +644,15 @@ async fn refresh_drops_and_autoclaim_with_force(
                         existing.allowed_channel_ids.push(ch_id.clone());
                     }
                 }
+                for ch_login in &camp.allowed_channel_logins {
+                    if !existing
+                        .allowed_channel_logins
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case(ch_login))
+                    {
+                        existing.allowed_channel_logins.push(ch_login.clone());
+                    }
+                }
             })
             .or_insert(camp);
     }
@@ -618,12 +667,23 @@ async fn refresh_drops_and_autoclaim_with_force(
         &monitored_game_ids,
     );
 
-    // Warn once per session in Logs ONLY when a campaign truly requires external account linking
+    // Warn once per session in Logs ONLY for unlinked campaigns relevant to the user's monitored
+    // channels/games or currently targeted by Auto-Farm (never spamming all ~50 global campaigns).
     {
+        let af_camp_id = state.auto_farm.read().await.campaign_id.clone();
         let mut warned = state.warned_unlinked_campaigns.write().await;
         let mut unlinked_logs: Vec<LogEntry> = Vec::new();
         for d in &merged_drops {
-            if d.requires_account_link
+            let is_relevant = af_camp_id.as_deref() == Some(d.campaign_id.as_str())
+                || d.game_id
+                    .as_ref()
+                    .map(|g| monitored_game_ids.contains(g))
+                    .unwrap_or(false)
+                || d.allowed_channel_ids
+                    .iter()
+                    .any(|id| monitored_channel_ids.contains(id));
+            if is_relevant
+                && d.requires_account_link
                 && !d.campaign_id.is_empty()
                 && warned.insert(d.campaign_id.clone())
             {
@@ -659,6 +719,12 @@ async fn refresh_drops_and_autoclaim_with_force(
     *state.drops.write().await = merged_drops;
 
     let claimed_any = claim_ready_drops_if_enabled(app, session).await;
+
+    // Auto-stop Campaign Auto-Farm immediately when 100% of its rewards are claimed
+    if is_auto_farm_campaign_completed(&state).await {
+        let _ = stop_campaign_auto_farm_internal(app, true).await;
+    }
+
     if claimed_any {
         // After claiming a tier (e.g., tier 1 of a multi-tier Twitch badge), re-fetch shortly
         // so unlocked next-tier drops appear immediately in the Drops tab.
@@ -1267,9 +1333,25 @@ pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
                 .write()
                 .await
                 .remove(&key);
-            let _ =
+            let renewed =
                 ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
                     .await;
+            if renewed.is_none() {
+                let is_af_channel = state
+                    .auto_farm
+                    .read()
+                    .await
+                    .channel_id
+                    .as_deref()
+                    == Some(channel_id.as_str());
+                if is_af_channel {
+                    let app_clone = app.clone();
+                    let old_login = login.clone();
+                    tokio::spawn(async move {
+                        rotate_auto_farm_channel(&app_clone, Some(old_login)).await;
+                    });
+                }
+            }
         }
         Err(err) => {
             let entry = LogEntry {
@@ -1989,10 +2071,73 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         let campaigns = state.active_campaigns.read().await;
         select_watching_slots(&channels, &rt, &drops, &campaigns, &watching_cfg)
     };
-    let selected_slots = allocation.active_slots;
-    let new_slot_1 = allocation.slot_1;
-    let new_slot_2 = allocation.slot_2;
+
+    // If Campaign Auto-Farm is active with a live target channel, pin it as the #1 Drops slot
+    // (preserving the user's #1 normal live channel on Slot 2 when 2 slots are enabled).
+    let af_snap = state.auto_farm.read().await.clone();
+    let af_live_target: Option<(String, String)> = if !paused && has_session && !af_snap.waiting_for_live {
+        if let (Some(af_cid), Some(af_login)) = (&af_snap.channel_id, &af_snap.channel_login) {
+            let rt_map = state.channels_runtime.read().await;
+            let is_live = rt_map
+                .get(af_cid)
+                .map(|r| r.is_live && r.broadcast_id.is_some())
+                .unwrap_or(false);
+            if is_live {
+                Some((af_cid.clone(), af_login.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut selected_slots = allocation.active_slots;
+    let mut new_slot_1 = allocation.slot_1;
+    let mut new_slot_2 = allocation.slot_2;
     let loan_ch_id = allocation.watch_streak_loan_channel_id;
+
+    if let Some((ref af_cid, ref af_login)) = af_live_target {
+        let max_slots = watching_cfg.max_active_watching_slots.clamp(1, 2);
+        let mut new_selected: HashSet<String> = HashSet::new();
+        new_selected.insert(af_cid.clone());
+
+        let secondary_login: Option<String> = if max_slots >= 2 {
+            let candidate_login = if new_slot_1
+                .as_deref()
+                .map(|l| !l.eq_ignore_ascii_case(af_login))
+                .unwrap_or(false)
+            {
+                new_slot_1.clone()
+            } else if new_slot_2
+                .as_deref()
+                .map(|l| !l.eq_ignore_ascii_case(af_login))
+                .unwrap_or(false)
+            {
+                new_slot_2.clone()
+            } else {
+                None
+            };
+            if let Some(ref sec_login) = candidate_login {
+                let rt_map = state.channels_runtime.read().await;
+                if let Some(sec_rt) = rt_map
+                    .values()
+                    .find(|r| r.login.eq_ignore_ascii_case(sec_login))
+                {
+                    new_selected.insert(sec_rt.channel_id.clone());
+                }
+            }
+            candidate_login
+        } else {
+            None
+        };
+
+        selected_slots = new_selected;
+        new_slot_1 = Some(af_login.clone());
+        new_slot_2 = secondary_login;
+    }
 
     // Resolve dual-slot Drops conflict & foreground Drops focus
     let (newly_detected_drops_conflict, conflict_s1_s2) = {
@@ -2012,26 +2157,33 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         let mut selected_guard = state.selected_drops_channel.write().await;
         let prev_conflict = *conflict_guard;
 
-        let resolution = if paused || !has_session {
-            crate::engine::scheduler::DropsConflictResolution::default()
+        if let Some((_, ref af_login)) = af_live_target {
+            // Campaign Auto-Farm always owns foreground Drops focus with zero conflict banner
+            *conflict_guard = false;
+            *selected_guard = Some(af_login.to_lowercase());
+            (false, (new_slot_1.clone(), new_slot_2.clone()))
         } else {
-            resolve_drops_conflict(
-                new_slot_1.as_deref(),
-                s1_has_drops,
-                new_slot_2.as_deref(),
-                s2_has_drops,
-                selected_guard.as_deref(),
-                watching_cfg.drops_conflict_policy,
+            let resolution = if paused || !has_session {
+                crate::engine::scheduler::DropsConflictResolution::default()
+            } else {
+                resolve_drops_conflict(
+                    new_slot_1.as_deref(),
+                    s1_has_drops,
+                    new_slot_2.as_deref(),
+                    s2_has_drops,
+                    selected_guard.as_deref(),
+                    watching_cfg.drops_conflict_policy,
+                )
+            };
+
+            *conflict_guard = resolution.drops_conflict;
+            *selected_guard = resolution.selected_drops_channel;
+
+            (
+                resolution.drops_conflict && !prev_conflict,
+                (new_slot_1.clone(), new_slot_2.clone()),
             )
-        };
-
-        *conflict_guard = resolution.drops_conflict;
-        *selected_guard = resolution.selected_drops_channel;
-
-        (
-            resolution.drops_conflict && !prev_conflict,
-            (new_slot_1.clone(), new_slot_2.clone()),
-        )
+        }
     };
 
     let (prev_slot_1, prev_slot_2) = {
@@ -2045,7 +2197,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     };
 
     let watching_count = selected_slots.len();
-    let irc_desired: Vec<String> = if paused || !has_session {
+    let mut irc_desired: Vec<String> = if paused || !has_session {
         Vec::new()
     } else {
         let rt = state.channels_runtime.read().await;
@@ -2058,6 +2210,12 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
             giveaways_enabled,
         )
     };
+    if let Some((_, ref af_login)) = af_live_target {
+        let lower = af_login.to_lowercase();
+        if !irc_desired.iter().any(|l| l.eq_ignore_ascii_case(&lower)) {
+            irc_desired.insert(0, lower);
+        }
+    }
     let irc_desired_set: HashSet<String> = irc_desired.iter().cloned().collect();
     let mut hermes_enabled: HashSet<String> = HashSet::new();
     let mut hermes_live: HashSet<String> = HashSet::new();
@@ -2134,6 +2292,37 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                     rt.irc_connecting = false;
                 } else if !rt.irc_joined {
                     rt.irc_connecting = true;
+                }
+            }
+        }
+
+        // Also update runtime flags & Hermes/IRC subscriptions for a temporary Auto-Farm channel
+        if let Some((ref af_cid, ref af_login)) = af_live_target {
+            if !channels.iter().any(|c| c.channel_id == *af_cid) {
+                hermes_enabled.insert(af_cid.clone());
+                if !paused && has_session {
+                    hermes_live.insert(af_cid.clone());
+                }
+                if let Some(rt) = rt_map.get_mut(af_cid) {
+                    if let Some(ref bid) = rt.broadcast_id {
+                        login_to_broadcast.insert(rt.login.to_lowercase(), bid.clone());
+                    }
+                    rt.has_active_drops = true;
+                    if rt.active_drop_campaign_id.is_none() {
+                        rt.active_drop_campaign_id = af_snap.campaign_id.clone();
+                    }
+                    if rt.active_drop_campaign_name.is_none() {
+                        rt.active_drop_campaign_name = af_snap.campaign_name.clone();
+                    }
+                    let was_watching = rt.is_watching;
+                    rt.is_watching = selected_slots.contains(af_cid);
+                    if rt.is_watching && !was_watching {
+                        rt.watching_since = Some(now_ts);
+                        newly_assigned_spade_logins.push(af_login.clone());
+                    }
+                    if !rt.irc_joined && irc_desired_set.contains(&af_login.to_lowercase()) {
+                        rt.irc_connecting = true;
+                    }
                 }
             }
         }
@@ -2665,10 +2854,23 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     WebhookEventType::ChannelOffline,
                     DiscordEventSource::MainChannel,
                 );
-                d_ev.channel_login = Some(login);
+                d_ev.channel_login = Some(login.clone());
                 state.dispatch_discord(d_ev);
 
+                let is_af_channel = state
+                    .auto_farm
+                    .read()
+                    .await
+                    .channel_id
+                    .as_deref()
+                    == Some(channel_id.as_str());
                 sync_all_sockets_and_slots(app).await;
+                if is_af_channel {
+                    let app_clone = app.clone();
+                    tokio::spawn(async move {
+                        rotate_auto_farm_channel(&app_clone, Some(login)).await;
+                    });
+                }
             }
         }
         RealtimeEvent::ViewerCount { channel_id, viewers } => {
@@ -3628,5 +3830,503 @@ async fn run_irc_chatters_presence_check(app: &AppHandle) {
                 tracing::debug!("ChannelChatters presence check skipped for #{ch_login}: {err}");
             }
         }
+    }
+}
+
+/// Returns `true` when Auto-Farm is active and 100% of the targeted campaign's Drop items are claimed.
+async fn is_auto_farm_campaign_completed(state: &AppState) -> bool {
+    let Some(camp_id) = state.auto_farm.read().await.campaign_id.clone() else {
+        return false;
+    };
+    let drops = state.drops.read().await;
+    let camp_items: Vec<_> = drops.iter().filter(|d| d.campaign_id == camp_id).collect();
+    !camp_items.is_empty() && camp_items.iter().all(|d| d.is_claimed)
+}
+
+/// Starts Campaign Auto-Farm for `campaign_id`, automatically finding an eligible live channel
+/// (from `allow.channels` or the game's Drops-enabled category), activating HLS + Spade + IRC
+/// without permanently modifying the user's saved channels list, and enabling automatic rotation.
+pub async fn start_campaign_auto_farm_internal(
+    app: &AppHandle,
+    campaign_id: &str,
+) -> AppResult<DropsAutoFarmState> {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+    let cid = campaign_id.trim();
+    if cid.is_empty() {
+        return Err(AppError::InvalidConfig(i18n::err_campaign_not_found(lang)));
+    }
+    let session = state
+        .session
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
+
+    // Resolve campaign metadata from active_campaigns or drops
+    let (camp_name, game_id, game_name, allowed_logins, allowed_ids) = {
+        let campaigns = state.active_campaigns.read().await;
+        let drops = state.drops.read().await;
+        if let Some(c) = campaigns.iter().find(|c| c.id == cid) {
+            (
+                if c.name.trim().is_empty() {
+                    c.game_name.clone().unwrap_or_else(|| cid.to_string())
+                } else {
+                    c.name.clone()
+                },
+                c.game_id.clone(),
+                c.game_name.clone(),
+                c.allowed_channel_logins.clone(),
+                c.allowed_channel_ids.clone(),
+            )
+        } else if let Some(d) = drops.iter().find(|d| d.campaign_id == cid) {
+            (
+                if d.campaign_name.trim().is_empty() {
+                    d.game_name.clone().unwrap_or_else(|| cid.to_string())
+                } else {
+                    d.campaign_name.clone()
+                },
+                d.game_id.clone(),
+                d.game_name.clone(),
+                d.allowed_channel_logins.clone(),
+                d.allowed_channel_ids.clone(),
+            )
+        } else {
+            return Err(AppError::InvalidConfig(i18n::err_campaign_not_found(lang)));
+        }
+    };
+
+    // Clean up any previous temporary Auto-Farm channel before starting the new campaign
+    cleanup_previous_temp_auto_farm_channel(&state).await;
+
+    {
+        let mut af = state.auto_farm.write().await;
+        *af = DropsAutoFarmState {
+            campaign_id: Some(cid.to_string()),
+            campaign_name: Some(camp_name.clone()),
+            game_name: game_name.clone(),
+            channel_id: None,
+            channel_login: None,
+            channel_display_name: None,
+            is_temporary_channel: false,
+            waiting_for_live: true,
+        };
+    }
+
+    // Attempt to find a live eligible channel right now (preferring already-live monitored channels first)
+    let _ = select_and_activate_auto_farm_channel(
+        app,
+        &session,
+        cid,
+        &camp_name,
+        game_id.as_deref(),
+        game_name.as_deref(),
+        &allowed_logins,
+        &allowed_ids,
+        None,
+    )
+    .await;
+
+    let current = state.auto_farm.read().await.clone();
+    Ok(current)
+}
+
+/// Stops Campaign Auto-Farm cleanly, removes any temporary channel from runtime/HLS without
+/// touching the user's saved channels, and restores normal priority slot scheduling.
+pub async fn stop_campaign_auto_farm_internal(app: &AppHandle, completed: bool) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+    let prev = {
+        let mut af = state.auto_farm.write().await;
+        std::mem::take(&mut *af)
+    };
+
+    if let Some(ref temp_cid) = prev.channel_id {
+        if prev.is_temporary_channel {
+            state.channels_runtime.write().await.remove(temp_cid);
+            state.hls_sessions.write().await.remove(temp_cid);
+            state.spade_last_sent_at.write().await.remove(temp_cid);
+        }
+    }
+
+    if let Some(camp_name) = prev.campaign_name {
+        let msg = if completed {
+            i18n::log_auto_farm_completed(lang, &camp_name)
+        } else {
+            i18n::log_auto_farm_stopped(lang, &camp_name)
+        };
+        let entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Drops,
+            channel_login: prev.channel_login,
+            message: msg,
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+            is_debug: false,
+        };
+        if state.push_log(entry.clone()).await {
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+    }
+
+    sync_all_sockets_and_slots(app).await;
+    Ok(())
+}
+
+async fn cleanup_previous_temp_auto_farm_channel(state: &AppState) {
+    let prev = state.auto_farm.read().await.clone();
+    if prev.is_temporary_channel {
+        if let Some(ref temp_cid) = prev.channel_id {
+            let in_saved = state
+                .config
+                .read()
+                .await
+                .channels
+                .iter()
+                .any(|c| c.channel_id == *temp_cid);
+            if !in_saved {
+                state.channels_runtime.write().await.remove(temp_cid);
+                state.hls_sessions.write().await.remove(temp_cid);
+                state.spade_last_sent_at.write().await.remove(temp_cid);
+            }
+        }
+    }
+}
+
+async fn select_and_activate_auto_farm_channel(
+    app: &AppHandle,
+    session: &StoredSession,
+    campaign_id: &str,
+    campaign_name: &str,
+    game_id: Option<&str>,
+    game_name: Option<&str>,
+    allowed_logins: &[String],
+    allowed_ids: &[String],
+    offline_login: Option<&str>,
+) -> bool {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+    let exclude_list: Vec<String> = offline_login
+        .map(|l| vec![l.to_lowercase()])
+        .unwrap_or_default();
+
+    // 1. Check if one of the user's already-configured live channels is eligible for this campaign
+    let local_match: Option<crate::twitch::gql::DropsLiveCandidate> = {
+        let cfg_channels = state.config.read().await.channels.clone();
+        let rt_map = state.channels_runtime.read().await;
+        let mut found = None;
+        for ch in &cfg_channels {
+            if exclude_list
+                .iter()
+                .any(|ex| ex.eq_ignore_ascii_case(&ch.login))
+            {
+                continue;
+            }
+            if let Some(rt) = rt_map.get(&ch.channel_id) {
+                if !rt.is_live {
+                    continue;
+                }
+                let Some(ref bid) = rt.broadcast_id else {
+                    continue;
+                };
+                let matches_allowed = if !allowed_ids.is_empty() || !allowed_logins.is_empty() {
+                    allowed_ids.iter().any(|id| id == &ch.channel_id)
+                        || allowed_logins
+                            .iter()
+                            .any(|l| l.eq_ignore_ascii_case(&ch.login))
+                } else if let Some(gid) = game_id {
+                    rt.game_id.as_deref() == Some(gid)
+                } else {
+                    rt.active_drop_campaign_id.as_deref() == Some(campaign_id)
+                };
+                if matches_allowed {
+                    found = Some(crate::twitch::gql::DropsLiveCandidate {
+                        channel_id: ch.channel_id.clone(),
+                        login: ch.login.clone(),
+                        display_name: ch.display_name.clone(),
+                        broadcast_id: bid.clone(),
+                        game_id: rt.game_id.clone(),
+                        game_name: rt.game_name.clone(),
+                        title: rt.title.clone(),
+                        viewer_count: rt.viewer_count.unwrap_or(0),
+                        has_drops_tag: rt.has_drops_tag,
+                    });
+                    break;
+                }
+            }
+        }
+        found
+    };
+
+    // 2. Otherwise query Twitch GraphQL for a live eligible channel (allow.channels or category DROPS_ENABLED)
+    let chosen = if let Some(local) = local_match {
+        Some(local)
+    } else {
+        match state
+            .gql
+            .fetch_live_channels_for_drops_campaign(
+                session,
+                allowed_logins,
+                allowed_ids,
+                game_id,
+                game_name,
+                &exclude_list,
+            )
+            .await
+        {
+            Ok(list) => list.into_iter().next(),
+            Err(err) => {
+                tracing::warn!("Auto-Farm live lookup failed for {campaign_name}: {err}");
+                None
+            }
+        }
+    };
+
+    // Ensure Auto-Farm wasn't cancelled while we awaited network I/O
+    if state.auto_farm.read().await.campaign_id.as_deref() != Some(campaign_id) {
+        return false;
+    }
+
+    let Some(cand) = chosen else {
+        // No live stream available right now -> keep waiting_for_live = true and retry every 60s
+        let was_waiting = state.auto_farm.read().await.waiting_for_live;
+        let prev_temp_id = {
+            let af = state.auto_farm.read().await;
+            if af.is_temporary_channel {
+                af.channel_id.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(tid) = prev_temp_id {
+            state.channels_runtime.write().await.remove(&tid);
+            state.hls_sessions.write().await.remove(&tid);
+        }
+        {
+            let mut af = state.auto_farm.write().await;
+            af.channel_id = None;
+            af.channel_login = None;
+            af.channel_display_name = None;
+            af.is_temporary_channel = false;
+            af.waiting_for_live = true;
+        }
+        if !was_waiting || offline_login.is_some() {
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Drops,
+                channel_login: offline_login.map(String::from),
+                message: i18n::log_auto_farm_waiting(lang, campaign_name, offline_login),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: false,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+        }
+        sync_all_sockets_and_slots(app).await;
+        return false;
+    };
+
+    // Clean up previous temporary channel if switching to a different one
+    let prev_temp_id = {
+        let af = state.auto_farm.read().await;
+        if af.is_temporary_channel && af.channel_id.as_deref() != Some(cand.channel_id.as_str()) {
+            af.channel_id.clone()
+        } else {
+            None
+        }
+    };
+    if let Some(tid) = prev_temp_id {
+        state.channels_runtime.write().await.remove(&tid);
+        state.hls_sessions.write().await.remove(&tid);
+        state.spade_last_sent_at.write().await.remove(&tid);
+    }
+
+    let is_saved = state
+        .config
+        .read()
+        .await
+        .channels
+        .iter()
+        .any(|c| c.channel_id == cand.channel_id);
+
+    // Insert or update runtime state for the chosen channel so HLS + Spade + IRC start immediately
+    {
+        let mut rt_map = state.channels_runtime.write().await;
+        let rt = rt_map
+            .entry(cand.channel_id.clone())
+            .or_insert_with(|| ChannelRuntimeState {
+                channel_id: cand.channel_id.clone(),
+                login: cand.login.clone(),
+                ..Default::default()
+            });
+        rt.login = cand.login.clone();
+        rt.is_live = true;
+        rt.broadcast_id = Some(cand.broadcast_id.clone());
+        rt.game_id = cand.game_id.clone().or_else(|| game_id.map(String::from));
+        rt.game_name = cand
+            .game_name
+            .clone()
+            .or_else(|| game_name.map(String::from));
+        rt.title = cand.title.clone();
+        rt.viewer_count = Some(cand.viewer_count);
+        rt.has_drops_tag = cand.has_drops_tag;
+        rt.has_active_drops = true;
+        rt.active_drop_campaign_id = Some(campaign_id.to_string());
+        rt.active_drop_campaign_name = Some(campaign_name.to_string());
+    }
+
+    {
+        let mut af = state.auto_farm.write().await;
+        af.channel_id = Some(cand.channel_id.clone());
+        af.channel_login = Some(cand.login.clone());
+        af.channel_display_name = Some(cand.display_name.clone());
+        af.is_temporary_channel = !is_saved;
+        af.waiting_for_live = false;
+    }
+
+    let log_msg = if let Some(old_ch) = offline_login {
+        i18n::log_auto_farm_switched(lang, old_ch, &cand.display_name, campaign_name)
+    } else {
+        i18n::log_auto_farm_started(lang, &cand.display_name, campaign_name)
+    };
+    let entry = LogEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        timestamp: Utc::now(),
+        category: LogCategory::Drops,
+        channel_login: Some(cand.login.clone()),
+        message: log_msg,
+        giveaway_command: None,
+        giveaway_auto_sent: None,
+        is_debug: false,
+    };
+    if state.push_log(entry.clone()).await {
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    }
+
+    sync_all_sockets_and_slots(app).await;
+
+    // Immediately fire HLS + Spade for the chosen channel so Drop progress begins right away
+    let app_clone = app.clone();
+    let target_login = cand.login.clone();
+    tokio::spawn(async move {
+        send_immediate_spade_for_logins(&app_clone, vec![target_login]).await;
+    });
+
+    true
+}
+
+/// Rotates Campaign Auto-Farm to another live eligible channel whenever the current channel goes
+/// offline (Hermes `StreamDown`, HLS 404, or periodic poll).
+pub async fn rotate_auto_farm_channel(app: &AppHandle, offline_login: Option<String>) {
+    let state = app.state::<AppState>();
+    let _guard = state.auto_farm_rotate_guard.lock().await;
+
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+    let af = state.auto_farm.read().await.clone();
+    let Some(cid) = af.campaign_id else {
+        return;
+    };
+
+    // Stop automatically if 100% of rewards in the campaign are already claimed
+    if is_auto_farm_campaign_completed(&state).await {
+        let _ = stop_campaign_auto_farm_internal(app, true).await;
+        return;
+    }
+
+    let (camp_name, game_id, game_name, allowed_logins, allowed_ids) = {
+        let campaigns = state.active_campaigns.read().await;
+        let drops = state.drops.read().await;
+        if let Some(c) = campaigns.iter().find(|c| c.id == cid) {
+            (
+                if c.name.trim().is_empty() {
+                    af.campaign_name.clone().unwrap_or_else(|| cid.clone())
+                } else {
+                    c.name.clone()
+                },
+                c.game_id.clone(),
+                c.game_name.clone(),
+                c.allowed_channel_logins.clone(),
+                c.allowed_channel_ids.clone(),
+            )
+        } else if let Some(d) = drops.iter().find(|d| d.campaign_id == cid) {
+            (
+                if d.campaign_name.trim().is_empty() {
+                    af.campaign_name.clone().unwrap_or_else(|| cid.clone())
+                } else {
+                    d.campaign_name.clone()
+                },
+                d.game_id.clone(),
+                d.game_name.clone(),
+                d.allowed_channel_logins.clone(),
+                d.allowed_channel_ids.clone(),
+            )
+        } else {
+            (
+                af.campaign_name.clone().unwrap_or_else(|| cid.clone()),
+                None,
+                af.game_name.clone(),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+    };
+
+    let _ = select_and_activate_auto_farm_channel(
+        app,
+        &session,
+        &cid,
+        &camp_name,
+        game_id.as_deref(),
+        game_name.as_deref(),
+        &allowed_logins,
+        &allowed_ids,
+        offline_login.as_deref(),
+    )
+    .await;
+}
+
+/// Periodic 60-second health check for Campaign Auto-Farm:
+/// - Auto-stops if 100% of the campaign's Drops have been claimed.
+/// - Retries finding a live channel when `waiting_for_live == true` or if the farmed channel went offline.
+async fn check_auto_farm_health(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) {
+        return;
+    }
+    let af = state.auto_farm.read().await.clone();
+    if af.campaign_id.is_none() {
+        return;
+    }
+
+    if is_auto_farm_campaign_completed(&state).await {
+        let _ = stop_campaign_auto_farm_internal(app, true).await;
+        return;
+    }
+
+    let needs_rotation = if af.waiting_for_live {
+        true
+    } else if let Some(ref ch_id) = af.channel_id {
+        let rt_map = state.channels_runtime.read().await;
+        !rt_map
+            .get(ch_id)
+            .map(|r| r.is_live && r.broadcast_id.is_some())
+            .unwrap_or(false)
+    } else {
+        true
+    };
+
+    if needs_rotation {
+        let offline = if af.waiting_for_live {
+            None
+        } else {
+            af.channel_login.clone()
+        };
+        rotate_auto_farm_channel(app, offline).await;
     }
 }

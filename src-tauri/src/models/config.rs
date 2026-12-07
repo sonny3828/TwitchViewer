@@ -47,6 +47,8 @@ pub struct SystemConfig {
     pub start_minimized_to_tray: bool,
     pub close_to_tray: bool,
     pub language: LanguageSetting,
+    /// Last application version whose Patch Notes modal was acknowledged by the user.
+    pub last_seen_version: Option<String>,
 }
 
 impl Default for SystemConfig {
@@ -56,6 +58,7 @@ impl Default for SystemConfig {
             start_minimized_to_tray: false,
             close_to_tray: true,
             language: LanguageSetting::Auto,
+            last_seen_version: None,
         }
     }
 }

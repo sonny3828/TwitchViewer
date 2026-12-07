@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **In-App Updater with SHA-256 verification, 3-version mandatory policy & automatic Patch Notes**:
+  - Dedicated Rust `updater` module checking official GitHub Releases 5 seconds after launch and every 6 hours in the background (with clickable Windows Toast notifications while minimized in the System Tray, plus manual **Check for updates** button in Settings).
+  - Automatic detection of **Installed** (`-setup.exe` silent NSIS install + auto-relaunch) vs. **Portable** (`-portable.exe` safe `.old` rename swap + auto-cleanup on next launch) execution modes.
+  - Mandatory cryptographic **SHA-256** verification against each release's `SHA256SUMS.txt` before applying any binary, with real-time download/verification progress bar and automatic deletion on mismatch.
+  - **3-versions-behind rule**: 1–2 versions behind displays a dismissible top banner (**View release notes**, **Update now**, **Later**); 3+ versions behind opens a non-dismissible blocking modal that automatically downloads, verifies, and applies the update.
+  - **Automatic Post-Update "What's New" modal**: displays formatted localized (EN/FR) Patch Notes automatically once after updating (`last_seen_version` persisted in config, with offline embedded changelog fallback and anytime reopen from Settings).
+
 ## [1.2.1] - 2026-12-07
 
 ### Added

@@ -59,7 +59,8 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 - **Notifications Windows natives cliquables** à chaque détection (y compris lorsque la WebView est fermée dans le System Tray) : indique la chaîne, la commande/mot, la source et le nombre d'utilisateurs uniques. Un clic ouvre directement `https://twitch.tv/<chaine>`.
 - **Envoi automatique dans le chat (`PRIVMSG`)** : **désactivé par défaut** sur les chaînes principales (et impossible sur le Radar anonyme), avec toggle séparé pour les mots sans `!`, délai aléatoire humain (*jitter* `2–7s`), vérification des scopes IRC (`chat:read` / `chat:edit`) et gestion détaillée des erreurs serveur `NOTICE`.
 
-### Intégration Windows & Interface bilingue native (EN / FR)
+### Intégration Windows, Mises à jour intégrées & Interface bilingue (EN / FR)
+- **Mises à jour intégrées (In-App Updater) & Patch Notes automatiques** : vérifie automatiquement les GitHub Releases au démarrage et toutes les 6 heures, gère les modes **Installé** (NSIS silencieux) et **Portable** (remplacement transparent `.exe.old`) avec vérification cryptographique **SHA-256** obligatoire contre `SHA256SUMS.txt`, déclenche une mise à jour automatique obligatoire dès **3 versions de retard**, et affiche automatiquement les **Nouveautés** traduites après chaque mise à jour.
 - **Interface native Anglais / Français** : détection automatique de la langue du système Windows (`Auto (Système)`, `English`, `Français`) avec sélecteur instantané dans les Paramètres (sans redémarrage), traduisant 100 % de l'interface, le menu du System Tray, les notifications Windows natives et les logs d'activité.
 - Lancement au démarrage de Windows (`autostart`), démarrage minimisé directement dans le System Tray (0 processus WebView2 au démarrage).
 - Menu clic droit System Tray dynamique : *Ouvrir TwitchViewer*, *X visionnages actifs / Y chats surveillés*, *Mettre en pause / Reprendre*, *Quitter complètement*.

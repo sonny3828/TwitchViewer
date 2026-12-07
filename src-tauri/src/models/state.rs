@@ -16,6 +16,7 @@ use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem, TwitchGqlClient};
 use crate::twitch::irc::IrcCommand;
 use crate::twitch::realtime::RealtimeCommand;
 use crate::twitch::spade::SpadeClient;
+use crate::updater::{PatchNotesPayload, UpdateInfo};
 
 pub const MAX_LOG_ENTRIES: usize = 500;
 pub const MAX_RECENT_GIVEAWAYS: usize = 200;
@@ -277,6 +278,10 @@ pub struct AppState {
     pub radar_last_list_scan_at: RwLock<Option<DateTime<Utc>>>,
     pub radar_last_category_scan_at: RwLock<Option<DateTime<Utc>>>,
     pub radar_notify: Arc<Notify>,
+    pub updater_info: RwLock<Option<UpdateInfo>>,
+    pub updater_last_checked_at: RwLock<Option<DateTime<Utc>>>,
+    pub update_in_progress: AtomicBool,
+    pub pending_whats_new: RwLock<Option<PatchNotesPayload>>,
     pub paused: AtomicBool,
     pub is_quitting: AtomicBool,
     pub resolved_lang: AtomicU8,
@@ -341,6 +346,10 @@ impl AppState {
             radar_last_list_scan_at: RwLock::new(None),
             radar_last_category_scan_at: RwLock::new(None),
             radar_notify: Arc::new(Notify::new()),
+            updater_info: RwLock::new(None),
+            updater_last_checked_at: RwLock::new(None),
+            update_in_progress: AtomicBool::new(false),
+            pending_whats_new: RwLock::new(None),
             paused: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
             resolved_lang: AtomicU8::new(resolved_lang.as_u8()),

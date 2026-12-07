@@ -7,6 +7,7 @@ pub mod radar;
 pub mod storage;
 pub mod system;
 pub mod twitch;
+pub mod updater;
 
 use std::sync::atomic::Ordering;
 
@@ -73,9 +74,36 @@ pub fn run() {
                 tracing::warn!("Could not register Windows AUMID: {err}");
             }
 
-            let config = storage.load_config().unwrap_or_default();
+            // Clean up any leftover *.exe.old from a previous portable self-update
+            crate::updater::cleanup_old_portable_binaries();
+
+            let config_existed = data_dir.join(crate::storage::json_store::CONFIG_FILE).exists();
+            let mut config = storage.load_config().unwrap_or_default();
             let cache = storage.load_state_cache().unwrap_or_default();
             let stats = storage.load_stats().unwrap_or_default();
+
+            // Determine whether to display post-update "What's New" Patch Notes modal automatically:
+            // - Brand-new virgin install (no config.json and no saved patch notes): record current version silently.
+            // - Upgrade from an older version (last_seen_version != CURRENT_VERSION) or saved pending patch notes: show modal!
+            let has_pending_notes = crate::updater::load_saved_patch_notes(
+                storage.base_dir(),
+                crate::updater::CURRENT_VERSION,
+            )
+            .is_some();
+            let pending_whats_new = if !config_existed && !has_pending_notes {
+                config.system.last_seen_version = Some(crate::updater::CURRENT_VERSION.to_string());
+                let _ = storage.save_config(&config);
+                None
+            } else if has_pending_notes
+                || config.system.last_seen_version.as_deref()
+                    != Some(crate::updater::CURRENT_VERSION)
+            {
+                Some(crate::updater::build_current_version_patch_notes(
+                    storage.base_dir(),
+                ))
+            } else {
+                None
+            };
 
             let start_minimized = config.system.start_minimized_to_tray
                 || std::env::args().any(|a| a == "--autostart");
@@ -84,6 +112,7 @@ pub fn run() {
             let initial_lang = state.lang();
             let app_handle_bg = app_handle.clone();
             tauri::async_runtime::block_on(async {
+                *state.pending_whats_new.write().await = pending_whats_new;
                 state
                     .push_log(LogEntry {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -106,6 +135,9 @@ pub fn run() {
 
             // Launch independent anonymous Giveaways Radar engine (justinfan sharded IRC + public GQL)
             crate::radar::spawn_radar_engine(app_handle_bg.clone());
+
+            // Launch non-blocking background In-App Updater (5s after start + every 6h)
+            crate::updater::spawn_updater_task(app_handle_bg.clone());
 
             // Restore & validate saved Twitch session asynchronously without blocking UI startup
             let app_auth = app_handle_bg.clone();
@@ -210,6 +242,11 @@ pub fn run() {
             commands::radar::clear_radar_alerts,
             commands::radar::ignore_radar_word,
             commands::radar::refresh_radar_now,
+            commands::updater::get_updater_status,
+            commands::updater::check_for_updates_now,
+            commands::updater::download_and_install_update,
+            commands::updater::acknowledge_whats_new,
+            commands::updater::get_current_patch_notes,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TwitchViewer Tauri application");

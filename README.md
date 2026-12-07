@@ -59,7 +59,8 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 - **Native clickable Windows Toast notifications** on every detection (even while WebView is destroyed in the System Tray): displays the channel, detected command/word, source, and unique user count. Clicking opens `https://twitch.tv/<channel>` directly in your default browser.
 - **Chat auto-send (`PRIVMSG`)**: **disabled by default** on main channels (and impossible on the anonymous Radar), with a separate opt-in toggle for plain words, randomized human delay (*jitter*, `2–7s`), IRC scope verification (`chat:read` / `chat:edit`), and clear logging of IRC server `NOTICE` responses.
 
-### Windows Integration & Built-in Bilingual UI (EN / FR)
+### Windows Integration, In-App Updater & Built-in Bilingual UI (EN / FR)
+- **Built-in In-App Updater & Post-Update Patch Notes**: checks GitHub Releases automatically on startup and every 6 hours, supports both **Installed** (silent NSIS) and **Portable** (seamless `.exe.old` swap) modes with mandatory **SHA-256** verification against `SHA256SUMS.txt`, enforces automatic updating when **3+ versions behind**, and automatically displays localized **What's New** patch notes after updating.
 - **Native English & French interface**: automatic Windows locale detection (`Auto (System)`, `English`, `Français`) with an instant language switcher in Settings (no restart required), translating 100% of the UI, System Tray menu, native Windows Toast notifications, and activity logs.
 - Launch on Windows startup (`autostart`), start minimized directly in the System Tray (0 WebView2 processes at boot).
 - Dynamic System Tray context menu: *Open TwitchViewer*, *X active watching / Y monitored chats*, *Pause / Resume*, *Quit completely*.

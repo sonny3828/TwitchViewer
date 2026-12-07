@@ -11,6 +11,14 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Système de mise à jour intégrée (In-App Updater) avec vérification SHA-256, règle des 3 versions et Patch Notes automatiques** :
+  - Module Rust `updater` dédié vérifiant les GitHub Releases officielles 5 secondes après le démarrage puis toutes les 6 heures en arrière-plan (avec notification Windows cliquable dans le System Tray + bouton manuel **Vérifier les mises à jour** dans les Paramètres).
+  - Détection automatique du mode d'exécution **Installé** (installeur NSIS silencieux `/S` + relance auto) vs **Portable** (remplacement sécurisé via `.exe.old` + nettoyage automatique au démarrage suivant).
+  - Vérification cryptographique **SHA-256** obligatoire contre le `SHA256SUMS.txt` de la release avant toute application, avec barre de progression en temps réel et suppression immédiate en cas d'empreinte invalide.
+  - **Règle des 3 versions de retard** : 1–2 versions de retard affichent un bandeau discret refusable (**Voir les notes**, **Mettre à jour**, **Plus tard**) ; 3 versions ou plus ouvrent une modale bloquante lançant automatiquement le téléchargement, la vérification SHA-256 et l'installation.
+  - **Modale automatique « Nouveautés » après mise à jour** : affiche automatiquement les Patch Notes dans la langue active (FR/EN) après chaque mise à jour (`last_seen_version` persisté dans la config, fallback hors ligne sur le changelog embarqué et réouverture à tout moment depuis les Paramètres).
+
 ## [1.2.1] - 2026-12-07
 
 ### Ajouts

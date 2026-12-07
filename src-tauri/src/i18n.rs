@@ -693,6 +693,141 @@ pub fn err_radar_empty_category(lang: Lang) -> String {
     }
 }
 
+// ---------- In-App Updater (Logs, Toasts & Errors) ----------
+
+pub fn toast_update_title(lang: Lang, latest_version: &str, mandatory: bool) -> String {
+    match (lang, mandatory) {
+        (Lang::En, true) => format!("TwitchViewer v{latest_version} — Required update"),
+        (Lang::En, false) => format!("TwitchViewer v{latest_version} available"),
+        (Lang::Fr, true) => format!("TwitchViewer v{latest_version} — Mise à jour requise"),
+        (Lang::Fr, false) => format!("TwitchViewer v{latest_version} disponible"),
+    }
+}
+
+pub fn toast_update_body(lang: Lang, versions_behind: usize, mandatory: bool) -> String {
+    match (lang, mandatory) {
+        (Lang::En, true) => format!(
+            "Your app is {versions_behind} versions behind — open TwitchViewer to apply the automatic update."
+        ),
+        (Lang::En, false) => format!(
+            "A new release is ready ({versions_behind} version(s) ahead) — click to view release notes or open TwitchViewer to update."
+        ),
+        (Lang::Fr, true) => format!(
+            "Ton application a {versions_behind} versions de retard — ouvre TwitchViewer pour appliquer la mise à jour automatique."
+        ),
+        (Lang::Fr, false) => format!(
+            "Une nouvelle version est disponible ({versions_behind} version(s) d'avance) — clique pour voir les notes ou ouvre TwitchViewer pour mettre à jour."
+        ),
+    }
+}
+
+pub fn toast_open_release(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "View release",
+        Lang::Fr => "Voir la release",
+    }
+}
+
+pub fn log_update_available(
+    lang: Lang,
+    current: &str,
+    latest: &str,
+    versions_behind: usize,
+    mandatory: bool,
+) -> String {
+    match (lang, mandatory) {
+        (Lang::En, true) => format!(
+            "[Updater] Mandatory update required: v{current} -> v{latest} ({versions_behind} versions behind)."
+        ),
+        (Lang::En, false) => format!(
+            "[Updater] Update available: v{current} -> v{latest} ({versions_behind} version(s) behind)."
+        ),
+        (Lang::Fr, true) => format!(
+            "[Mise à jour] Mise à jour obligatoire requise : v{current} -> v{latest} ({versions_behind} versions de retard)."
+        ),
+        (Lang::Fr, false) => format!(
+            "[Mise à jour] Nouvelle version disponible : v{current} -> v{latest} ({versions_behind} version(s) de retard)."
+        ),
+    }
+}
+
+pub fn log_update_up_to_date(lang: Lang, current: &str) -> String {
+    match lang {
+        Lang::En => format!("[Updater] TwitchViewer v{current} is up to date."),
+        Lang::Fr => format!("[Mise à jour] TwitchViewer v{current} est à jour."),
+    }
+}
+
+pub fn log_update_check_failed(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Updater] Failed to check for updates: {err}"),
+        Lang::Fr => format!("[Mise à jour] Échec de la vérification des mises à jour : {err}"),
+    }
+}
+
+pub fn log_update_installing(lang: Lang, latest: &str) -> String {
+    match lang {
+        Lang::En => format!("[Updater] SHA-256 verified for v{latest}. Installing and restarting..."),
+        Lang::Fr => format!("[Mise à jour] SHA-256 vérifié pour v{latest}. Installation et redémarrage..."),
+    }
+}
+
+pub fn log_update_failed(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Updater] Update failed: {err}"),
+        Lang::Fr => format!("[Mise à jour] Échec de la mise à jour : {err}"),
+    }
+}
+
+pub fn err_update_github_http(lang: Lang, status: u16) -> String {
+    match lang {
+        Lang::En => format!("GitHub Releases API returned HTTP {status}."),
+        Lang::Fr => format!("L'API GitHub Releases a renvoyé HTTP {status}."),
+    }
+}
+
+pub fn err_update_asset_not_found(lang: Lang, tag: &str) -> String {
+    match lang {
+        Lang::En => format!("No compatible Windows binary found in release {tag}."),
+        Lang::Fr => format!("Aucun binaire Windows compatible trouvé dans la release {tag}."),
+    }
+}
+
+pub fn err_update_none_available(lang: Lang) -> String {
+    match lang {
+        Lang::En => "No newer update is currently available.".to_string(),
+        Lang::Fr => "Aucune mise à jour plus récente n'est disponible.".to_string(),
+    }
+}
+
+pub fn err_update_missing_checksums(lang: Lang) -> String {
+    match lang {
+        Lang::En => "SHA256SUMS.txt is missing or unreachable for this release — update aborted for security.".to_string(),
+        Lang::Fr => "Le fichier SHA256SUMS.txt est introuvable ou inaccessible pour cette release — mise à jour annulée par sécurité.".to_string(),
+    }
+}
+
+pub fn err_update_hash_not_listed(lang: Lang, asset: &str) -> String {
+    match lang {
+        Lang::En => format!("No SHA-256 hash found in SHA256SUMS.txt for '{asset}' — update aborted."),
+        Lang::Fr => format!("Aucune empreinte SHA-256 trouvée dans SHA256SUMS.txt pour « {asset} » — mise à jour annulée."),
+    }
+}
+
+pub fn err_update_download_http(lang: Lang, status: u16) -> String {
+    match lang {
+        Lang::En => format!("Binary download failed (HTTP {status})."),
+        Lang::Fr => format!("Échec du téléchargement du binaire (HTTP {status})."),
+    }
+}
+
+pub fn err_update_sha_mismatch(lang: Lang, expected: &str, actual: &str) -> String {
+    match lang {
+        Lang::En => format!("SHA-256 verification failed! Expected {expected}, got {actual}. Downloaded file deleted."),
+        Lang::Fr => format!("Échec de la vérification SHA-256 ! Attendu {expected}, obtenu {actual}. Fichier téléchargé supprimé."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

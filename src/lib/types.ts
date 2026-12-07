@@ -14,6 +14,51 @@ export interface SystemConfig {
   start_minimized_to_tray: boolean;
   close_to_tray: boolean;
   language: LanguageSetting;
+  last_seen_version: string | null;
+}
+
+export type InstallMode = "installed" | "portable";
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  versions_behind: number;
+  mandatory: boolean;
+  install_mode: InstallMode;
+  asset_name: string;
+  asset_download_url: string;
+  asset_size: number;
+  sha256sums_url: string | null;
+  release_url: string;
+  published_at: string | null;
+  raw_body: string;
+  notes_en: string;
+  notes_fr: string;
+}
+
+export interface PatchNotesPayload {
+  version: string;
+  notes_en: string;
+  notes_fr: string;
+  release_url: string;
+}
+
+export interface UpdaterStatusSnapshot {
+  current_version: string;
+  install_mode: InstallMode;
+  update_info: UpdateInfo | null;
+  update_in_progress: boolean;
+  pending_whats_new: PatchNotesPayload | null;
+  last_checked_at: string | null;
+}
+
+export interface UpdateProgressPayload {
+  stage: "downloading" | "verifying" | "installing" | "error";
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  error: string | null;
 }
 
 export interface WatchingConfig {

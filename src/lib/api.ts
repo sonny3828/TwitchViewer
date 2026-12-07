@@ -10,6 +10,7 @@ import type {
   LanguageSetting,
   LogEntry,
   MemoryMetrics,
+  PatchNotesPayload,
   RadarCategoryConfig,
   RadarImportResult,
   RadarSnapshot,
@@ -17,6 +18,8 @@ import type {
   ResolvedLanguage,
   SystemConfig,
   TwitchCategorySuggestion,
+  UpdateInfo,
+  UpdaterStatusSnapshot,
   WatchGoalConfig,
   WatchingConfig,
 } from "./types";
@@ -142,4 +145,12 @@ export const api = {
   ignoreRadarWord: (word: string) =>
     invoke<string>("ignore_radar_word", { word }),
   refreshRadarNow: () => invoke<void>("refresh_radar_now"),
+
+  // In-App Updater & Patch Notes
+  getUpdaterStatus: () => invoke<UpdaterStatusSnapshot>("get_updater_status"),
+  checkForUpdatesNow: () => invoke<UpdateInfo | null>("check_for_updates_now"),
+  downloadAndInstallUpdate: () => invoke<void>("download_and_install_update"),
+  acknowledgeWhatsNew: () => invoke<void>("acknowledge_whats_new"),
+  getCurrentPatchNotes: () =>
+    invoke<PatchNotesPayload>("get_current_patch_notes"),
 };

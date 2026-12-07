@@ -135,11 +135,16 @@ pub async fn update_system_config(
     let resolved = Lang::resolve(system.language);
     state.set_resolved_lang(resolved);
 
-    {
+    let saved_system = {
         let mut config = state.config.write().await;
-        config.system = system.clone();
+        let prev_seen = config.system.last_seen_version.clone();
+        config.system = system;
+        if config.system.last_seen_version.is_none() {
+            config.system.last_seen_version = prev_seen;
+        }
         state.storage.save_config(&config)?;
-    }
+        config.system.clone()
+    };
 
     let paused = state.paused.load(Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
@@ -147,7 +152,7 @@ pub async fn update_system_config(
     refresh_tray_state(&app, resolved, paused, watching, chats)?;
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
 
-    Ok(system)
+    Ok(saved_system)
 }
 
 #[tauri::command]

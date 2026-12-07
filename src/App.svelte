@@ -9,6 +9,9 @@
   import RadarTab from "./components/RadarTab.svelte";
   import LogsStatsTab from "./components/LogsStatsTab.svelte";
   import SettingsTab from "./components/SettingsTab.svelte";
+  import UpdateBanner from "./components/UpdateBanner.svelte";
+  import ForcedUpdateModal from "./components/ForcedUpdateModal.svelte";
+  import PatchNotesModal from "./components/PatchNotesModal.svelte";
 
   type TabId = "channels" | "drops" | "radar" | "stats" | "settings";
 
@@ -16,6 +19,13 @@
   let showAuthModal = $state(false);
 
   const snapshot = $derived(appStore.snapshot);
+  const updateInfo = $derived(appStore.updater?.update_info ?? null);
+  const showForcedUpdate = $derived(Boolean(updateInfo && updateInfo.mandatory));
+  const showUpdateBanner = $derived(
+    Boolean(
+      updateInfo && !updateInfo.mandatory && !appStore.updateBannerDismissed,
+    ),
+  );
   const watchingCount = $derived(
     Object.values(snapshot?.channels_runtime ?? {}).filter((c) => c.is_watching)
       .length,
@@ -114,6 +124,10 @@
     </div>
   </header>
 
+  {#if showUpdateBanner && updateInfo}
+    <UpdateBanner info={updateInfo} />
+  {/if}
+
   {#if snapshot?.auth.token_expired}
     <div class="alert warn">
       <span>{t("app.alert.token_expired")}</span>
@@ -194,6 +208,18 @@
 
 {#if showAuthModal}
   <AuthModal onClose={() => (showAuthModal = false)} />
+{/if}
+
+{#if appStore.patchNotesModal && !showForcedUpdate}
+  <PatchNotesModal
+    payload={appStore.patchNotesModal.payload}
+    isPostUpdate={appStore.patchNotesModal.isPostUpdate}
+    onClose={() => appStore.closePatchNotes()}
+  />
+{/if}
+
+{#if showForcedUpdate && updateInfo}
+  <ForcedUpdateModal info={updateInfo} />
 {/if}
 
 <style>

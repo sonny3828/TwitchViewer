@@ -1,0 +1,960 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager};
+
+use crate::error::{AppError, AppResult};
+use crate::i18n;
+use crate::models::events::{
+    LogAddedPayload, UpdateAvailablePayload, UpdateProgressPayload, EVENT_LOG_ADDED,
+    EVENT_STATE_CHANGED, EVENT_UPDATE_AVAILABLE, EVENT_UPDATE_PROGRESS,
+};
+use crate::models::state::{AppState, LogCategory, LogEntry};
+use crate::system::notifications::send_clickable_url_toast;
+use crate::system::tray::{emit_if_window_open, MAIN_WINDOW_LABEL};
+
+pub const GITHUB_OWNER: &str = "sonny3828";
+pub const GITHUB_REPO: &str = "TwitchViewer";
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const PENDING_PATCH_NOTES_FILE: &str = "pending_patch_notes.json";
+const EMBEDDED_CHANGELOG_EN: &str = include_str!("../../CHANGELOG.md");
+const EMBEDDED_CHANGELOG_FR: &str = include_str!("../../CHANGELOG.fr.md");
+
+const INITIAL_CHECK_DELAY_SECS: u64 = 5;
+const PERIODIC_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallMode {
+    Installed,
+    Portable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub tag_name: String,
+    pub versions_behind: usize,
+    pub mandatory: bool,
+    pub install_mode: InstallMode,
+    pub asset_name: String,
+    pub asset_download_url: String,
+    pub asset_size: u64,
+    pub sha256sums_url: Option<String>,
+    pub release_url: String,
+    pub published_at: Option<String>,
+    pub raw_body: String,
+    pub notes_en: String,
+    pub notes_fr: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchNotesPayload {
+    pub version: String,
+    pub notes_en: String,
+    pub notes_fr: String,
+    pub release_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdaterStatusSnapshot {
+    pub current_version: String,
+    pub install_mode: InstallMode,
+    pub update_info: Option<UpdateInfo>,
+    pub update_in_progress: bool,
+    pub pending_whats_new: Option<PatchNotesPayload>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl SemVer {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+        // Strip any pre-release/build suffix (e.g. "1.2.3-beta.1")
+        let core = trimmed.split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// Detects whether the current executable runs from a standard Windows installation
+/// directory (`AppData\Local\Programs`, `Program Files`, or alongside an NSIS uninstaller)
+/// versus standalone portable mode.
+pub fn detect_install_mode() -> InstallMode {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return InstallMode::Portable;
+    };
+    detect_install_mode_for_path(&exe_path)
+}
+
+pub fn detect_install_mode_for_path(exe_path: &Path) -> InstallMode {
+    let lower = exe_path.to_string_lossy().to_lowercase();
+    if lower.contains(r"\appdata\local\programs\")
+        || lower.contains(r"\program files\")
+        || lower.contains(r"\program files (x86)\")
+    {
+        return InstallMode::Installed;
+    }
+    if let Some(dir) = exe_path.parent() {
+        if dir.join("uninstall.exe").exists() || dir.join("Uninstall.exe").exists() {
+            return InstallMode::Installed;
+        }
+    }
+    InstallMode::Portable
+}
+
+/// Cleans up any leftover `*.exe.old` file left behind by a previous portable self-update.
+pub fn cleanup_old_portable_binaries() {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe_path.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.to_lowercase().ends_with(".exe.old") {
+                if let Err(err) = fs::remove_file(&path) {
+                    tracing::debug!("Could not remove old portable binary {:?}: {err}", path);
+                } else {
+                    tracing::info!("Cleaned up previous portable binary: {:?}", path);
+                }
+            }
+        }
+    }
+}
+
+/// Loads saved Patch Notes written right before an in-app update restart, if they match `version`.
+pub fn load_saved_patch_notes(base_dir: &Path, version: &str) -> Option<PatchNotesPayload> {
+    let path = base_dir.join(PENDING_PATCH_NOTES_FILE);
+    let raw = fs::read_to_string(&path).ok()?;
+    let payload: PatchNotesPayload = serde_json::from_str(&raw).ok()?;
+    if payload.version.trim_start_matches('v') == version.trim_start_matches('v') {
+        Some(payload)
+    } else {
+        None
+    }
+}
+
+pub fn save_pending_patch_notes(base_dir: &Path, payload: &PatchNotesPayload) -> AppResult<()> {
+    let path = base_dir.join(PENDING_PATCH_NOTES_FILE);
+    let bytes = serde_json::to_vec_pretty(payload)?;
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+pub fn clear_saved_patch_notes(base_dir: &Path) {
+    let path = base_dir.join(PENDING_PATCH_NOTES_FILE);
+    let _ = fs::remove_file(path);
+}
+
+/// Builds Patch Notes for `CURRENT_VERSION`, preferring locally saved GitHub release notes
+/// and falling back to the embedded EN/FR changelogs when offline.
+pub fn build_current_version_patch_notes(base_dir: &Path) -> PatchNotesPayload {
+    if let Some(saved) = load_saved_patch_notes(base_dir, CURRENT_VERSION) {
+        return saved;
+    }
+    let notes_en = extract_changelog_section(EMBEDDED_CHANGELOG_EN, CURRENT_VERSION)
+        .unwrap_or_else(|| format!("TwitchViewer v{CURRENT_VERSION}"));
+    let notes_fr = extract_changelog_section(EMBEDDED_CHANGELOG_FR, CURRENT_VERSION)
+        .unwrap_or_else(|| format!("TwitchViewer v{CURRENT_VERSION}"));
+    PatchNotesPayload {
+        version: CURRENT_VERSION.to_string(),
+        notes_en,
+        notes_fr,
+        release_url: format!(
+            "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/tag/v{CURRENT_VERSION}"
+        ),
+    }
+}
+
+/// Spawns the non-blocking background updater loop:
+/// - First check 5 seconds after launch
+/// - Periodic re-checks every 6 hours while running in the System Tray
+pub fn spawn_updater_task(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(INITIAL_CHECK_DELAY_SECS)).await;
+        let _ = check_for_updates_internal(&app, false).await;
+
+        let mut interval = tokio::time::interval(Duration::from_secs(PERIODIC_CHECK_INTERVAL_SECS));
+        interval.tick().await; // consume immediate first tick
+        loop {
+            interval.tick().await;
+            let _ = check_for_updates_internal(&app, false).await;
+        }
+    });
+}
+
+/// Queries GitHub Releases API, computes exact `versions_behind`, updates AppState,
+/// emits `EVENT_UPDATE_AVAILABLE` if open, or sends a clickable Windows Toast if minimized in Tray.
+pub async fn check_for_updates_internal(
+    app: &AppHandle,
+    manual: bool,
+) -> AppResult<Option<UpdateInfo>> {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+    let url = format!(
+        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases?per_page=20"
+    );
+
+    let resp = state
+        .http
+        .get(&url)
+        .header("User-Agent", "TwitchViewer")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await;
+
+    let releases: Vec<GithubRelease> = match resp {
+        Ok(r) if r.status().is_success() => r.json::<Vec<GithubRelease>>().await?,
+        Ok(r) => {
+            let status = r.status();
+            let err_msg = i18n::err_update_github_http(lang, status.as_u16());
+            if manual {
+                push_updater_log(
+                    app,
+                    LogCategory::Error,
+                    i18n::log_update_check_failed(lang, &err_msg),
+                )
+                .await;
+            }
+            return Err(AppError::System(err_msg));
+        }
+        Err(err) => {
+            let err_str = err.to_string();
+            if manual {
+                push_updater_log(
+                    app,
+                    LogCategory::Error,
+                    i18n::log_update_check_failed(lang, &err_str),
+                )
+                .await;
+            }
+            return Err(AppError::Http(err));
+        }
+    };
+
+    *state.updater_last_checked_at.write().await = Some(Utc::now());
+
+    let current_ver = SemVer::parse(CURRENT_VERSION).unwrap_or(SemVer {
+        major: 1,
+        minor: 0,
+        patch: 0,
+    });
+    let install_mode = detect_install_mode();
+
+    let stable_releases: Vec<(SemVer, &GithubRelease)> = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| SemVer::parse(&r.tag_name).map(|v| (v, r)))
+        .collect();
+
+    let mut newer_versions: BTreeSet<SemVer> = BTreeSet::new();
+    let mut latest_pair: Option<(SemVer, &GithubRelease)> = None;
+    let mut current_found_in_list = false;
+
+    for (ver, rel) in &stable_releases {
+        if *ver == current_ver {
+            current_found_in_list = true;
+        }
+        if *ver > current_ver {
+            newer_versions.insert(*ver);
+            match latest_pair {
+                Some((best_v, _)) if *ver <= best_v => {}
+                _ => latest_pair = Some((*ver, *rel)),
+            }
+        }
+    }
+
+    let Some((latest_ver, latest_rel)) = latest_pair else {
+        *state.updater_info.write().await = None;
+        if manual {
+            push_updater_log(
+                app,
+                LogCategory::System,
+                i18n::log_update_up_to_date(lang, CURRENT_VERSION),
+            )
+            .await;
+        }
+        emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        return Ok(None);
+    };
+
+    let versions_behind = compute_versions_behind(
+        current_ver,
+        latest_ver,
+        newer_versions.len(),
+        current_found_in_list,
+    );
+
+    let target_asset = pick_target_asset(&latest_rel.assets, install_mode).ok_or_else(|| {
+        AppError::System(i18n::err_update_asset_not_found(
+            lang,
+            &latest_rel.tag_name,
+        ))
+    })?;
+
+    let sha256sums_url = latest_rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .map(|a| a.browser_download_url.clone());
+
+    let raw_body = latest_rel.body.clone().unwrap_or_default();
+    let (notes_en, notes_fr) = extract_bilingual_release_notes(&raw_body, &latest_rel.tag_name);
+
+    let prev_latest = state
+        .updater_info
+        .read()
+        .await
+        .as_ref()
+        .map(|u| u.latest_version.clone());
+
+    let info = UpdateInfo {
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: format!("{}.{}.{}", latest_ver.major, latest_ver.minor, latest_ver.patch),
+        tag_name: latest_rel.tag_name.clone(),
+        versions_behind,
+        mandatory: versions_behind >= 3,
+        install_mode,
+        asset_name: target_asset.name.clone(),
+        asset_download_url: target_asset.browser_download_url.clone(),
+        asset_size: target_asset.size,
+        sha256sums_url,
+        release_url: latest_rel.html_url.clone(),
+        published_at: latest_rel.published_at.clone(),
+        raw_body,
+        notes_en,
+        notes_fr,
+    };
+
+    *state.updater_info.write().await = Some(info.clone());
+
+    let is_newly_discovered = prev_latest.as_deref() != Some(info.latest_version.as_str());
+    if is_newly_discovered || manual {
+        push_updater_log(
+            app,
+            LogCategory::System,
+            i18n::log_update_available(
+                lang,
+                &info.current_version,
+                &info.latest_version,
+                info.versions_behind,
+                info.mandatory,
+            ),
+        )
+        .await;
+    }
+
+    emit_if_window_open(
+        app,
+        EVENT_UPDATE_AVAILABLE,
+        UpdateAvailablePayload { info: info.clone() },
+    );
+    emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+    // If window is closed in System Tray and this is a new update discovery, send clickable Windows Toast
+    if is_newly_discovered && app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+        let title = i18n::toast_update_title(lang, &info.latest_version, info.mandatory);
+        let body = i18n::toast_update_body(lang, info.versions_behind, info.mandatory);
+        let _ = send_clickable_url_toast(
+            &title,
+            &body,
+            Some(&info.release_url),
+            Some(i18n::toast_open_release(lang)),
+        );
+    }
+
+    Ok(Some(info))
+}
+
+/// Computes exact `versions_behind`:
+/// - Uses the exact count of published stable releases newer than `current`.
+/// - If `current` is older than the 20 most recent releases (not found in the list),
+///   falls back to the maximum of `counted_newer` and a conservative SemVer delta.
+pub fn compute_versions_behind(
+    current: SemVer,
+    latest: SemVer,
+    counted_newer: usize,
+    current_found_in_list: bool,
+) -> usize {
+    if latest <= current {
+        return 0;
+    }
+    if current_found_in_list {
+        return counted_newer.max(1);
+    }
+    let semver_fallback = if latest.major > current.major {
+        ((latest.major - current.major) * 10 + latest.minor + latest.patch) as usize
+    } else if latest.minor > current.minor {
+        ((latest.minor - current.minor) * 2 + latest.patch) as usize
+    } else {
+        (latest.patch - current.patch) as usize
+    };
+    counted_newer.max(semver_fallback).max(1)
+}
+
+fn pick_target_asset(assets: &[GithubAsset], mode: InstallMode) -> Option<&GithubAsset> {
+    match mode {
+        InstallMode::Installed => assets
+            .iter()
+            .find(|a| a.name.to_lowercase().ends_with("-setup.exe"))
+            .or_else(|| assets.iter().find(|a| a.name.to_lowercase().ends_with(".msi")))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().ends_with("-portable.exe"))
+            }),
+        InstallMode::Portable => assets
+            .iter()
+            .find(|a| a.name.to_lowercase().ends_with("-portable.exe"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().ends_with("-setup.exe"))
+            }),
+    }
+}
+
+/// Downloads `SHA256SUMS.txt` + target binary, verifies SHA-256 cryptographically,
+/// persists Patch Notes for post-update display, applies the update (NSIS silent or Portable swap),
+/// and exits cleanly so the new version launches seamlessly.
+pub async fn download_and_install_update_internal(app: &AppHandle) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+
+    let result = run_update_pipeline(app).await;
+
+    if let Err(ref err) = result {
+        state.update_in_progress.store(false, Ordering::SeqCst);
+        let msg = err.to_string();
+        emit_if_window_open(
+            app,
+            EVENT_UPDATE_PROGRESS,
+            UpdateProgressPayload {
+                stage: "error".to_string(),
+                percent: 0,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                error: Some(msg.clone()),
+            },
+        );
+        push_updater_log(
+            app,
+            LogCategory::Error,
+            i18n::log_update_failed(lang, &msg),
+        )
+        .await;
+    }
+
+    result
+}
+
+async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    let lang = state.lang();
+
+    let info = match state.updater_info.read().await.clone() {
+        Some(i) => i,
+        None => {
+            check_for_updates_internal(app, true)
+                .await?
+                .ok_or_else(|| AppError::System(i18n::err_update_none_available(lang)))?
+        }
+    };
+
+    emit_progress(app, "downloading", 0, 0, info.asset_size);
+
+    // 1. Mandatory SHA256SUMS.txt fetch & expected hash lookup
+    let sums_url = info
+        .sha256sums_url
+        .as_deref()
+        .ok_or_else(|| AppError::System(i18n::err_update_missing_checksums(lang)))?;
+
+    let sums_resp = state
+        .http
+        .get(sums_url)
+        .header("User-Agent", "TwitchViewer")
+        .send()
+        .await?;
+    if !sums_resp.status().is_success() {
+        return Err(AppError::System(i18n::err_update_missing_checksums(lang)));
+    }
+    let sums_text = sums_resp.text().await?;
+    let expected_hash = parse_sha256sums_for_file(&sums_text, &info.asset_name)
+        .ok_or_else(|| AppError::System(i18n::err_update_hash_not_listed(lang, &info.asset_name)))?;
+
+    // 2. Stream download target binary into system temp directory while computing SHA-256
+    let temp_dir = std::env::temp_dir();
+    let temp_path = temp_dir.join(format!(
+        "twitchviewer-update-{}-{}",
+        info.latest_version, info.asset_name
+    ));
+    let _ = fs::remove_file(&temp_path);
+
+    let bin_resp = state
+        .http
+        .get(&info.asset_download_url)
+        .header("User-Agent", "TwitchViewer")
+        .send()
+        .await?;
+    if !bin_resp.status().is_success() {
+        return Err(AppError::System(i18n::err_update_download_http(
+            lang,
+            bin_resp.status().as_u16(),
+        )));
+    }
+
+    let total_bytes = bin_resp.content_length().unwrap_or(info.asset_size);
+    let mut file = File::create(&temp_path)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_emitted_pct: u8 = 0;
+
+    let mut stream = bin_resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(err) => {
+                drop(file);
+                let _ = fs::remove_file(&temp_path);
+                return Err(AppError::Http(err));
+            }
+        };
+        if let Err(err) = file.write_all(&chunk) {
+            drop(file);
+            let _ = fs::remove_file(&temp_path);
+            return Err(AppError::Io(err));
+        }
+        hasher.update(&chunk);
+        downloaded += chunk.len() as u64;
+
+        let pct = if total_bytes > 0 {
+            ((downloaded.saturating_mul(100)) / total_bytes).min(99) as u8
+        } else {
+            0
+        };
+        if pct >= last_emitted_pct.saturating_add(2) || pct == 99 {
+            last_emitted_pct = pct;
+            emit_progress(app, "downloading", pct, downloaded, total_bytes);
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    // 3. Mandatory SHA-256 verification
+    emit_progress(app, "verifying", 100, downloaded, total_bytes);
+    let actual_hash = format!("{:x}", hasher.finalize());
+
+    if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(AppError::System(i18n::err_update_sha_mismatch(
+            lang,
+            &expected_hash,
+            &actual_hash,
+        )));
+    }
+
+    // 4. Persist release notes locally & ensure last_seen_version reflects the old version
+    let patch_notes = PatchNotesPayload {
+        version: info.latest_version.clone(),
+        notes_en: info.notes_en.clone(),
+        notes_fr: info.notes_fr.clone(),
+        release_url: info.release_url.clone(),
+    };
+    let _ = save_pending_patch_notes(state.storage.base_dir(), &patch_notes);
+    {
+        let mut cfg = state.config.write().await;
+        cfg.system.last_seen_version = Some(CURRENT_VERSION.to_string());
+        let _ = state.storage.save_config(&cfg);
+    }
+
+    emit_progress(app, "installing", 100, downloaded, total_bytes);
+    push_updater_log(
+        app,
+        LogCategory::System,
+        i18n::log_update_installing(lang, &info.latest_version),
+    )
+    .await;
+
+    // 5. Apply update cleanly according to execution mode (Installed vs Portable)
+    let current_exe = std::env::current_exe()?;
+    match info.install_mode {
+        InstallMode::Installed => {
+            launch_silent_installer_and_relaunch(&temp_path, &current_exe)?;
+        }
+        InstallMode::Portable => {
+            swap_portable_binary_and_relaunch(&temp_path, &current_exe)?;
+        }
+    }
+
+    // Give IPC a brief moment to deliver the "installing" state before exiting cleanly
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    state.is_quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
+
+fn launch_silent_installer_and_relaunch(installer_path: &Path, current_exe: &Path) -> AppResult<()> {
+    let installer_str = installer_path.to_string_lossy().to_string();
+    let exe_str = current_exe.to_string_lossy().to_string();
+    let is_msi = installer_str.to_lowercase().ends_with(".msi");
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        // Wait ~2s for current TwitchViewer process to exit cleanly, run silent installer, then relaunch
+        let script = if is_msi {
+            format!(
+                "ping -n 3 127.0.0.1 >nul & msiexec /i \"{installer_str}\" /qn & start \"\" \"{exe_str}\""
+            )
+        } else {
+            format!(
+                "ping -n 3 127.0.0.1 >nul & \"{installer_str}\" /S & start \"\" \"{exe_str}\""
+            )
+        };
+
+        std::process::Command::new("cmd.exe")
+            .args(["/C", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (installer_str, exe_str, is_msi);
+    }
+
+    Ok(())
+}
+
+fn swap_portable_binary_and_relaunch(downloaded_path: &Path, current_exe: &Path) -> AppResult<()> {
+    let old_path = PathBuf::from(format!("{}.old", current_exe.to_string_lossy()));
+    let _ = fs::remove_file(&old_path);
+
+    // Windows allows renaming a currently running executable to .old
+    fs::rename(current_exe, &old_path)?;
+
+    // Move verified downloaded binary into place (copy+remove fallback for cross-drive moves)
+    let move_res = fs::rename(downloaded_path, current_exe).or_else(|_| {
+        fs::copy(downloaded_path, current_exe)?;
+        let _ = fs::remove_file(downloaded_path);
+        Ok::<(), std::io::Error>(())
+    });
+
+    if let Err(err) = move_res {
+        // Roll back so the user is never left without an executable
+        let _ = fs::rename(&old_path, current_exe);
+        return Err(AppError::Io(err));
+    }
+
+    std::process::Command::new(current_exe).spawn()?;
+    Ok(())
+}
+
+/// Parses a standard `SHA256SUMS.txt` (`<hash>  <filename>`) and returns the lowercase 64-hex hash.
+pub fn parse_sha256sums_for_file(content: &str, filename: &str) -> Option<String> {
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let rest = parts.next()?.trim_start_matches('*');
+        if rest.eq_ignore_ascii_case(filename)
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(hash.to_lowercase());
+        }
+    }
+    None
+}
+
+/// Extracts the English and French changelog sections from a bilingual GitHub Release body.
+pub fn extract_bilingual_release_notes(raw_body: &str, tag_name: &str) -> (String, String) {
+    let en = extract_section_between(raw_body, "## English", &["### Windows SmartScreen", "---", "## Français"])
+        .filter(|s| !s.is_empty());
+    let fr = extract_section_between(raw_body, "## Français", &["### Note Windows SmartScreen", "---", "## Checksums"])
+        .filter(|s| !s.is_empty());
+
+    let fallback = if raw_body.trim().is_empty() {
+        format!("TwitchViewer {tag_name}")
+    } else {
+        raw_body.trim().to_string()
+    };
+
+    match (en, fr) {
+        (Some(e), Some(f)) => (e, f),
+        (Some(e), None) => (e.clone(), e),
+        (None, Some(f)) => (f.clone(), f),
+        (None, None) => (fallback.clone(), fallback),
+    }
+}
+
+fn extract_section_between(text: &str, start_marker: &str, end_markers: &[&str]) -> Option<String> {
+    let start_idx = text.find(start_marker)?;
+    let after = &text[start_idx + start_marker.len()..];
+    let after_line = after.trim_start_matches(['\r', '\n']);
+
+    let mut end_pos = after_line.len();
+    for marker in end_markers {
+        if let Some(pos) = after_line.find(marker) {
+            if pos < end_pos {
+                end_pos = pos;
+            }
+        }
+    }
+
+    let slice = after_line[..end_pos].trim();
+    if slice.is_empty() {
+        None
+    } else {
+        Some(slice.to_string())
+    }
+}
+
+/// Extracts a specific version section (`## [1.2.1]`) from a Keep a Changelog file.
+pub fn extract_changelog_section(changelog: &str, version: &str) -> Option<String> {
+    let clean = version.trim().trim_start_matches(['v', 'V']);
+    let header_prefix = format!("## [{clean}]");
+    let start_idx = changelog.find(&header_prefix)?;
+    let rest = &changelog[start_idx..];
+    let newline_idx = rest.find('\n')?;
+    let body = &rest[newline_idx + 1..];
+
+    let mut end_idx = body.len();
+    for (idx, _) in body.match_indices("\n## [") {
+        if idx < end_idx {
+            end_idx = idx;
+            break;
+        }
+    }
+    for (idx, _) in body.match_indices("\n[Unreleased]:") {
+        if idx < end_idx {
+            end_idx = idx;
+            break;
+        }
+    }
+
+    let trimmed = body[..end_idx].trim().trim_end_matches("---").trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn emit_progress(
+    app: &AppHandle,
+    stage: &str,
+    percent: u8,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+) {
+    emit_if_window_open(
+        app,
+        EVENT_UPDATE_PROGRESS,
+        UpdateProgressPayload {
+            stage: stage.to_string(),
+            percent,
+            downloaded_bytes,
+            total_bytes,
+            error: None,
+        },
+    );
+}
+
+async fn push_updater_log(app: &AppHandle, category: LogCategory, message: String) {
+    let state = app.state::<AppState>();
+    let entry = LogEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        timestamp: Utc::now(),
+        category,
+        channel_login: None,
+        message,
+        giveaway_command: None,
+        giveaway_auto_sent: None,
+    };
+    state.push_log(entry.clone()).await;
+    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_semver_tags_correctly() {
+        assert_eq!(
+            SemVer::parse("v1.2.1"),
+            Some(SemVer {
+                major: 1,
+                minor: 2,
+                patch: 1
+            })
+        );
+        assert_eq!(
+            SemVer::parse("2.0.0"),
+            Some(SemVer {
+                major: 2,
+                minor: 0,
+                patch: 0
+            })
+        );
+        assert!(SemVer::parse("v1.2.0").unwrap() > SemVer::parse("v1.1.0").unwrap());
+        assert!(SemVer::parse("v1.10.0").unwrap() > SemVer::parse("v1.2.1").unwrap());
+    }
+
+    #[test]
+    fn computes_exact_and_fallback_versions_behind() {
+        let v100 = SemVer::parse("1.0.0").unwrap();
+        let v120 = SemVer::parse("1.2.0").unwrap();
+        // Exact list count: 1.0.1, 1.1.0, 1.2.0 -> 3 versions behind (mandatory)
+        assert_eq!(compute_versions_behind(v100, v120, 3, true), 3);
+        // Same version -> 0
+        assert_eq!(compute_versions_behind(v120, v120, 0, true), 0);
+        // Fallback when current version is older than fetched window
+        assert!(compute_versions_behind(v100, SemVer::parse("2.0.0").unwrap(), 1, false) >= 3);
+    }
+
+    #[test]
+    fn parses_sha256sums_lines_strictly() {
+        let hash = "a".repeat(64);
+        let content = format!(
+            "{hash}  TwitchViewer-1.2.1-x64-portable.exe\n1234  bad.exe\n"
+        );
+        assert_eq!(
+            parse_sha256sums_for_file(&content, "TwitchViewer-1.2.1-x64-portable.exe"),
+            Some(hash)
+        );
+        assert_eq!(parse_sha256sums_for_file(&content, "bad.exe"), None);
+        assert_eq!(parse_sha256sums_for_file(&content, "missing.exe"), None);
+    }
+
+    #[test]
+    fn extracts_bilingual_notes_from_github_release_body() {
+        let body = r#"[English](#english) · [Français](#français)
+
+## English
+
+### Added
+- Giveaway Radar
+
+### Windows SmartScreen Note
+SmartScreen text
+
+---
+
+## Français
+
+### Ajouts
+- Radar Giveaways
+
+### Note Windows SmartScreen
+Texte SmartScreen
+
+---
+
+## Checksums (SHA-256) & VirusTotal
+"#;
+        let (en, fr) = extract_bilingual_release_notes(body, "v1.2.0");
+        assert!(en.contains("Giveaway Radar"));
+        assert!(!en.contains("SmartScreen"));
+        assert!(fr.contains("Radar Giveaways"));
+        assert!(!fr.contains("SmartScreen"));
+    }
+
+    #[test]
+    fn extracts_embedded_changelog_for_current_version() {
+        let en = extract_changelog_section(EMBEDDED_CHANGELOG_EN, CURRENT_VERSION);
+        let fr = extract_changelog_section(EMBEDDED_CHANGELOG_FR, CURRENT_VERSION);
+        assert!(en.is_some());
+        assert!(fr.is_some());
+    }
+
+    #[test]
+    fn detects_installed_vs_portable_paths() {
+        assert_eq!(
+            detect_install_mode_for_path(Path::new(
+                r"C:\Users\alice\AppData\Local\Programs\TwitchViewer\TwitchViewer.exe"
+            )),
+            InstallMode::Installed
+        );
+        assert_eq!(
+            detect_install_mode_for_path(Path::new(
+                r"C:\Program Files\TwitchViewer\TwitchViewer.exe"
+            )),
+            InstallMode::Installed
+        );
+        assert_eq!(
+            detect_install_mode_for_path(Path::new(
+                r"D:\Portable\TwitchViewer-1.2.1-x64-portable.exe"
+            )),
+            InstallMode::Portable
+        );
+    }
+}

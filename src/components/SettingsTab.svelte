@@ -19,6 +19,45 @@
   let simChannel = $state("twitch");
   let simCommand = $state("!giveaway");
   let simulating = $state(false);
+  let checkingUpdates = $state(false);
+
+  const updater = $derived(appStore.updater);
+
+  async function handleCheckUpdates() {
+    checkingUpdates = true;
+    try {
+      const info = await api.checkForUpdatesNow();
+      await appStore.refreshUpdater();
+      if (info) {
+        appStore.updateBannerDismissed = false;
+        appStore.notify(
+          t("updater.toast.found", {
+            version: info.latest_version,
+            count: info.versions_behind,
+          }),
+        );
+      } else {
+        appStore.notify(
+          t("updater.toast.up_to_date", {
+            version: updater?.current_version ?? "",
+          }),
+        );
+      }
+    } catch (e) {
+      appStore.setError(e);
+    } finally {
+      checkingUpdates = false;
+    }
+  }
+
+  async function handleOpenCurrentNotes() {
+    try {
+      const notes = await api.getCurrentPatchNotes();
+      appStore.openPatchNotes(notes, false);
+    } catch (e) {
+      appStore.setError(e);
+    }
+  }
 
   async function changeLanguage(language: LanguageSetting) {
     try {
@@ -677,7 +716,51 @@
       </div>
     </div>
 
-    <!-- 4. JSON Configuration -->
+    <!-- 4. Updates & Version -->
+    <div class="card">
+      <h2>{t("settings.updates.title")}</h2>
+      <div class="version-summary">
+        <span class="ver-badge">
+          {t("settings.updates.current_version", {
+            version: updater?.current_version ?? "—",
+          })}
+        </span>
+        {#if updater}
+          <span class="mode-pill">
+            {updater.install_mode === "installed"
+              ? t("updater.mode.installed")
+              : t("updater.mode.portable")}
+          </span>
+          {#if updater.update_info}
+            <span class="avail-pill">
+              {t("settings.updates.available", {
+                version: updater.update_info.latest_version,
+              })}
+            </span>
+          {:else}
+            <span class="sub">{t("settings.updates.up_to_date")}</span>
+          {/if}
+        {/if}
+      </div>
+      <div class="btn-row">
+        <button
+          class="primary"
+          disabled={checkingUpdates}
+          onclick={handleCheckUpdates}
+        >
+          {checkingUpdates
+            ? t("settings.updates.checking")
+            : t("settings.updates.check_btn")}
+        </button>
+        <button onclick={handleOpenCurrentNotes}>
+          {t("settings.updates.notes_btn", {
+            version: updater?.current_version ?? "",
+          })}
+        </button>
+      </div>
+    </div>
+
+    <!-- 5. JSON Configuration -->
     <div class="card">
       <h2>{t("settings.json.title")}</h2>
       <p class="sub">{t("settings.json.desc")}</p>
@@ -830,5 +913,43 @@
   .btn-row {
     display: flex;
     gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .version-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+
+  .ver-badge {
+    font-family: Consolas, monospace;
+    font-weight: 700;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 8px;
+  }
+
+  .mode-pill {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+  }
+
+  .avail-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: #e9d5ff;
+    background: rgba(145, 71, 255, 0.22);
+    border: 1px solid rgba(145, 71, 255, 0.5);
+    border-radius: 999px;
+    padding: 1px 8px;
   }
 </style>

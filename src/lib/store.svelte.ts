@@ -5,13 +5,24 @@ import type {
   AppSnapshot,
   LogEntry,
   MemoryMetrics,
+  PatchNotesPayload,
   RadarAlert,
   RadarSnapshot,
+  UpdateInfo,
+  UpdateProgressPayload,
+  UpdaterStatusSnapshot,
 } from "./types";
 
 class AppStore {
   snapshot = $state<AppSnapshot | null>(null);
   radar = $state<RadarSnapshot | null>(null);
+  updater = $state<UpdaterStatusSnapshot | null>(null);
+  updateProgress = $state<UpdateProgressPayload | null>(null);
+  updateBannerDismissed = $state(false);
+  patchNotesModal = $state<{
+    payload: PatchNotesPayload;
+    isPostUpdate: boolean;
+  } | null>(null);
   loading = $state(true);
   error = $state<string | null>(null);
   toast = $state<string | null>(null);
@@ -78,6 +89,44 @@ class AppStore {
     }
   }
 
+  async refreshUpdater() {
+    try {
+      const status = await api.getUpdaterStatus();
+      this.updater = status;
+      if (
+        status.pending_whats_new &&
+        !this.patchNotesModal &&
+        !(status.update_info && status.update_info.mandatory)
+      ) {
+        this.patchNotesModal = {
+          payload: status.pending_whats_new,
+          isPostUpdate: true,
+        };
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  openPatchNotes(payload: PatchNotesPayload, isPostUpdate = false) {
+    this.patchNotesModal = { payload, isPostUpdate };
+  }
+
+  async closePatchNotes() {
+    const wasPostUpdate = this.patchNotesModal?.isPostUpdate ?? false;
+    this.patchNotesModal = null;
+    if (wasPostUpdate) {
+      try {
+        await api.acknowledgeWhatsNew();
+        if (this.updater) {
+          this.updater.pending_whats_new = null;
+        }
+      } catch {
+        // ignore transient error
+      }
+    }
+  }
+
   private scheduleRadarRefresh() {
     if (this.radarRefreshQueued) return;
     this.radarRefreshQueued = true;
@@ -89,11 +138,40 @@ class AppStore {
 
   async init() {
     await this.refresh();
-    await Promise.all([this.refreshLogs(), this.refreshRadar()]);
+    await Promise.all([
+      this.refreshLogs(),
+      this.refreshRadar(),
+      this.refreshUpdater(),
+    ]);
 
     this.unlisteners.push(
       await listen("tv://state-changed", () => {
         this.scheduleRefresh();
+      }),
+    );
+
+    this.unlisteners.push(
+      await listen<{ info: UpdateInfo }>("tv://update-available", (ev) => {
+        if (this.updater) {
+          this.updater = {
+            ...this.updater,
+            update_info: ev.payload.info,
+          };
+        } else {
+          this.refreshUpdater();
+        }
+        if (ev.payload.info.mandatory) {
+          this.updateBannerDismissed = false;
+        }
+      }),
+    );
+
+    this.unlisteners.push(
+      await listen<UpdateProgressPayload>("tv://update-progress", (ev) => {
+        this.updateProgress = ev.payload;
+        if (this.updater) {
+          this.updater.update_in_progress = ev.payload.stage !== "error";
+        }
       }),
     );
 

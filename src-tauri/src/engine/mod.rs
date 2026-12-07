@@ -1861,6 +1861,8 @@ async fn handle_irc_event(
                 d_ev.stream_title = stream_title;
                 d_ev.game_name = game_name;
                 d_ev.viewer_count = viewer_count;
+                d_ev.mention_sender = Some(username.clone());
+                d_ev.mention_message = Some(text.clone());
                 state.dispatch_discord(d_ev);
             }
 

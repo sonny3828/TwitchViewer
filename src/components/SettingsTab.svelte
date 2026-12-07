@@ -871,6 +871,13 @@
               </div>
 
               <div class="wh-badges">
+                <span class="filter-pill">
+                  {wh.language === "fr"
+                    ? "FR"
+                    : wh.language === "app"
+                      ? t("discord.lang.app_badge")
+                      : "EN"}
+                </span>
                 {#each wh.events as rule (rule.event_type)}
                   <span class="ev-pill">
                     {t(eventLabelKey(rule.event_type))}

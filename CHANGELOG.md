@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Default English Discord Webhooks & Visual Message / Embed Editor with Live Preview**:
+  - **Per-webhook language selector (`language`)**: defaults to clear natural **English (`en`)** across all 10 event presets (`Giveaway active on {channel}`, `Drop Claimed`, `Bonus Chest Claimed`, etc.), with optional **Français (`fr`)** or **Same as app (`app`)** modes.
+  - **Per-event customizable templates (`WebhookEventTemplate`)**: fully backward-compatible JSON config allowing per-event customization of `content_template`, pure-text vs. embed mode (`use_embed`), clickable `embed_title`, `embed_description`, HEX `embed_color`, `embed_show_author` (with Twitch avatar), `embed_show_thumbnail`, `embed_footer`, `embed_timestamp`, and ordered inline/full-width `embed_fields`.
+  - **Rust dynamic placeholder engine**: substitutes `{mention}` (with matching `allowed_mentions`), `{channel}`, `{channel_url}`, `{avatar_url}`, `{game}`, `{title}`, `{viewers}`, `{source}`, `{timestamp}`, plus event-specific `{keyword}`, `{confidence}`, `{author}`, `{message}`, `{points}`, `{total_points}`, `{raid_target}`, `{drop_name}`, `{campaign_name}`, and automatically strips empty lines/fields to prevent Discord `HTTP 400` rejections.
+  - **Visual Message & Embed Editor + Live Discord Preview**: accessible from every webhook in Settings with clickable variable insertion pills, field manager (add/edit/inline/reorder/delete), **Reset to Default (EN)** button, faithful dark-theme Discord mockup preview, and **Send Test to Discord** sending the exact template currently being edited.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

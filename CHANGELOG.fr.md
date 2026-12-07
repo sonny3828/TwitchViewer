@@ -11,6 +11,13 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Webhooks Discord en Anglais par défaut & Éditeur visuel de Message / Embed avec aperçu en direct** :
+  - **Sélecteur de langue par webhook (`language`)** : modèles par défaut en **Anglais (`en`)** naturel sur les 10 types d'événements (`Giveaway active on {channel}`, `Drop Claimed`, `Bonus Chest Claimed`, etc.), avec choix optionnel **Français (`fr`)** ou **Identique à l'application (`app`)**.
+  - **Modèles personnalisables par événement (`WebhookEventTemplate`)** : configuration JSON rétrocompatible permettant d'éditer pour chaque événement `content_template`, le mode texte pur ou embed (`use_embed`), le titre cliquable, la description, la couleur HEX, l'auteur avec avatar Twitch, la miniature, le footer, l'horodatage et une liste ordonnée de champs (`embed_fields` inline ou pleine largeur).
+  - **Moteur Rust de substitution des variables dynamiques** : remplace `{mention}` (avec `allowed_mentions` adapté), `{channel}`, `{channel_url}`, `{avatar_url}`, `{game}`, `{title}`, `{viewers}`, `{source}`, `{timestamp}`, ainsi que les variables par événement (`{keyword}`, `{confidence}`, `{author}`, `{message}`, `{points}`, `{total_points}`, `{raid_target}`, `{drop_name}`, `{campaign_name}`), tout en nettoyant automatiquement les lignes et champs vides pour éviter tout rejet Discord `HTTP 400`.
+  - **Éditeur visuel & Aperçu Discord en direct** : accessible depuis chaque webhook dans les Paramètres avec barre de variables cliquables (insertion au curseur), gestionnaire complet de champs, bouton **Réinitialiser par défaut (EN)**, maquette Discord sombre fidèle en temps réel et bouton **Envoyer un test sur Discord** testant le template exact en cours d'édition.
+
 ## [1.6.0] - 2026-12-07
 
 ### Ajouts

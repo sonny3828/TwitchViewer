@@ -12,21 +12,21 @@ use crate::engine::giveaway::GiveawayConfidence;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::models::config::{
-    DiscordWebhookConfig, WebhookEventRule, WebhookEventType, WebhookSourceFilter,
+    DiscordWebhookConfig, WebhookEmbedFieldTemplate, WebhookEventRule, WebhookEventTemplate,
+    WebhookEventType, WebhookLanguage, WebhookSourceFilter,
 };
 use crate::models::state::AppState;
 
 const MIN_SPACING_PER_WEBHOOK_MS: u64 = 500;
 const DEDUP_COOLDOWN_SECS: u64 = 30;
 
-// Discord embed sidebar colors
-const COLOR_GIVEAWAY_PURPLE: u32 = 0x9146FF;
-const COLOR_GIVEAWAY_GOLD: u32 = 0xF59E0B;
-const COLOR_REWARD_GREEN: u32 = 0x10B981;
-const COLOR_LIVE_BLUE: u32 = 0x3B82F6;
-const COLOR_OFFLINE_SLATE: u32 = 0x64748B;
-const COLOR_MENTION_AMBER: u32 = 0xF59E0B;
-const COLOR_SYSTEM_RED: u32 = 0xEF4444;
+// Default Discord embed colors (HEX)
+const HEX_GIVEAWAY_PURPLE: &str = "#9146FF";
+const HEX_REWARD_GREEN: &str = "#10B981";
+const HEX_LIVE_BLUE: &str = "#3B82F6";
+const HEX_OFFLINE_SLATE: &str = "#64748B";
+const HEX_MENTION_AMBER: &str = "#F59E0B";
+const HEX_SYSTEM_RED: &str = "#EF4444";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscordEventSource {
@@ -40,6 +40,8 @@ pub struct DiscordDispatchEvent {
     pub event_type: WebhookEventType,
     pub source: DiscordEventSource,
     pub channel_login: Option<String>,
+    pub avatar_url: Option<String>,
+    pub thumbnail_url: Option<String>,
     pub source_tags: Vec<String>,
     pub title_override: Option<String>,
     pub description: Option<String>,
@@ -64,6 +66,8 @@ impl DiscordDispatchEvent {
             event_type,
             source,
             channel_login: None,
+            avatar_url: None,
+            thumbnail_url: None,
             source_tags: Vec::new(),
             title_override: None,
             description: None,
@@ -88,6 +92,369 @@ impl DiscordDispatchEvent {
 pub struct DiscordTestResult {
     pub status_code: u16,
     pub message: String,
+}
+
+/// Resolves the effective message language for a given webhook (`En` by default).
+pub fn resolve_webhook_lang(wh_lang: WebhookLanguage, app_lang: Lang) -> Lang {
+    match wh_lang {
+        WebhookLanguage::En => Lang::En,
+        WebhookLanguage::Fr => Lang::Fr,
+        WebhookLanguage::App => app_lang,
+    }
+}
+
+/// Returns the default preset template for a given event type and language.
+/// English (`Lang::En`) is the default across all new webhooks and Reset-to-Default actions.
+pub fn default_event_template(event_type: WebhookEventType, lang: Lang) -> WebhookEventTemplate {
+    let f = |name: &str, value: &str, inline: bool| WebhookEmbedFieldTemplate {
+        name: name.to_string(),
+        value: value.to_string(),
+        inline,
+    };
+
+    match (event_type, lang) {
+        // 1. Giveaway Detected
+        (WebhookEventType::GiveawayDetected, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} Giveaway active on **{channel}** — type `{keyword}` in chat!".into(),
+            use_embed: true,
+            embed_title: "Giveaway Detected — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{title}".into(),
+            embed_color: HEX_GIVEAWAY_PURPLE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Command", "`{keyword}`", true),
+                f("Confidence", "{confidence}", true),
+                f("Game", "{game}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::GiveawayDetected, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} Giveaway actif sur **{channel}** — tape `{keyword}` dans le chat !".into(),
+            use_embed: true,
+            embed_title: "Giveaway détecté — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{title}".into(),
+            embed_color: HEX_GIVEAWAY_PURPLE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Commande", "`{keyword}`", true),
+                f("Fiabilité", "{confidence}", true),
+                f("Jeu", "{game}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 2. Drop Claimed
+        (WebhookEventType::DropClaimed, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} Drop claimed: **{drop_name}**!".into(),
+            use_embed: true,
+            embed_title: "Drop Claimed — {drop_name}".into(),
+            embed_url_enabled: true,
+            embed_description: "Campaign: {campaign_name}".into(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: false,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Reward", "{drop_name}", true),
+                f("Game", "{game}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::DropClaimed, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} Drop réclamé : **{drop_name}** !".into(),
+            use_embed: true,
+            embed_title: "Drop réclamé — {drop_name}".into(),
+            embed_url_enabled: true,
+            embed_description: "Campagne : {campaign_name}".into(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: false,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Récompense", "{drop_name}", true),
+                f("Jeu", "{game}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 3. Bonus Chest Claimed
+        (WebhookEventType::BonusChestClaimed, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Bonus Chest Claimed — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Points", "{points}", true),
+                f("Balance", "{total_points}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::BonusChestClaimed, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Coffre bonus réclamé — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Points", "{points}", true),
+                f("Solde", "{total_points}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 4. Watch Streak
+        (WebhookEventType::WatchStreak, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Watch Streak Validated — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Points", "{points}", true),
+                f("Balance", "{total_points}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::WatchStreak, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Watch Streak validée — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Points", "{points}", true),
+                f("Solde", "{total_points}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 5. Raid Joined
+        (WebhookEventType::RaidJoined, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Raid Joined — {raid_target}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Raid Target", "{raid_target}", true),
+                f("Points", "{points}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::RaidJoined, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Raid rejoint — {raid_target}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Cible du raid", "{raid_target}", true),
+                f("Points", "{points}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 6. Moment Claimed
+        (WebhookEventType::MomentClaimed, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Moment Claimed — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Channel", "{channel}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::MomentClaimed, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "Moment réclamé — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Chaîne", "{channel}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 7. Channel Online
+        (WebhookEventType::ChannelOnline, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} **{channel}** is now live!".into(),
+            use_embed: true,
+            embed_title: "{channel} is Live".into(),
+            embed_url_enabled: true,
+            embed_description: "{title}".into(),
+            embed_color: HEX_LIVE_BLUE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Game", "{game}", true),
+                f("Viewers", "{viewers}", true),
+                f("Started", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::ChannelOnline, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} **{channel}** vient de passer en direct !".into(),
+            use_embed: true,
+            embed_title: "{channel} est en direct".into(),
+            embed_url_enabled: true,
+            embed_description: "{title}".into(),
+            embed_color: HEX_LIVE_BLUE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: true,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Jeu", "{game}", true),
+                f("Viewers", "{viewers}", true),
+                f("Début", "{timestamp}", true),
+            ],
+        },
+
+        // 8. Channel Offline
+        (WebhookEventType::ChannelOffline, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "{channel} went Offline".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_OFFLINE_SLATE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![f("Time", "{timestamp}", true)],
+        },
+        (WebhookEventType::ChannelOffline, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "{channel} est passé hors ligne".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_OFFLINE_SLATE.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![f("Heure", "{timestamp}", true)],
+        },
+
+        // 9. Chat Mention
+        (WebhookEventType::ChatMention, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} Mentioned by **{author}** on **{channel}**".into(),
+            use_embed: true,
+            embed_title: "Chat Mention — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_MENTION_AMBER.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Author", "{author}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::ChatMention, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} Mentionné par **{author}** sur **{channel}**".into(),
+            use_embed: true,
+            embed_title: "Mention dans le chat — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_MENTION_AMBER.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Auteur", "{author}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 10. System Alert
+        (WebhookEventType::SystemAlert, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "{title}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_SYSTEM_RED.into(),
+            embed_show_author: false,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![f("Time", "{timestamp}", true)],
+        },
+        (WebhookEventType::SystemAlert, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention}".into(),
+            use_embed: true,
+            embed_title: "{title}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_SYSTEM_RED.into(),
+            embed_show_author: false,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![f("Heure", "{timestamp}", true)],
+        },
+    }
 }
 
 /// Validates that a URL is an official Discord Webhook URL.
@@ -136,20 +503,17 @@ pub fn detect_chat_mention(text: &str, own_login: &str, sender_username: &str) -
         let start = search_from + rel;
         let end = start + tlen;
 
-        // Character before match must be start-of-string, '@', or non-username-char
         let left_ok = if start == 0 {
             true
         } else {
             let prev = bytes[start - 1];
             if prev == b'@' {
-                // Ensure '@' itself isn't preceded by an alphanumeric char (e.g. email foo@bar)
                 start == 1 || !is_twitch_ident_byte(bytes[start - 2])
             } else {
                 !is_twitch_ident_byte(prev)
             }
         };
 
-        // Character after match must be end-of-string or non-username-char
         let right_ok = if end == bytes.len() {
             true
         } else {
@@ -184,21 +548,35 @@ pub fn spawn_discord_worker(app: AppHandle) {
         let mut last_sent_per_webhook: HashMap<String, Instant> = HashMap::new();
         let mut dedup_map: HashMap<(String, String, WebhookEventType), Instant> = HashMap::new();
 
-        while let Some(ev) = rx.recv().await {
+        while let Some(mut ev) = rx.recv().await {
             let now = Instant::now();
-            // Periodic lightweight prune of dedup cache
             if dedup_map.len() > 256 {
                 dedup_map.retain(|_, &mut exp| now < exp);
             }
 
-            let (webhooks, http, lang) = {
+            let (webhooks, channels_cfg, http, app_lang) = {
                 let state = app_init.state::<AppState>();
-                let whs = state.config.read().await.discord_webhooks.clone();
-                (whs, state.http.clone(), state.lang())
+                let cfg = state.config.read().await;
+                (
+                    cfg.discord_webhooks.clone(),
+                    cfg.channels.clone(),
+                    state.http.clone(),
+                    state.lang(),
+                )
             };
 
             if webhooks.is_empty() {
                 continue;
+            }
+
+            // Enrich `avatar_url` automatically from configured channels when absent
+            if ev.avatar_url.is_none() {
+                if let Some(ref login) = ev.channel_login {
+                    ev.avatar_url = channels_cfg
+                        .iter()
+                        .find(|c| c.login.eq_ignore_ascii_case(login))
+                        .and_then(|c| c.avatar_url.clone());
+                }
             }
 
             let channel_key = ev
@@ -230,7 +608,7 @@ pub fn spawn_discord_worker(app: AppHandle) {
                     }
                 }
 
-                let payload = build_discord_payload(wh, rule, &ev, lang);
+                let payload = build_discord_payload(wh, rule, &ev, app_lang);
                 match post_webhook_with_retry(&http, &wh.webhook_url, &payload).await {
                     Ok(_) => {
                         last_sent_per_webhook.insert(wh.id.clone(), Instant::now());
@@ -260,7 +638,6 @@ pub fn webhook_matches_event<'a>(
 
     let rule = wh.events.iter().find(|r| r.event_type == ev.event_type)?;
 
-    // System alerts bypass channel source/tag filters so critical notifications always deliver
     if ev.source != DiscordEventSource::System {
         match wh.source_filter {
             WebhookSourceFilter::All => {}
@@ -307,16 +684,11 @@ pub fn webhook_matches_event<'a>(
     Some(rule)
 }
 
-/// Formats `mention_target` into an external Discord `"content"` string and matching `"allowed_mentions"` object.
-/// Supports `@here`, `@everyone`, raw numeric Role IDs (`123456789...` -> `<@&123456789...>`),
-/// explicit `<@&ROLE_ID>`, and user mentions `<@USER_ID>` / `user:USER_ID`.
+/// Formats `mention_target` into an external Discord mention string and matching `allowed_mentions` object.
 pub fn build_mention_content_and_allowed(mention_target: Option<&str>) -> (String, Value) {
     let raw = mention_target.unwrap_or_default().trim();
     if raw.is_empty() {
-        return (
-            String::new(),
-            json!({ "parse": [] }),
-        );
+        return (String::new(), json!({ "parse": [] }));
     }
 
     let mut tokens: Vec<String> = Vec::new();
@@ -369,7 +741,6 @@ pub fn build_mention_content_and_allowed(mention_target: Option<&str>) -> (Strin
                 }
             }
         } else if p.len() >= 15 && p.bytes().all(|b| b.is_ascii_digit()) {
-            // Raw Discord Snowflake pasted directly -> format automatically as Role ping `<@&ROLE_ID>`
             if !role_ids.iter().any(|r| r == p) {
                 role_ids.push(p.to_string());
                 tokens.push(format!("<@&{p}>"));
@@ -391,15 +762,215 @@ pub fn build_mention_content_and_allowed(mention_target: Option<&str>) -> (Strin
     (tokens.join(" "), allowed)
 }
 
-/// Builds a clean, localized EN/FR Discord Webhook JSON payload with external mentions and rich embed.
+/// Parses a `#RRGGBB` or `RRGGBB` hex color string into Discord's integer color value.
+pub fn parse_hex_color(raw: &str, fallback: u32) -> u32 {
+    let clean = raw.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let Ok(v) = u32::from_str_radix(clean, 16) {
+            return v;
+        }
+    }
+    fallback
+}
+
+/// Builds the full placeholder substitution map for a Discord event.
+pub fn build_placeholder_map(
+    ev: &DiscordDispatchEvent,
+    mention_text: &str,
+    lang: Lang,
+) -> HashMap<&'static str, String> {
+    let mut vars: HashMap<&'static str, String> = HashMap::with_capacity(20);
+
+    let channel = ev.channel_login.clone().unwrap_or_default();
+    let channel_url = ev
+        .url_override
+        .clone()
+        .or_else(|| {
+            if channel.is_empty() {
+                None
+            } else {
+                Some(format!("https://twitch.tv/{channel}"))
+            }
+        })
+        .unwrap_or_default();
+    let avatar_url = ev.avatar_url.clone().unwrap_or_default();
+    let game = ev
+        .game_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| match (ev.event_type, lang) {
+            (WebhookEventType::DropClaimed, Lang::En) => "Twitch".to_string(),
+            (WebhookEventType::DropClaimed, Lang::Fr) => "Événement Twitch".to_string(),
+            (_, Lang::En) => "None".to_string(),
+            (_, Lang::Fr) => "Aucun".to_string(),
+        });
+
+    let title = ev
+        .title_override
+        .as_deref()
+        .or(ev.stream_title.as_deref())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let viewers = ev
+        .viewer_count
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+
+    let source = match ev.source {
+        DiscordEventSource::Radar => {
+            if ev.source_tags.is_empty() {
+                "Radar".to_string()
+            } else {
+                format!("Radar · {}", ev.source_tags.join(" · "))
+            }
+        }
+        DiscordEventSource::System => "System".to_string(),
+        DiscordEventSource::MainChannel => match lang {
+            Lang::En => "Main channel".to_string(),
+            Lang::Fr => "Chaîne principale".to_string(),
+        },
+    };
+
+    let timestamp = format!("<t:{}:R>", ev.timestamp_unix);
+
+    // Event-specific variables
+    let keyword = ev.command.clone().unwrap_or_default();
+    let confidence = ev
+        .confidence
+        .map(|c| match (lang, c) {
+            (Lang::En, GiveawayConfidence::Command) => "Command".to_string(),
+            (Lang::En, GiveawayConfidence::ModBoost) => "Mod/Bot announcement".to_string(),
+            (Lang::En, GiveawayConfidence::PriorityKeyword) => "Priority keyword".to_string(),
+            (Lang::En, GiveawayConfidence::PlainWord) => "Keyword".to_string(),
+            (Lang::Fr, GiveawayConfidence::Command) => "Commande".to_string(),
+            (Lang::Fr, GiveawayConfidence::ModBoost) => "Annonce Mod/Bot".to_string(),
+            (Lang::Fr, GiveawayConfidence::PriorityKeyword) => "Mot-clé prioritaire".to_string(),
+            (Lang::Fr, GiveawayConfidence::PlainWord) => "Mot-clé".to_string(),
+        })
+        .unwrap_or_default();
+
+    let author = ev.mention_sender.clone().unwrap_or_default();
+    let message = ev
+        .mention_message
+        .as_deref()
+        .or(ev.description.as_deref())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let points = ev.amount_label.clone().unwrap_or_default();
+    let total_points = ev
+        .balance
+        .map(|b| format!("{b} pts"))
+        .unwrap_or_default();
+    let raid_target = if ev.event_type == WebhookEventType::RaidJoined {
+        channel.clone()
+    } else {
+        String::new()
+    };
+
+    let drop_name = if ev.event_type == WebhookEventType::DropClaimed {
+        ev.amount_label
+            .clone()
+            .unwrap_or_else(|| "Twitch Drop".to_string())
+    } else {
+        String::new()
+    };
+    let campaign_name = if ev.event_type == WebhookEventType::DropClaimed {
+        ev.description.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    vars.insert("{mention}", mention_text.to_string());
+    vars.insert("{channel}", channel);
+    vars.insert("{channel_url}", channel_url);
+    vars.insert("{avatar_url}", avatar_url);
+    vars.insert("{game}", game);
+    vars.insert("{title}", title);
+    vars.insert("{viewers}", viewers);
+    vars.insert("{source}", source);
+    vars.insert("{timestamp}", timestamp);
+    vars.insert("{keyword}", keyword);
+    vars.insert("{confidence}", confidence);
+    vars.insert("{author}", author);
+    vars.insert("{message}", message);
+    vars.insert("{points}", points);
+    vars.insert("{total_points}", total_points);
+    vars.insert("{raid_target}", raid_target);
+    vars.insert("{drop_name}", drop_name);
+    vars.insert("{campaign_name}", campaign_name);
+    vars
+}
+
+/// Replaces all `{variable}` placeholders and cleans up blank/orphaned lines and double spaces.
+pub fn render_template_text(template: &str, vars: &HashMap<&'static str, String>) -> String {
+    let mut rendered = template.to_string();
+    for (key, val) in vars {
+        if rendered.contains(key) {
+            rendered = rendered.replace(key, val);
+        }
+    }
+
+    // Remove empty/whitespace-only lines and trim leading/trailing spaces on each line
+    let cleaned_lines: Vec<String> = rendered
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            // Collapse leading double spaces caused by an empty `{mention}` at start of line
+            let mut out = String::with_capacity(trimmed.len());
+            let mut prev_space = false;
+            for ch in trimmed.chars() {
+                if ch == ' ' {
+                    if !prev_space {
+                        out.push(ch);
+                    }
+                    prev_space = true;
+                } else {
+                    prev_space = false;
+                    out.push(ch);
+                }
+            }
+            out
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    cleaned_lines.join("\n")
+}
+
+fn is_meaningful_field_value(rendered: &str) -> bool {
+    let t = rendered.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // Reject values that became empty inline code blocks like `` or ```` after placeholder substitution
+    let stripped = t.trim_matches('`').trim();
+    !stripped.is_empty()
+}
+
+/// Builds a clean, Discord-API-safe JSON payload from the webhook's language, custom template
+/// (or default English/French preset), mention rules, and dynamic placeholders.
 pub fn build_discord_payload(
     wh: &DiscordWebhookConfig,
     rule: &WebhookEventRule,
     ev: &DiscordDispatchEvent,
-    lang: Lang,
+    app_lang: Lang,
 ) -> Value {
-    let (content, allowed_mentions) =
+    let effective_lang = resolve_webhook_lang(wh.language, app_lang);
+    let tpl = rule
+        .template
+        .clone()
+        .unwrap_or_else(|| default_event_template(ev.event_type, effective_lang));
+
+    let (mention_str, allowed_mentions) =
         build_mention_content_and_allowed(rule.mention_target.as_deref());
+
+    let vars = build_placeholder_map(ev, &mention_str, effective_lang);
 
     let username = wh
         .custom_username
@@ -408,255 +979,133 @@ pub fn build_discord_payload(
         .filter(|s| !s.is_empty())
         .unwrap_or("TwitchViewer");
 
-    let channel_display = ev.channel_login.as_deref().unwrap_or("TwitchViewer");
-    let target_url = ev.url_override.clone().or_else(|| {
-        ev.channel_login
-            .as_deref()
-            .map(|ch| format!("https://twitch.tv/{ch}"))
-    });
-    let rel_time = format!("<t:{}:R>", ev.timestamp_unix);
-
-    let mut fields: Vec<Value> = Vec::new();
-    let (color, title, description) = match ev.event_type {
-        WebhookEventType::GiveawayDetected => {
-            let is_high_conf = matches!(
-                ev.confidence,
-                Some(GiveawayConfidence::ModBoost | GiveawayConfidence::PriorityKeyword)
-            );
-            let col = if is_high_conf {
-                COLOR_GIVEAWAY_GOLD
-            } else {
-                COLOR_GIVEAWAY_PURPLE
-            };
-            let cmd = ev.command.as_deref().unwrap_or("!giveaway");
-            fields.push(json!({
-                "name": i18n::discord_field_command(lang),
-                "value": format!("`{cmd}`"),
-                "inline": true,
-            }));
-            if let Some(conf) = ev.confidence {
-                fields.push(json!({
-                    "name": i18n::discord_field_confidence(lang),
-                    "value": i18n::radar_confidence_label(lang, conf),
-                    "inline": true,
-                }));
-            }
-            if let Some(users) = ev.unique_users {
-                fields.push(json!({
-                    "name": i18n::discord_field_users(lang),
-                    "value": users.to_string(),
-                    "inline": true,
-                }));
-            }
-            let src_text = match ev.source {
-                DiscordEventSource::Radar => {
-                    if ev.source_tags.is_empty() {
-                        "Radar".to_string()
-                    } else {
-                        format!("Radar · {}", ev.source_tags.join(" · "))
-                    }
-                }
-                _ => i18n::discord_source_main(lang).to_string(),
-            };
-            fields.push(json!({
-                "name": i18n::discord_field_source(lang),
-                "value": src_text,
-                "inline": true,
-            }));
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            if let Some(ref st) = ev.stream_title {
-                if !st.trim().is_empty() {
-                    fields.push(json!({
-                        "name": i18n::discord_field_stream_title(lang),
-                        "value": truncate_discord(st, 220),
-                        "inline": false,
-                    }));
-                }
-            }
-            (
-                col,
-                i18n::discord_title_giveaway(lang, channel_display),
-                None,
-            )
-        }
-        WebhookEventType::DropClaimed => {
-            fields.push(json!({
-                "name": i18n::discord_field_reward(lang),
-                "value": ev.amount_label.as_deref().unwrap_or("Twitch Drop"),
-                "inline": true,
-            }));
-            if let Some(ref game) = ev.game_name {
-                fields.push(json!({
-                    "name": i18n::discord_field_game(lang),
-                    "value": game,
-                    "inline": true,
-                }));
-            }
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            (
-                COLOR_REWARD_GREEN,
-                i18n::discord_title_drop(lang),
-                ev.description.clone(),
-            )
-        }
-        WebhookEventType::BonusChestClaimed
-        | WebhookEventType::WatchStreak
-        | WebhookEventType::RaidJoined
-        | WebhookEventType::MomentClaimed => {
-            let gain_type = i18n::discord_event_label(lang, ev.event_type);
-            fields.push(json!({
-                "name": i18n::discord_field_reward_type(lang),
-                "value": gain_type,
-                "inline": true,
-            }));
-            if let Some(ref amount) = ev.amount_label {
-                fields.push(json!({
-                    "name": i18n::discord_field_gain(lang),
-                    "value": amount,
-                    "inline": true,
-                }));
-            }
-            if let Some(bal) = ev.balance {
-                fields.push(json!({
-                    "name": i18n::discord_field_balance(lang),
-                    "value": format!("{bal} pts"),
-                    "inline": true,
-                }));
-            }
-            if let Some(ref src_ch) = ev.source_channel_login {
-                fields.push(json!({
-                    "name": i18n::discord_field_raid_route(lang),
-                    "value": format!("{src_ch} → {channel_display}"),
-                    "inline": true,
-                }));
-            }
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            (
-                COLOR_REWARD_GREEN,
-                i18n::discord_title_channel_event(lang, ev.event_type, channel_display),
-                ev.description.clone(),
-            )
-        }
-        WebhookEventType::ChannelOnline | WebhookEventType::ChannelOffline => {
-            let col = if ev.event_type == WebhookEventType::ChannelOnline {
-                COLOR_LIVE_BLUE
-            } else {
-                COLOR_OFFLINE_SLATE
-            };
-            if let Some(ref game) = ev.game_name {
-                if !game.trim().is_empty() {
-                    fields.push(json!({
-                        "name": i18n::discord_field_game(lang),
-                        "value": game,
-                        "inline": true,
-                    }));
-                }
-            }
-            if let Some(viewers) = ev.viewer_count {
-                fields.push(json!({
-                    "name": i18n::discord_field_viewers(lang),
-                    "value": viewers.to_string(),
-                    "inline": true,
-                }));
-            }
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            if let Some(ref st) = ev.stream_title {
-                if !st.trim().is_empty() {
-                    fields.push(json!({
-                        "name": i18n::discord_field_stream_title(lang),
-                        "value": truncate_discord(st, 220),
-                        "inline": false,
-                    }));
-                }
-            }
-            (
-                col,
-                i18n::discord_title_channel_event(lang, ev.event_type, channel_display),
-                ev.description.clone(),
-            )
-        }
-        WebhookEventType::ChatMention => {
-            if let Some(ref sender) = ev.mention_sender {
-                fields.push(json!({
-                    "name": i18n::discord_field_sender(lang),
-                    "value": sender,
-                    "inline": true,
-                }));
-            }
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            if let Some(ref msg) = ev.mention_message {
-                fields.push(json!({
-                    "name": i18n::discord_field_message(lang),
-                    "value": truncate_discord(msg, 350),
-                    "inline": false,
-                }));
-            }
-            (
-                COLOR_MENTION_AMBER,
-                i18n::discord_title_channel_event(lang, ev.event_type, channel_display),
-                None,
-            )
-        }
-        WebhookEventType::SystemAlert => {
-            fields.push(json!({
-                "name": i18n::discord_field_when(lang),
-                "value": rel_time,
-                "inline": true,
-            }));
-            (
-                COLOR_SYSTEM_RED,
-                ev.title_override
-                    .clone()
-                    .unwrap_or_else(|| i18n::discord_title_system(lang)),
-                ev.description.clone(),
-            )
-        }
-    };
-
-    let mut embed = json!({
-        "title": title,
-        "color": color,
-        "fields": fields,
-        "footer": {
-            "text": "TwitchViewer"
-        },
-        "timestamp": Utc::now().to_rfc3339(),
-    });
-
-    if let Some(ref url) = target_url {
-        embed["url"] = Value::String(url.clone());
+    let mut content = render_template_text(&tpl.content_template, &vars);
+    // If content_template was left empty but a ping is configured, still deliver the ping in `content`
+    if content.is_empty() && !mention_str.is_empty() {
+        content = mention_str.clone();
     }
-    if let Some(desc) = description {
-        if !desc.trim().is_empty() {
-            embed["description"] = Value::String(truncate_discord(&desc, 500));
-        }
-    }
+    content = truncate_discord(&content, 2000);
 
     let mut payload = json!({
         "username": username,
         "allowed_mentions": allowed_mentions,
-        "embeds": [embed],
     });
+
+    if tpl.use_embed {
+        let default_color = match ev.event_type {
+            WebhookEventType::GiveawayDetected => 0x9146FF,
+            WebhookEventType::DropClaimed
+            | WebhookEventType::BonusChestClaimed
+            | WebhookEventType::WatchStreak
+            | WebhookEventType::RaidJoined
+            | WebhookEventType::MomentClaimed => 0x10B981,
+            WebhookEventType::ChannelOnline => 0x3B82F6,
+            WebhookEventType::ChannelOffline => 0x64748B,
+            WebhookEventType::ChatMention => 0xF59E0B,
+            WebhookEventType::SystemAlert => 0xEF4444,
+        };
+        let color = parse_hex_color(&tpl.embed_color, default_color);
+
+        let mut embed = serde_json::Map::new();
+        embed.insert("color".to_string(), Value::Number(color.into()));
+
+        let rendered_title = truncate_discord(&render_template_text(&tpl.embed_title, &vars), 256);
+        if !rendered_title.is_empty() {
+            embed.insert("title".to_string(), Value::String(rendered_title));
+        }
+
+        if tpl.embed_url_enabled {
+            let url = vars.get("{channel_url}").map(String::as_str).unwrap_or("");
+            if url.starts_with("https://") || url.starts_with("http://") {
+                embed.insert("url".to_string(), Value::String(url.to_string()));
+            }
+        }
+
+        let rendered_desc =
+            truncate_discord(&render_template_text(&tpl.embed_description, &vars), 4000);
+        if !rendered_desc.is_empty() {
+            embed.insert("description".to_string(), Value::String(rendered_desc));
+        }
+
+        if tpl.embed_show_author {
+            let author_name = ev
+                .channel_login
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("TwitchViewer");
+            let mut author_obj = serde_json::Map::new();
+            author_obj.insert("name".to_string(), Value::String(author_name.to_string()));
+            if let Some(ch_url) = vars
+                .get("{channel_url}")
+                .filter(|u| u.starts_with("https://"))
+            {
+                author_obj.insert("url".to_string(), Value::String(ch_url.clone()));
+            }
+            if let Some(ref avatar) = ev.avatar_url {
+                if avatar.starts_with("https://") {
+                    author_obj.insert("icon_url".to_string(), Value::String(avatar.clone()));
+                }
+            }
+            embed.insert("author".to_string(), Value::Object(author_obj));
+        }
+
+        if tpl.embed_show_thumbnail {
+            let thumb = ev
+                .thumbnail_url
+                .as_deref()
+                .or(ev.avatar_url.as_deref())
+                .filter(|u| u.starts_with("https://"));
+            if let Some(thumb_url) = thumb {
+                embed.insert("thumbnail".to_string(), json!({ "url": thumb_url }));
+            }
+        }
+
+        let mut rendered_fields: Vec<Value> = Vec::new();
+        for fld in tpl.embed_fields.iter().take(25) {
+            let fname = truncate_discord(&render_template_text(&fld.name, &vars), 256);
+            let fval = truncate_discord(&render_template_text(&fld.value, &vars), 1024);
+            if !fname.is_empty() && is_meaningful_field_value(&fval) {
+                rendered_fields.push(json!({
+                    "name": fname,
+                    "value": fval,
+                    "inline": fld.inline,
+                }));
+            }
+        }
+        if !rendered_fields.is_empty() {
+            embed.insert("fields".to_string(), Value::Array(rendered_fields));
+        }
+
+        let rendered_footer =
+            truncate_discord(&render_template_text(&tpl.embed_footer, &vars), 2048);
+        if !rendered_footer.is_empty() {
+            embed.insert("footer".to_string(), json!({ "text": rendered_footer }));
+        }
+
+        if tpl.embed_timestamp {
+            embed.insert("timestamp".to_string(), Value::String(Utc::now().to_rfc3339()));
+        }
+
+        // Guard against an empty embed object (Discord rejects embeds with neither title/desc/fields/author/footer)
+        let has_visible_embed_content = embed.contains_key("title")
+            || embed.contains_key("description")
+            || embed.contains_key("fields")
+            || embed.contains_key("author")
+            || embed.contains_key("footer");
+        if has_visible_embed_content {
+            payload["embeds"] = Value::Array(vec![Value::Object(embed)]);
+        }
+    }
+
+    // Discord requires at least `content` or `embeds` to be non-empty
+    if content.is_empty() && payload.get("embeds").is_none() {
+        let fallback = render_template_text(&tpl.embed_title, &vars);
+        content = if fallback.is_empty() {
+            "TwitchViewer notification".to_string()
+        } else {
+            truncate_discord(&fallback, 2000)
+        };
+    }
 
     if !content.is_empty() {
         payload["content"] = Value::String(content);
@@ -665,47 +1114,112 @@ pub fn build_discord_payload(
     payload
 }
 
-/// Sends a synchronous test embed to validate URL, permissions, and role mention formatting.
+/// Builds a realistic sample event for testing any event type's template directly on Discord.
+pub fn build_sample_test_event(
+    event_type: WebhookEventType,
+    wh_name: &str,
+    lang: Lang,
+) -> DiscordDispatchEvent {
+    let mut ev = DiscordDispatchEvent::new(
+        event_type,
+        match event_type {
+            WebhookEventType::SystemAlert => DiscordEventSource::System,
+            _ => DiscordEventSource::MainChannel,
+        },
+    );
+    ev.channel_login = Some("twitch_streamer".to_string());
+    ev.game_name = Some("Sea of Thieves".to_string());
+    ev.stream_title = Some("Drops Enabled! Community Event & Giveaways".to_string());
+    ev.viewer_count = Some(1420);
+    ev.avatar_url = Some(
+        "https://static-cdn.jtvnw.net/user-default-pictures-uv/cdd517fe-def4-11e9-948e-784f43822e80-profile_image-70x70.png"
+            .to_string(),
+    );
+
+    match event_type {
+        WebhookEventType::GiveawayDetected => {
+            ev.command = Some("!giveaway".to_string());
+            ev.confidence = Some(GiveawayConfidence::ModBoost);
+            ev.unique_users = Some(14);
+            ev.mention_sender = Some("Nightbot".to_string());
+            ev.mention_message = Some("Type !giveaway in chat to enter the raffle!".to_string());
+        }
+        WebhookEventType::DropClaimed => {
+            ev.amount_label = Some("Obsidian Capstan".to_string());
+            ev.description = Some("Season Community Drops".to_string());
+            ev.url_override = Some("https://www.twitch.tv/drops/inventory".to_string());
+        }
+        WebhookEventType::BonusChestClaimed => {
+            ev.amount_label = Some("+50 pts".to_string());
+            ev.balance = Some(12450);
+        }
+        WebhookEventType::WatchStreak => {
+            ev.amount_label = Some("+350 pts".to_string());
+            ev.balance = Some(12800);
+        }
+        WebhookEventType::RaidJoined => {
+            ev.source_channel_login = Some("friendly_host".to_string());
+            ev.amount_label = Some("+250 pts".to_string());
+            ev.balance = Some(13050);
+        }
+        WebhookEventType::MomentClaimed => {
+            ev.amount_label = Some("Community Moment".to_string());
+        }
+        WebhookEventType::ChannelOnline | WebhookEventType::ChannelOffline => {}
+        WebhookEventType::ChatMention => {
+            ev.mention_sender = Some("StreamElements".to_string());
+            ev.mention_message = Some("Congrats @YourUsername, you won the giveaway!".to_string());
+        }
+        WebhookEventType::SystemAlert => {
+            ev.title_override = Some(i18n::discord_test_title(lang, wh_name));
+            ev.description = Some(i18n::discord_test_desc(lang, 1));
+            ev.url_override = Some("https://github.com/sonny3828/TwitchViewer".to_string());
+        }
+    }
+
+    ev
+}
+
+/// Sends a synchronous test message using the webhook's exact configured template & language.
 pub async fn send_test_webhook(
     http: &Client,
     wh: &DiscordWebhookConfig,
-    lang: Lang,
+    event_type: Option<WebhookEventType>,
+    app_lang: Lang,
 ) -> AppResult<DiscordTestResult> {
     if !is_valid_discord_webhook_url(&wh.webhook_url) {
-        return Err(AppError::InvalidConfig(i18n::err_discord_invalid_url(lang)));
+        return Err(AppError::InvalidConfig(i18n::err_discord_invalid_url(app_lang)));
     }
 
-    // Pick first configured mention_target so the user can visually verify their role ping
-    let sample_mention = wh
-        .events
-        .iter()
-        .find_map(|r| {
-            r.mention_target
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .map(String::from);
+    let effective_lang = resolve_webhook_lang(wh.language, app_lang);
 
-    let rule = WebhookEventRule {
-        event_type: WebhookEventType::SystemAlert,
-        mention_target: sample_mention,
+    let chosen_rule = if let Some(ev_type) = event_type {
+        wh.events
+            .iter()
+            .find(|r| r.event_type == ev_type)
+            .cloned()
+            .unwrap_or(WebhookEventRule {
+                event_type: ev_type,
+                mention_target: None,
+                template: None,
+            })
+    } else if let Some(first_rule) = wh.events.first() {
+        first_rule.clone()
+    } else {
+        WebhookEventRule {
+            event_type: WebhookEventType::SystemAlert,
+            mention_target: None,
+            template: None,
+        }
     };
 
-    let mut ev = DiscordDispatchEvent::new(
-        WebhookEventType::SystemAlert,
-        DiscordEventSource::System,
-    );
-    ev.title_override = Some(i18n::discord_test_title(lang, &wh.name));
-    ev.description = Some(i18n::discord_test_desc(lang, wh.events.len()));
-    ev.url_override = Some("https://github.com/sonny3828/TwitchViewer".to_string());
-
-    let payload = build_discord_payload(wh, &rule, &ev, lang);
+    let sample_ev = build_sample_test_event(chosen_rule.event_type, &wh.name, effective_lang);
+    let payload = build_discord_payload(wh, &chosen_rule, &sample_ev, app_lang);
     let status = post_webhook_with_retry(http, &wh.webhook_url, &payload).await?;
 
     Ok(DiscordTestResult {
         status_code: status,
-        message: i18n::discord_test_ok(lang, status),
+        message: i18n::discord_test_ok(app_lang, status),
     })
 }
 
@@ -765,7 +1279,9 @@ async fn post_webhook_with_retry(
         )));
     }
 
-    Err(AppError::System("Discord webhook retry limit reached".to_string()))
+    Err(AppError::System(
+        "Discord webhook retry limit reached".to_string(),
+    ))
 }
 
 fn truncate_discord(s: &str, max_chars: usize) -> String {
@@ -791,15 +1307,22 @@ mod tests {
         assert!(is_valid_discord_webhook_url(
             "https://discordapp.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456"
         ));
-        assert!(!is_valid_discord_webhook_url("http://discord.com/api/webhooks/123/abc"));
-        assert!(!is_valid_discord_webhook_url("https://example.com/api/webhooks/123/abcdefghijklmnop"));
-        assert!(!is_valid_discord_webhook_url("https://discord.com/api/webhooks/notdigits/abcdefghijklmnop"));
+        assert!(!is_valid_discord_webhook_url(
+            "http://discord.com/api/webhooks/123/abc"
+        ));
+        assert!(!is_valid_discord_webhook_url(
+            "https://example.com/api/webhooks/123/abcdefghijklmnop"
+        ));
+        assert!(!is_valid_discord_webhook_url(
+            "https://discord.com/api/webhooks/notdigits/abcdefghijklmnop"
+        ));
     }
 
     #[test]
     fn formats_role_ids_and_mentions_outside_embed() {
-        let (content, allowed) =
-            build_mention_content_and_allowed(Some("123456789012345678, @here, <@987654321098765432>"));
+        let (content, allowed) = build_mention_content_and_allowed(Some(
+            "123456789012345678, @here, <@987654321098765432>",
+        ));
         assert_eq!(
             content,
             "<@&123456789012345678> @here <@987654321098765432>"
@@ -811,11 +1334,31 @@ mod tests {
 
     #[test]
     fn detects_whole_word_chat_mentions_only() {
-        assert!(detect_chat_mention("Congrats @Sonny3828 you won!", "sonny3828", "nightbot"));
-        assert!(detect_chat_mention("sonny3828 won the giveaway!", "sonny3828", "streamelements"));
-        assert!(!detect_chat_mention("Hello sonny382899!", "sonny3828", "alice"));
-        assert!(!detect_chat_mention("I am sonny3828", "sonny3828", "sonny3828"));
-        assert!(!detect_chat_mention("contact@sonny3828.com", "sonny3828", "alice"));
+        assert!(detect_chat_mention(
+            "Congrats @Sonny3828 you won!",
+            "sonny3828",
+            "nightbot"
+        ));
+        assert!(detect_chat_mention(
+            "sonny3828 won the giveaway!",
+            "sonny3828",
+            "streamelements"
+        ));
+        assert!(!detect_chat_mention(
+            "Hello sonny382899!",
+            "sonny3828",
+            "alice"
+        ));
+        assert!(!detect_chat_mention(
+            "I am sonny3828",
+            "sonny3828",
+            "sonny3828"
+        ));
+        assert!(!detect_chat_mention(
+            "contact@sonny3828.com",
+            "sonny3828",
+            "alice"
+        ));
     }
 
     #[test]
@@ -825,10 +1368,12 @@ mod tests {
             name: "#giveaways-sot".into(),
             webhook_url: "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456".into(),
             enabled: true,
+            language: WebhookLanguage::En,
             custom_username: None,
             events: vec![WebhookEventRule {
                 event_type: WebhookEventType::GiveawayDetected,
                 mention_target: Some("111222333444555666".into()),
+                template: None,
             }],
             source_filter: WebhookSourceFilter::RadarOnly,
             tag_filters: vec!["SOT".into()],
@@ -848,5 +1393,79 @@ mod tests {
         let mut ev_wrong_tag = ev_match.clone();
         ev_wrong_tag.source_tags = vec!["Valorant".into()];
         assert!(webhook_matches_event(&wh_sot, &ev_wrong_tag).is_none());
+    }
+
+    #[test]
+    fn defaults_to_english_and_strips_empty_fields_after_substitution() {
+        let wh = DiscordWebhookConfig {
+            id: "wh-en".into(),
+            name: "#alerts".into(),
+            webhook_url: "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456".into(),
+            enabled: true,
+            language: WebhookLanguage::default(), // En!
+            custom_username: Some("AlertBot".into()),
+            events: vec![WebhookEventRule {
+                event_type: WebhookEventType::GiveawayDetected,
+                mention_target: Some("123456789012345678".into()),
+                template: None,
+            }],
+            source_filter: WebhookSourceFilter::All,
+            tag_filters: vec![],
+        };
+        let mut ev = DiscordDispatchEvent::new(
+            WebhookEventType::GiveawayDetected,
+            DiscordEventSource::MainChannel,
+        );
+        ev.channel_login = Some("pirate_live".into());
+        ev.command = Some("!obsidian".into());
+        ev.confidence = Some(GiveawayConfidence::Command);
+        ev.game_name = Some("Sea of Thieves".into());
+
+        // Even if app UI is French, WebhookLanguage::En keeps webhook output in English!
+        let payload = build_discord_payload(&wh, &wh.events[0], &ev, Lang::Fr);
+        assert_eq!(payload["username"], "AlertBot");
+        let content = payload["content"].as_str().unwrap();
+        assert!(content.starts_with("<@&123456789012345678>"));
+        assert!(content.contains("Giveaway active on **pirate_live**"));
+        assert!(content.contains("`!obsidian`"));
+        let embed = &payload["embeds"][0];
+        assert_eq!(embed["title"], "Giveaway Detected — pirate_live");
+        assert_eq!(embed["color"], 0x9146FF);
+        assert_eq!(embed["url"], "https://twitch.tv/pirate_live");
+        assert!(embed.get("description").is_none()); // empty {title} stripped cleanly!
+    }
+
+    #[test]
+    fn supports_pure_text_mode_without_embed_and_custom_placeholders() {
+        let mut tpl = default_event_template(WebhookEventType::DropClaimed, Lang::En);
+        tpl.use_embed = false;
+        tpl.content_template = "{mention} Claimed {drop_name} ({campaign_name})!".into();
+
+        let wh = DiscordWebhookConfig {
+            id: "wh-txt".into(),
+            name: "#drops".into(),
+            webhook_url: "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456".into(),
+            enabled: true,
+            language: WebhookLanguage::En,
+            custom_username: None,
+            events: vec![WebhookEventRule {
+                event_type: WebhookEventType::DropClaimed,
+                mention_target: None,
+                template: Some(tpl),
+            }],
+            source_filter: WebhookSourceFilter::All,
+            tag_filters: vec![],
+        };
+
+        let mut ev = DiscordDispatchEvent::new(
+            WebhookEventType::DropClaimed,
+            DiscordEventSource::MainChannel,
+        );
+        ev.amount_label = Some("Golden Badge".into());
+        ev.description = Some("Twitch Event".into());
+
+        let payload = build_discord_payload(&wh, &wh.events[0], &ev, Lang::En);
+        assert_eq!(payload["content"], "Claimed Golden Badge (Twitch Event)!");
+        assert!(payload.get("embeds").is_none());
     }
 }

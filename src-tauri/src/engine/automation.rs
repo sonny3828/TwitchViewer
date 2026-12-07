@@ -197,6 +197,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 d_ev.amount_label = Some(drop.benefit_name.clone());
                 d_ev.game_name = Some(game_label.clone());
                 d_ev.description = Some(drop.campaign_name.clone());
+                d_ev.thumbnail_url = drop.image_url.clone();
                 d_ev.url_override = Some("https://www.twitch.tv/drops/inventory".to_string());
                 state.dispatch_discord(d_ev);
 

@@ -26,6 +26,7 @@ import type {
   UpdaterStatusSnapshot,
   WatchGoalConfig,
   WatchingConfig,
+  WebhookEventType,
 } from "./types";
 
 export const api = {
@@ -172,6 +173,12 @@ export const api = {
     invoke<void>("remove_discord_webhook", { webhookId }),
   toggleDiscordWebhook: (webhookId: string, enabled: boolean) =>
     invoke<void>("toggle_discord_webhook", { webhookId, enabled }),
-  testDiscordWebhook: (webhook: DiscordWebhookConfig) =>
-    invoke<DiscordTestResult>("test_discord_webhook", { webhook }),
+  testDiscordWebhook: (
+    webhook: DiscordWebhookConfig,
+    eventType?: WebhookEventType | null,
+  ) =>
+    invoke<DiscordTestResult>("test_discord_webhook", {
+      webhook,
+      eventType: eventType ?? null,
+    }),
 };

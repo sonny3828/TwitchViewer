@@ -5,7 +5,7 @@ use crate::discord_webhook::{
 };
 use crate::error::{AppError, AppResult};
 use crate::i18n;
-use crate::models::config::DiscordWebhookConfig;
+use crate::models::config::{DiscordWebhookConfig, WebhookEventType};
 use crate::models::events::EVENT_STATE_CHANGED;
 use crate::models::state::AppState;
 use crate::system::tray::emit_if_window_open;
@@ -107,7 +107,8 @@ pub async fn toggle_discord_webhook(
 pub async fn test_discord_webhook(
     state: State<'_, AppState>,
     webhook: DiscordWebhookConfig,
+    event_type: Option<WebhookEventType>,
 ) -> AppResult<DiscordTestResult> {
     let lang = state.lang();
-    send_test_webhook(&state.http, &webhook, lang).await
+    send_test_webhook(&state.http, &webhook, event_type, lang).await
 }

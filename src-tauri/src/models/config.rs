@@ -433,11 +433,76 @@ impl Default for WebhookSourceFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookLanguage {
+    /// Default: crisp natural English messages & embeds.
+    En,
+    /// French messages & embeds.
+    Fr,
+    /// Follow the TwitchViewer application UI language.
+    App,
+}
+
+impl Default for WebhookLanguage {
+    fn default() -> Self {
+        Self::En
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebhookEmbedFieldTemplate {
+    pub name: String,
+    pub value: String,
+    pub inline: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebhookEventTemplate {
+    pub content_template: String,
+    #[serde(default = "default_true")]
+    pub use_embed: bool,
+    pub embed_title: String,
+    #[serde(default = "default_true")]
+    pub embed_url_enabled: bool,
+    pub embed_description: String,
+    pub embed_color: String,
+    pub embed_show_author: bool,
+    pub embed_show_thumbnail: bool,
+    pub embed_footer: String,
+    #[serde(default = "default_true")]
+    pub embed_timestamp: bool,
+    #[serde(default)]
+    pub embed_fields: Vec<WebhookEmbedFieldTemplate>,
+}
+
+impl Default for WebhookEventTemplate {
+    fn default() -> Self {
+        Self {
+            content_template: "{mention}".to_string(),
+            use_embed: true,
+            embed_title: "{channel}".to_string(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: "#9146FF".to_string(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".to_string(),
+            embed_timestamp: true,
+            embed_fields: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookEventRule {
     pub event_type: WebhookEventType,
     #[serde(default)]
     pub mention_target: Option<String>,
+    #[serde(default)]
+    pub template: Option<WebhookEventTemplate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +512,8 @@ pub struct DiscordWebhookConfig {
     pub webhook_url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub language: WebhookLanguage,
     #[serde(default)]
     pub custom_username: Option<String>,
     #[serde(default)]

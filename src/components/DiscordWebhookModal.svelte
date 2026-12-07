@@ -1,14 +1,22 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
-  import { t } from "../i18n/index.svelte";
+  import {
+    cloneTemplate,
+    defaultEventTemplate,
+    resolveWebhookLang,
+  } from "../lib/discordTemplates";
+  import { i18n, t } from "../i18n/index.svelte";
   import type {
     DiscordWebhookConfig,
     WebhookEventRule,
+    WebhookEventTemplate,
     WebhookEventType,
+    WebhookLanguage,
     WebhookSourceFilter,
   } from "../lib/types";
   import type { TranslationKey } from "../i18n/en";
+  import DiscordEmbedEditor from "./DiscordEmbedEditor.svelte";
 
   interface Props {
     initial: DiscordWebhookConfig | null;
@@ -37,6 +45,7 @@
     enabled: boolean;
     preset: MentionPreset;
     customIds: string;
+    template: WebhookEventTemplate | null;
   }
 
   function buildInitialRows(
@@ -50,6 +59,7 @@
           enabled: src === null && ev.type === "giveaway_detected",
           preset: "none",
           customIds: "",
+          template: null,
         };
       } else {
         const raw = (rule.mention_target ?? "").trim();
@@ -61,16 +71,23 @@
           preset = "custom";
           customIds = raw;
         }
-        map[ev.type] = { enabled: true, preset, customIds };
+        map[ev.type] = {
+          enabled: true,
+          preset,
+          customIds,
+          template: rule.template ? cloneTemplate(rule.template) : null,
+        };
       }
     }
     return map;
   }
 
   const init = (() => initial)();
+  let activeTab = $state<"general" | "editor">("general");
   let name = $state(init?.name ?? "");
   let webhookUrl = $state(init?.webhook_url ?? "");
   let customUsername = $state(init?.custom_username ?? "");
+  let language = $state<WebhookLanguage>(init?.language ?? "en");
   let enabled = $state(init?.enabled ?? true);
   let sourceFilter = $state<WebhookSourceFilter>(init?.source_filter ?? "all");
   let tagFiltersText = $state((init?.tag_filters ?? []).join(", "));
@@ -78,23 +95,51 @@
     buildInitialRows(init),
   );
 
+  let selectedEvent = $state<WebhookEventType>(
+    init?.events[0]?.event_type ?? "giveaway_detected",
+  );
+
   let saving = $state(false);
   let testing = $state(false);
   let testFeedback = $state<{ ok: boolean; msg: string } | null>(null);
   let localError = $state<string | null>(null);
+
+  const enabledEvents = $derived(
+    ALL_EVENTS.filter((ev) => rows[ev.type].enabled),
+  );
+
+  const effectiveSelectedEvent = $derived.by<WebhookEventType>(() => {
+    if (rows[selectedEvent]?.enabled) return selectedEvent;
+    return enabledEvents[0]?.type ?? "giveaway_detected";
+  });
+
+  const effectiveLang = $derived(resolveWebhookLang(language, i18n.lang));
+
+  const currentEditorTemplate = $derived.by<WebhookEventTemplate>(() => {
+    const row = rows[effectiveSelectedEvent];
+    if (row?.template) return row.template;
+    return defaultEventTemplate(effectiveSelectedEvent, effectiveLang);
+  });
+
+  function mentionTargetFor(evType: WebhookEventType): string | null {
+    const r = rows[evType];
+    if (!r) return null;
+    if (r.preset === "here") return "@here";
+    if (r.preset === "everyone") return "@everyone";
+    if (r.preset === "custom" && r.customIds.trim()) return r.customIds.trim();
+    return null;
+  }
 
   function buildPayload(): DiscordWebhookConfig {
     const events: WebhookEventRule[] = [];
     for (const ev of ALL_EVENTS) {
       const r = rows[ev.type];
       if (!r.enabled) continue;
-      let mention_target: string | null = null;
-      if (r.preset === "here") mention_target = "@here";
-      else if (r.preset === "everyone") mention_target = "@everyone";
-      else if (r.preset === "custom" && r.customIds.trim()) {
-        mention_target = r.customIds.trim();
-      }
-      events.push({ event_type: ev.type, mention_target });
+      events.push({
+        event_type: ev.type,
+        mention_target: mentionTargetFor(ev.type),
+        template: r.template ? cloneTemplate(r.template) : null,
+      });
     }
 
     const tag_filters = tagFiltersText
@@ -107,11 +152,28 @@
       name: name.trim(),
       webhook_url: webhookUrl.trim(),
       enabled,
+      language,
       custom_username: customUsername.trim() || null,
       events,
       source_filter: sourceFilter,
       tag_filters,
     };
+  }
+
+  function openEditorFor(evType: WebhookEventType) {
+    selectedEvent = evType;
+    activeTab = "editor";
+  }
+
+  function handleTemplateChange(next: WebhookEventTemplate) {
+    rows[effectiveSelectedEvent].template = next;
+  }
+
+  function handleResetDefaultEn() {
+    rows[effectiveSelectedEvent].template = defaultEventTemplate(
+      effectiveSelectedEvent,
+      "en",
+    );
   }
 
   async function handleSave() {
@@ -131,14 +193,14 @@
     }
   }
 
-  async function handleTest() {
+  async function handleTest(targetEvent?: WebhookEventType | null) {
     localError = null;
     testFeedback = null;
     testing = true;
     try {
       const payload = buildPayload();
       if (!payload.name) payload.name = "Test";
-      const res = await api.testDiscordWebhook(payload);
+      const res = await api.testDiscordWebhook(payload, targetEvent ?? null);
       testFeedback = { ok: true, msg: res.message };
     } catch (e) {
       testFeedback = { ok: false, msg: String(e) };
@@ -151,102 +213,167 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onClose}>
-  <div class="modal" onclick={(e) => e.stopPropagation()}>
+  <div
+    class="modal"
+    class:wide={activeTab === "editor"}
+    onclick={(e) => e.stopPropagation()}
+  >
     <header class="modal-head">
-      <h2>
-        {initial ? t("discord.modal.edit_title") : t("discord.modal.add_title")}
-      </h2>
+      <div class="head-left">
+        <h2>
+          {initial ? t("discord.modal.edit_title") : t("discord.modal.add_title")}
+        </h2>
+        <div class="tab-switch">
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={activeTab === "general"}
+            onclick={() => (activeTab = "general")}
+          >
+            {t("discord.modal.tab_general")}
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={activeTab === "editor"}
+            disabled={enabledEvents.length === 0}
+            onclick={() => (activeTab = "editor")}
+          >
+            {t("discord.modal.tab_editor")}
+          </button>
+        </div>
+      </div>
       <button class="small" onclick={onClose}>✕</button>
     </header>
 
     <div class="modal-body">
-      <div class="top-grid">
+      {#if activeTab === "general"}
+        <div class="top-grid-3">
+          <label class="field">
+            <span>{t("discord.modal.name")}</span>
+            <input
+              type="text"
+              placeholder={t("discord.modal.name_ph")}
+              bind:value={name}
+            />
+          </label>
+
+          <label class="field">
+            <span>{t("discord.modal.bot_name")}</span>
+            <input
+              type="text"
+              placeholder="TwitchViewer"
+              bind:value={customUsername}
+            />
+          </label>
+
+          <label class="field">
+            <span>{t("discord.modal.language")}</span>
+            <select bind:value={language}>
+              <option value="en">{t("discord.lang.en")}</option>
+              <option value="fr">{t("discord.lang.fr")}</option>
+              <option value="app">{t("discord.lang.app")}</option>
+            </select>
+          </label>
+        </div>
+
         <label class="field">
-          <span>{t("discord.modal.name")}</span>
+          <span>{t("discord.modal.url")}</span>
           <input
-            type="text"
-            placeholder={t("discord.modal.name_ph")}
-            bind:value={name}
+            type="password"
+            placeholder="https://discord.com/api/webhooks/..."
+            bind:value={webhookUrl}
           />
         </label>
 
-        <label class="field">
-          <span>{t("discord.modal.bot_name")}</span>
-          <input
-            type="text"
-            placeholder="TwitchViewer"
-            bind:value={customUsername}
-          />
-        </label>
-      </div>
+        <div class="section-head">
+          <span>{t("discord.modal.events_title")}</span>
+          <span class="hint" title={t("discord.modal.role_id_help")}>
+            ⓘ {t("discord.modal.role_id_short")}
+          </span>
+        </div>
 
-      <label class="field">
-        <span>{t("discord.modal.url")}</span>
-        <input
-          type="password"
-          placeholder="https://discord.com/api/webhooks/..."
-          bind:value={webhookUrl}
+        <div class="events-grid">
+          {#each ALL_EVENTS as ev (ev.type)}
+            {@const row = rows[ev.type]}
+            <div class="ev-row" class:checked={row.enabled}>
+              <label class="ev-check">
+                <input type="checkbox" bind:checked={row.enabled} />
+                <span>{t(ev.labelKey)}</span>
+              </label>
+
+              {#if row.enabled}
+                <div class="ping-controls">
+                  <select bind:value={row.preset}>
+                    <option value="none">{t("discord.ping.none")}</option>
+                    <option value="here">@here</option>
+                    <option value="everyone">@everyone</option>
+                    <option value="custom">{t("discord.ping.role_ids")}</option>
+                  </select>
+                  {#if row.preset === "custom"}
+                    <input
+                      type="text"
+                      class="role-input"
+                      placeholder={t("discord.ping.role_ids_ph")}
+                      title={t("discord.modal.role_id_help")}
+                      bind:value={row.customIds}
+                    />
+                  {/if}
+                  <button
+                    type="button"
+                    class="small edit-tpl-btn"
+                    class:customized={row.template !== null}
+                    title={t("discord.editor.open_event_tip")}
+                    onclick={() => openEditorFor(ev.type)}
+                  >
+                    {row.template
+                      ? t("discord.editor.btn_custom")
+                      : t("discord.editor.btn_customize")}
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        <div class="filters-grid">
+          <label class="field">
+            <span>{t("discord.modal.source_filter")}</span>
+            <select bind:value={sourceFilter}>
+              <option value="all">{t("discord.source.all")}</option>
+              <option value="main_channels_only">{t("discord.source.main")}</option>
+              <option value="radar_only">{t("discord.source.radar")}</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>{t("discord.modal.tag_filters")}</span>
+            <input
+              type="text"
+              placeholder={t("discord.modal.tag_filters_ph")}
+              bind:value={tagFiltersText}
+            />
+          </label>
+        </div>
+      {:else if enabledEvents.length === 0}
+        <div class="feedback err">{t("discord.editor.no_events")}</div>
+      {:else}
+        <DiscordEmbedEditor
+          {enabledEvents}
+          selectedEvent={effectiveSelectedEvent}
+          onSelectEvent={(ev) => (selectedEvent = ev)}
+          {language}
+          onLanguageChange={(l) => (language = l)}
+          {customUsername}
+          mentionTarget={mentionTargetFor(effectiveSelectedEvent)}
+          template={currentEditorTemplate}
+          onChange={handleTemplateChange}
+          onResetDefaultEn={handleResetDefaultEn}
+          onTestEvent={(ev) => handleTest(ev)}
+          {testing}
+          canTest={Boolean(webhookUrl.trim())}
         />
-      </label>
-
-      <div class="section-head">
-        <span>{t("discord.modal.events_title")}</span>
-        <span class="hint" title={t("discord.modal.role_id_help")}>
-          ⓘ {t("discord.modal.role_id_short")}
-        </span>
-      </div>
-
-      <div class="events-grid">
-        {#each ALL_EVENTS as ev (ev.type)}
-          {@const row = rows[ev.type]}
-          <div class="ev-row" class:checked={row.enabled}>
-            <label class="ev-check">
-              <input type="checkbox" bind:checked={row.enabled} />
-              <span>{t(ev.labelKey)}</span>
-            </label>
-
-            {#if row.enabled}
-              <div class="ping-controls">
-                <select bind:value={row.preset}>
-                  <option value="none">{t("discord.ping.none")}</option>
-                  <option value="here">@here</option>
-                  <option value="everyone">@everyone</option>
-                  <option value="custom">{t("discord.ping.role_ids")}</option>
-                </select>
-                {#if row.preset === "custom"}
-                  <input
-                    type="text"
-                    class="role-input"
-                    placeholder={t("discord.ping.role_ids_ph")}
-                    title={t("discord.modal.role_id_help")}
-                    bind:value={row.customIds}
-                  />
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      </div>
-
-      <div class="filters-grid">
-        <label class="field">
-          <span>{t("discord.modal.source_filter")}</span>
-          <select bind:value={sourceFilter}>
-            <option value="all">{t("discord.source.all")}</option>
-            <option value="main_channels_only">{t("discord.source.main")}</option>
-            <option value="radar_only">{t("discord.source.radar")}</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>{t("discord.modal.tag_filters")}</span>
-          <input
-            type="text"
-            placeholder={t("discord.modal.tag_filters_ph")}
-            bind:value={tagFiltersText}
-          />
-        </label>
-      </div>
+      {/if}
 
       {#if testFeedback}
         <div class="feedback" class:ok={testFeedback.ok} class:err={!testFeedback.ok}>
@@ -263,7 +390,8 @@
       <button
         type="button"
         disabled={testing || !webhookUrl.trim()}
-        onclick={handleTest}
+        onclick={() =>
+          handleTest(activeTab === "editor" ? effectiveSelectedEvent : null)}
       >
         {testing ? t("discord.btn.testing") : t("discord.btn.test")}
       </button>
@@ -298,8 +426,8 @@
 
   .modal {
     width: 100%;
-    max-width: 640px;
-    max-height: 86vh;
+    max-width: 720px;
+    max-height: 88vh;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -307,17 +435,55 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    transition: max-width 0.15s ease;
+  }
+
+  .modal.wide {
+    max-width: 1060px;
   }
 
   .modal-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .head-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
   }
 
   .modal-head h2 {
     font-size: 15px;
     font-weight: 700;
+  }
+
+  .tab-switch {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .tab-btn {
+    font-size: 11px;
+    padding: 4px 10px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+  }
+
+  .tab-btn.active {
+    background: rgba(145, 70, 255, 0.24);
+    color: #fff;
+    font-weight: 600;
   }
 
   .modal-body {
@@ -330,7 +496,19 @@
     padding-right: 4px;
   }
 
-  .top-grid,
+  .top-grid-3 {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr 0.9fr;
+    gap: 10px;
+  }
+
+  @media (max-width: 640px) {
+    .top-grid-3,
+    .filters-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
   .filters-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -401,6 +579,7 @@
     gap: 6px;
     flex: 1;
     justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   .ping-controls select {
@@ -409,10 +588,16 @@
   }
 
   .role-input {
-    width: 175px;
+    width: 155px;
     font-size: 12px;
     padding: 3px 7px;
     font-family: Consolas, monospace;
+  }
+
+  .edit-tpl-btn.customized {
+    border-color: rgba(145, 70, 255, 0.6);
+    background: rgba(145, 70, 255, 0.16);
+    color: #e9d5ff;
   }
 
   .feedback {

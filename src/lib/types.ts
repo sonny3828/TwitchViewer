@@ -238,9 +238,32 @@ export type WebhookSourceFilter =
   | "main_channels_only"
   | "radar_only";
 
+export type WebhookLanguage = "en" | "fr" | "app";
+
+export interface WebhookEmbedFieldTemplate {
+  name: string;
+  value: string;
+  inline: boolean;
+}
+
+export interface WebhookEventTemplate {
+  content_template: string;
+  use_embed: boolean;
+  embed_title: string;
+  embed_url_enabled: boolean;
+  embed_description: string;
+  embed_color: string;
+  embed_show_author: boolean;
+  embed_show_thumbnail: boolean;
+  embed_footer: string;
+  embed_timestamp: boolean;
+  embed_fields: WebhookEmbedFieldTemplate[];
+}
+
 export interface WebhookEventRule {
   event_type: WebhookEventType;
   mention_target: string | null;
+  template: WebhookEventTemplate | null;
 }
 
 export interface DiscordWebhookConfig {
@@ -248,6 +271,7 @@ export interface DiscordWebhookConfig {
   name: string;
   webhook_url: string;
   enabled: boolean;
+  language: WebhookLanguage;
   custom_username: string | null;
   events: WebhookEventRule[];
   source_filter: WebhookSourceFilter;

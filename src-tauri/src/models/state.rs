@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Notify, RwLock};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 
 use super::config::{AppConfig, RadarConfig, CURRENT_SCHEMA_VERSION};
 use crate::discord_webhook::DiscordDispatchEvent;
@@ -314,6 +314,10 @@ pub struct AppState {
     pub drops: RwLock<Vec<DropProgressItem>>,
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
     pub logs: RwLock<VecDeque<LogEntry>>,
+    /// 30-second deduplication cache for identical `LogCategory::Error` messages.
+    pub recent_error_logs: RwLock<HashMap<String, Instant>>,
+    /// Single-flight + cooldown guard preventing burst `ViewerDropsDashboard` / `Inventory` calls.
+    pub drops_refresh_guard: Mutex<Option<Instant>>,
     pub joined_raid_ids: RwLock<VecDeque<String>>,
     pub radar_alerts: RwLock<VecDeque<RadarAlert>>,
     pub radar_live_channels: RwLock<HashMap<String, RadarChannelLiveInfo>>,
@@ -397,6 +401,8 @@ impl AppState {
             drops: RwLock::new(Vec::new()),
             active_campaigns: RwLock::new(Vec::new()),
             logs: RwLock::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
+            recent_error_logs: RwLock::new(HashMap::new()),
+            drops_refresh_guard: Mutex::new(None),
             joined_raid_ids: RwLock::new(VecDeque::with_capacity(64)),
             radar_alerts: RwLock::new(VecDeque::with_capacity(MAX_RADAR_ALERTS)),
             radar_live_channels: RwLock::new(HashMap::new()),
@@ -430,12 +436,29 @@ impl AppState {
         self.resolved_lang.store(lang.as_u8(), Ordering::Relaxed);
     }
 
-    pub async fn push_log(&self, entry: LogEntry) {
+    /// Pushes a log entry into the in-memory ring buffer.
+    /// Deduplicates strictly identical `LogCategory::Error` messages for 30 seconds so the
+    /// Logs tab is never flooded by repeated transient errors. Returns `true` if pushed.
+    pub async fn push_log(&self, entry: LogEntry) -> bool {
+        if entry.category == LogCategory::Error {
+            let mut recent = self.recent_error_logs.write().await;
+            let now = Instant::now();
+            if let Some(prev) = recent.get(&entry.message) {
+                if now.duration_since(*prev) < Duration::from_secs(30) {
+                    return false;
+                }
+            }
+            if recent.len() > 128 {
+                recent.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
+            }
+            recent.insert(entry.message.clone(), now);
+        }
         let mut logs = self.logs.write().await;
         if logs.len() >= MAX_LOG_ENTRIES {
             logs.pop_front();
         }
         logs.push_back(entry);
+        true
     }
 
     pub async fn push_radar_alert(&self, alert: RadarAlert) {

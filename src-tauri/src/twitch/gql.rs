@@ -12,8 +12,9 @@ use tokio::sync::{mpsc, RwLock};
 use crate::error::{AppError, AppResult};
 use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
-    CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
-    HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
+    ANDROID_USER_AGENT, CLIENT_ID_ANDROID, CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE,
+    GQL_URL, HASH_CLAIM_COMMUNITY_POINTS, HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT,
+    HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -262,13 +263,6 @@ impl TwitchGqlClient {
             device_id,
             client_session_id,
             error_sink: Arc::new(RwLock::new(None)),
-        }
-    }
-
-    async fn emit_gql_notice(&self, op_name: &str, detail: String) {
-        let sink = self.error_sink.read().await.clone();
-        if let Some(ref tx) = sink {
-            let _ = tx.send((op_name.to_string(), detail));
         }
     }
 
@@ -1193,9 +1187,10 @@ impl TwitchGqlClient {
     }
 
     /// Initializes a live Twitch playback session via `PlaybackAccessToken_Template`
-    /// (`isLive: true`, `login: <channel>`, `playerType: "site"`) before sending the first
-    /// Spade `minute-watched` beacon for a channel/broadcast (matching Twitch Web / TwitchDropsMiner).
-    /// Tries persisted hash first, falling back cleanly to the inline GraphQL query if rejected.
+    /// (`isLive: true`, `login: <channel>`, `isVod: false`, `vodID: ""`, `playerType: "site"`,
+    /// `platform: "web"`) before sending the first Spade `minute-watched` beacon.
+    /// Verifies both `value` and `signature` are returned without GraphQL errors, and falls back
+    /// cleanly to the inline GraphQL query if the persisted hash is rejected.
     pub async fn fetch_playback_access_token(
         &self,
         session: &StoredSession,
@@ -1206,15 +1201,11 @@ impl TwitchGqlClient {
             return Ok(false);
         }
 
+        let variables = build_playback_access_token_variables(&login);
+
         let persisted_payload = json!({
             "operationName": "PlaybackAccessToken_Template",
-            "variables": {
-                "isLive": true,
-                "login": login,
-                "isVod": false,
-                "vodID": "",
-                "playerType": "site"
-            },
+            "variables": variables,
             "extensions": {
                 "persistedQuery": {
                     "version": 1,
@@ -1224,52 +1215,37 @@ impl TwitchGqlClient {
         });
 
         let mut data = self
-            .post_drops_single(session, &persisted_payload, "PlaybackAccessToken_Template")
+            .post_playback_single(session, &persisted_payload, "PlaybackAccessToken_Template")
             .await?;
 
         let persisted_failed = is_persisted_query_rejected(&data);
-        let missing_token = data
-            .pointer("/data/streamPlaybackAccessToken/value")
-            .and_then(Value::as_str)
-            .map(str::is_empty)
-            .unwrap_or(true);
+        let has_valid_token = has_valid_playback_token(&data);
 
-        if persisted_failed || missing_token {
+        if persisted_failed || !has_valid_token {
             let inline_payload = json!({
                 "operationName": "PlaybackAccessToken_Template",
-                "query": r#"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) {
-                    streamPlaybackAccessToken(channelName: $login, params: { platform: "web", playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isLive) {
+                "query": r#"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!, $platform: String!) {
+                    streamPlaybackAccessToken(channelName: $login, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isLive) {
                         value
                         signature
                         __typename
                     }
-                    videoPlaybackAccessToken(id: $vodID, params: { platform: "web", playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isVod) {
+                    videoPlaybackAccessToken(id: $vodID, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isVod) {
                         value
                         signature
                         __typename
                     }
                 }"#,
-                "variables": {
-                    "isLive": true,
-                    "login": login,
-                    "isVod": false,
-                    "vodID": "",
-                    "playerType": "site"
-                }
+                "variables": build_playback_access_token_variables(&login)
             });
             data = self
-                .post_drops_single(session, &inline_payload, "PlaybackAccessToken_Template")
+                .post_playback_single(session, &inline_payload, "PlaybackAccessToken_Template")
                 .await?;
         }
 
         check_gql_errors(&data, "PlaybackAccessToken_Template")?;
 
-        let has_token = data
-            .pointer("/data/streamPlaybackAccessToken/value")
-            .and_then(Value::as_str)
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-        Ok(has_token)
+        Ok(has_valid_playback_token(&data))
     }
 
     /// Participates in an active channel raid via `JoinRaid`.
@@ -1736,14 +1712,14 @@ impl TwitchGqlClient {
     }
 
     async fn post_single(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {
-        self.send_with_backoff_client_id(session, &session.client_id, body)
+        self.send_with_backoff_profile(session, GqlClientProfile::Session, body, true)
             .await
     }
 
     async fn post_batch(&self, session: &StoredSession, ops: &[Value]) -> AppResult<Vec<Value>> {
         let body = Value::Array(ops.to_vec());
         let val = self
-            .send_with_backoff_client_id(session, &session.client_id, &body)
+            .send_with_backoff_profile(session, GqlClientProfile::Session, &body, true)
             .await?;
         match val {
             Value::Array(arr) => Ok(arr),
@@ -1751,11 +1727,11 @@ impl TwitchGqlClient {
         }
     }
 
-    /// Sends a Drops/Playback GraphQL operation using Twitch's Web `Client-Id`
-    /// (`kimne78kx3ncx6brgo4mv6wki5h1ko`) + `X-Device-Id` + `Client-Session-Id`.
-    /// If Twitch rejects the Web Client-Id with HTTP `401`/`403` because the OAuth token belongs
-    /// to another first-party client (e.g. Device Code TV), logs the mismatch clearly and retries
-    /// cleanly with `session.client_id`.
+    /// Sends a Drops GraphQL operation using Twitch's Android mobile `Client-Id`
+    /// (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) and matching Android `User-Agent` (without Web
+    /// `Origin`/`Referer`/`Client-Integrity` headers) to bypass Kasada `IntegrityCheckFailed`
+    /// rejections (TwitchDropsMiner method). Suppresses duplicate error-sink emissions so the
+    /// caller logs each failure once cleanly.
     async fn post_drops_single(
         &self,
         session: &StoredSession,
@@ -1763,21 +1739,19 @@ impl TwitchGqlClient {
         op_name: &str,
     ) -> AppResult<Value> {
         match self
-            .send_with_backoff_client_id(session, CLIENT_ID_WEB, body)
+            .send_with_backoff_profile(session, GqlClientProfile::Android, body, false)
             .await
         {
             Ok(val) => Ok(val),
             Err(err)
-                if session.client_id != CLIENT_ID_WEB
+                if session.client_id != CLIENT_ID_ANDROID
                     && is_client_id_auth_rejection(&err) =>
             {
-                let msg = format!(
-                    "Web Client-Id ({CLIENT_ID_WEB}) rejected ({err}); retrying with session Client-Id ({})",
+                tracing::warn!(
+                    "[GraphQL] {op_name}: Android Client-Id rejected ({err}); retrying with session Client-Id ({})",
                     session.client_id
                 );
-                tracing::warn!("[GraphQL] {op_name}: {msg}");
-                self.emit_gql_notice(op_name, msg).await;
-                self.send_with_backoff_client_id(session, &session.client_id, body)
+                self.send_with_backoff_profile(session, GqlClientProfile::Session, body, false)
                     .await
             }
             Err(err) => Err(err),
@@ -1798,37 +1772,106 @@ impl TwitchGqlClient {
         }
     }
 
-    /// Sends a GraphQL request with exponential backoff + jitter on 429, 5xx, or transient network errors.
-    async fn send_with_backoff_client_id(
+    /// Sends `PlaybackAccessToken_Template` using Web `Client-Id` first (with automatic global
+    /// `IntegrityCheckFailed` -> Android retry and `401/403` -> session Client-Id fallback).
+    async fn post_playback_single(
         &self,
         session: &StoredSession,
-        client_id: &str,
+        body: &Value,
+        op_name: &str,
+    ) -> AppResult<Value> {
+        match self
+            .send_with_backoff_profile(session, GqlClientProfile::Web, body, false)
+            .await
+        {
+            Ok(val) => Ok(val),
+            Err(err)
+                if session.client_id != CLIENT_ID_WEB
+                    && is_client_id_auth_rejection(&err) =>
+            {
+                tracing::warn!(
+                    "[GraphQL] {op_name}: Web Client-Id rejected ({err}); retrying with session Client-Id ({})",
+                    session.client_id
+                );
+                self.send_with_backoff_profile(session, GqlClientProfile::Session, body, false)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Sends a GraphQL request with exponential backoff + jitter on 429, 5xx, or transient network errors.
+    /// Automatically retries ONCE with `GqlClientProfile::Android` if a non-Android request returns
+    /// `failed integrity check` / `IntegrityCheckFailed`.
+    async fn send_with_backoff_profile(
+        &self,
+        session: &StoredSession,
+        profile: GqlClientProfile,
+        body: &Value,
+        emit_http200_sink: bool,
+    ) -> AppResult<Value> {
+        let val = self
+            .send_raw_with_backoff(session, profile, body)
+            .await?;
+
+        if profile != GqlClientProfile::Android && has_integrity_check_failed(&val) {
+            tracing::warn!(
+                "[GraphQL] IntegrityCheckFailed detected; retrying once with Android Client-Id ({CLIENT_ID_ANDROID})."
+            );
+            let retry_val = self
+                .send_raw_with_backoff(session, GqlClientProfile::Android, body)
+                .await?;
+            if emit_http200_sink {
+                self.report_http200_errors(body, &retry_val).await;
+            }
+            return Ok(retry_val);
+        }
+
+        if emit_http200_sink {
+            self.report_http200_errors(body, &val).await;
+        }
+        Ok(val)
+    }
+
+    async fn send_raw_with_backoff(
+        &self,
+        session: &StoredSession,
+        profile: GqlClientProfile,
         body: &Value,
     ) -> AppResult<Value> {
         let max_attempts = 4u32;
         let mut last_err: Option<AppError> = None;
-        let effective_cid = if client_id.trim().is_empty() {
-            CLIENT_ID_WEB
-        } else {
-            client_id.trim()
+        let (effective_cid, user_agent) = match profile {
+            GqlClientProfile::Android => (CLIENT_ID_ANDROID, ANDROID_USER_AGENT),
+            GqlClientProfile::Web => (CLIENT_ID_WEB, DEFAULT_USER_AGENT),
+            GqlClientProfile::Session => {
+                let cid = if session.client_id.trim().is_empty() {
+                    CLIENT_ID_WEB
+                } else {
+                    session.client_id.trim()
+                };
+                (cid, DEFAULT_USER_AGENT)
+            }
         };
 
         for attempt in 0..max_attempts {
-            let resp = self
+            let mut req = self
                 .http
                 .post(GQL_URL)
+                .header("User-Agent", user_agent)
                 .header("Client-Id", effective_cid)
                 .header("Authorization", format!("OAuth {}", session.access_token))
-                .header("X-Device-Id", &self.device_id)
-                .header("Client-Session-Id", &self.client_session_id)
-                .json(body)
-                .send()
-                .await;
+                .header("X-Device-Id", &self.device_id);
+
+            if profile != GqlClientProfile::Android {
+                req = req.header("Client-Session-Id", &self.client_session_id);
+            }
+
+            let resp = req.json(body).send().await;
 
             match resp {
                 Ok(r) if r.status().is_success() => {
                     let val = r.json::<Value>().await?;
-                    self.report_http200_errors(body, &val).await;
                     return Ok(val);
                 }
                 Ok(r) if r.status() == StatusCode::UNAUTHORIZED => {
@@ -1883,6 +1926,70 @@ impl TwitchGqlClient {
         }
 
         Err(last_err.unwrap_or_else(|| AppError::Twitch("Échec requête GQL".to_string())))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GqlClientProfile {
+    Android,
+    Web,
+    Session,
+}
+
+pub fn build_playback_access_token_variables(channel_login: &str) -> Value {
+    json!({
+        "isLive": true,
+        "login": channel_login.trim().to_lowercase(),
+        "isVod": false,
+        "vodID": "",
+        "playerType": "site",
+        "platform": "web"
+    })
+}
+
+pub fn has_valid_playback_token(data: &Value) -> bool {
+    let val_ok = data
+        .pointer("/data/streamPlaybackAccessToken/value")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let sig_ok = data
+        .pointer("/data/streamPlaybackAccessToken/signature")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    val_ok && sig_ok
+}
+
+pub fn has_integrity_check_failed(resp_val: &Value) -> bool {
+    let check_item = |item: &Value| -> bool {
+        item.get("errors")
+            .and_then(Value::as_array)
+            .map(|errs| {
+                errs.iter().any(|e| {
+                    let msg_hit = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(|m| {
+                            let lower = m.to_ascii_lowercase();
+                            lower.contains("failed integrity check")
+                                || lower.contains("integritycheckfailed")
+                        })
+                        .unwrap_or(false);
+                    let code_hit = e
+                        .pointer("/extensions/code")
+                        .and_then(Value::as_str)
+                        .map(|c| c.eq_ignore_ascii_case("IntegrityCheckFailed"))
+                        .unwrap_or(false);
+                    msg_hit || code_hit
+                })
+            })
+            .unwrap_or(false)
+    };
+
+    match resp_val {
+        Value::Array(arr) => arr.iter().any(check_item),
+        single => check_item(single),
     }
 }
 
@@ -2652,5 +2759,44 @@ mod tests {
             Some(false),
             false
         ));
+    }
+
+    #[test]
+    fn detects_integrity_check_failed_and_builds_playback_variables_with_platform() {
+        let err_single = json!({
+            "errors": [
+                {
+                    "message": "failed integrity check",
+                    "extensions": { "code": "IntegrityCheckFailed" }
+                }
+            ]
+        });
+        assert!(has_integrity_check_failed(&err_single));
+
+        let err_batch = json!([
+            { "data": { "ok": true } },
+            { "errors": [{ "message": "failed integrity check" }] }
+        ]);
+        assert!(has_integrity_check_failed(&err_batch));
+        assert!(!has_integrity_check_failed(&json!({ "data": { "ok": true } })));
+
+        let vars = build_playback_access_token_variables("MyStreamer");
+        assert_eq!(vars["isLive"], true);
+        assert_eq!(vars["login"], "mystreamer");
+        assert_eq!(vars["isVod"], false);
+        assert_eq!(vars["vodID"], "");
+        assert_eq!(vars["playerType"], "site");
+        assert_eq!(vars["platform"], "web");
+
+        let valid_tok = json!({
+            "data": {
+                "streamPlaybackAccessToken": {
+                    "value": "{\"channel\":\"mystreamer\"}",
+                    "signature": "abcdef123456"
+                }
+            }
+        });
+        assert!(has_valid_playback_token(&valid_tok));
+        assert!(!has_valid_playback_token(&json!({ "data": { "streamPlaybackAccessToken": { "value": "x", "signature": "" } } })));
     }
 }

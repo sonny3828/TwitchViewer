@@ -15,6 +15,13 @@ pub const CLIENT_ID_DEVICE_TV: &str = "ue6666qo983tsx6so1t0vnawi233wa";
 /// GQL, Spade, Hermes, and IRC).
 pub const CLIENT_ID_WEB: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 
+/// Official Twitch Android mobile app first-party Client-ID (used by TwitchDropsMiner for
+/// Drops GraphQL operations to avoid Web Kasada `IntegrityCheckFailed` rejections).
+pub const CLIENT_ID_ANDROID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
+
+/// Consistent Android Twitch mobile User-Agent paired with `CLIENT_ID_ANDROID`.
+pub const ANDROID_USER_AGENT: &str = "Dalvik/2.1.0 (Linux; U; Android 13; SM-G991B Build/TP1A.220624.014) tv.twitch.android.app/16.8.1/1608010";
+
 /// Requested scopes when using a custom third-party Client-ID with Device Code Flow.
 pub const DEVICE_FLOW_SCOPES_WITH_CHAT: &str = "user:read:email chat:read chat:edit";
 

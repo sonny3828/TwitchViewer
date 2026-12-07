@@ -166,8 +166,9 @@ pub fn spawn_background_engine(app: AppHandle) {
                         giveaway_command: None,
                         giveaway_auto_sent: None,
                     };
-                    state.push_log(entry.clone()).await;
-                    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
                 }
             }
         }
@@ -368,7 +369,35 @@ async fn run_batched_gql_sync(
 }
 
 pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSession) -> usize {
+    refresh_drops_and_autoclaim_with_force(app, session, false).await
+}
+
+pub async fn refresh_drops_and_autoclaim_forced(
+    app: &AppHandle,
+    session: &StoredSession,
+) -> usize {
+    refresh_drops_and_autoclaim_with_force(app, session, true).await
+}
+
+async fn refresh_drops_and_autoclaim_with_force(
+    app: &AppHandle,
+    session: &StoredSession,
+    force: bool,
+) -> usize {
     let state = app.state::<AppState>();
+
+    // Single-flight + 10s cooldown guard prevents multiple back-to-back calls to
+    // ViewerDropsDashboard/Inventory in the same second (manual Refresh bypasses cooldown).
+    let mut refresh_guard = state.drops_refresh_guard.lock().await;
+    if !force {
+        if let Some(last_at) = *refresh_guard {
+            if last_at.elapsed() < Duration::from_secs(10) {
+                return state.drops.read().await.len();
+            }
+        }
+    }
+    *refresh_guard = Some(Instant::now());
+
     let lang = state.lang();
 
     let (monitored_channel_ids, monitored_game_ids, live_channel_ids) = {
@@ -495,8 +524,9 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
     };
 
     for entry in error_logs {
-        state.push_log(entry.clone()).await;
-        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        if state.push_log(entry.clone()).await {
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
     }
 
     // Merge and deduplicate active campaigns for the scheduler & per-channel eligibility
@@ -615,6 +645,9 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
             }
         });
     }
+
+    *refresh_guard = Some(Instant::now());
+    drop(refresh_guard);
 
     sync_all_sockets_and_slots(app).await;
     count
@@ -795,8 +828,9 @@ async fn ensure_playback_session_initialized(
                 giveaway_command: None,
                 giveaway_auto_sent: None,
             };
-            state.push_log(entry.clone()).await;
-            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
         }
     }
 }

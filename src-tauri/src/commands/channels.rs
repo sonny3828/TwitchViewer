@@ -631,7 +631,7 @@ pub async fn refresh_drops_now(
         .clone()
         .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
-    let count = crate::engine::refresh_drops_and_autoclaim(&app, &session).await;
+    let count = crate::engine::refresh_drops_and_autoclaim_forced(&app, &session).await;
     Ok(count)
 }
 

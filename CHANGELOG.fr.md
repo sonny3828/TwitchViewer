@@ -11,6 +11,17 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Gestion des conflits Drops entre les 2 slots & Bannière de choix utilisateur** :
+  - Détection vérifiée de l'éligibilité Drops par chaîne via `DropsHighlightService_AvailableDrops` (`allow.isEnabled`, `allow.channels`, `self.isAccountConnected` et campagnes de badges `game: null`) avec réévaluation immédiate à chaque changement de slot, de catégorie ou passage hors ligne.
+  - **Bannière d'action requise** dans les onglets **Chaînes** et **Drops** dès que le Slot 1 et le Slot 2 regardent simultanément deux chaînes avec Drops actifs, permettant de choisir en 1 clic la chaîne prioritaire pour les Drops (`hidden: false`) tandis que le second slot passe en `hidden: true` pour continuer à gagner 100 % des points de chaîne et coffres bonus sans conflit Drops.
+  - Badges explicites **`DROPS ACTIFS`** / **`DROPS EN PAUSE (Points actifs)`** + bouton 1 clic **`Basculer les Drops ici`** sur les cartes de Slots, avertissement de liaison de compte externe (`isAccountConnected == false`) dans l'onglet Drops et les Logs, et option **Résolution des conflits Drops** dans les Paramètres (`Me demander à chaque conflit (défaut)` ou `Prioriser automatiquement le Slot 1`).
+
+### Corrections
+- **Suivi Drops Spade (`minute-watched`) & Logs temps réel Hermes** :
+  - Ajout du header `Cookie: unique_id=<device_id>` aligné avec `X-Device-Id`/`device_id`, différenciation dynamique du champ `hidden` entre le focus Drops (`false`) et le slot secondaire en conflit (`true`), rafraîchissement automatique des métadonnées live `broadcast_id`, `game` et `game_id` (omis uniquement pour les campagnes de badges sans jeu).
+  - Séparation stricte du tag libre `"Drops"` et de l'éligibilité vérifiée `has_active_drops`, ajout de logs Spade structurés (`[Spade] Slot X -> <channel> | broadcast_id=... | game="..." (...) | drops_focus=... | status=...`) et journalisation directe des événements Hermes `drop-progress` / `drop-claim` dans l'onglet Logs.
+
 ## [1.7.0] - 2026-12-07
 
 ### Ajouts

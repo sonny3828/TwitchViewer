@@ -3,6 +3,7 @@
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
+  import DropsConflictBanner from "./DropsConflictBanner.svelte";
 
   let refreshing = $state(false);
   let claimingId = $state<string | null>(null);
@@ -72,6 +73,8 @@
     </div>
   </div>
 
+  <DropsConflictBanner />
+
   {#if drops.length === 0}
     <div class="empty">{t("drops.empty")}</div>
   {:else}
@@ -104,6 +107,21 @@
               <span class="pill progress">{percent}%</span>
             {/if}
           </div>
+          {#if !drop.is_claimed && drop.is_account_connected === false}
+            <div class="account-warning">
+              <span>{t("drops.account_unlinked_warn")}</span>
+              <button
+                class="link-account-btn"
+                onclick={() =>
+                  openUrl(
+                    drop.account_link_url?.trim() ||
+                      "https://www.twitch.tv/drops/campaigns",
+                  )}
+              >
+                {t("drops.btn.link_account")}
+              </button>
+            </div>
+          {/if}
           <div class="bar-track">
             <div class="bar-fill" style:width="{percent}%"></div>
           </div>
@@ -241,6 +259,34 @@
   .pill.progress {
     background: rgba(145, 70, 255, 0.2);
     color: #d8b4fe;
+  }
+
+  .account-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.5);
+    color: #fde68a;
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+
+  .link-account-btn {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: rgba(245, 158, 11, 0.22);
+    border: 1px solid rgba(245, 158, 11, 0.6);
+    color: #fef3c7;
+  }
+
+  .link-account-btn:hover {
+    background: rgba(245, 158, 11, 0.35);
   }
 
   .bar-track {

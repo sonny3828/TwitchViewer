@@ -6,6 +6,7 @@
   import DiscordWebhookModal from "./DiscordWebhookModal.svelte";
   import type {
     DiscordWebhookConfig,
+    DropsConflictPolicy,
     GiveawayConfig,
     LanguageSetting,
     SystemConfig,
@@ -347,6 +348,25 @@
           >
             <option value="2">{t("settings.watching.slots_2")}</option>
             <option value="1">{t("settings.watching.slots_1")}</option>
+          </select>
+        </label>
+
+        <label>
+          <span>{t("settings.watching.drops_conflict_label")}</span>
+          <select
+            value={snapshot.config.watching.drops_conflict_policy ?? "ask"}
+            onchange={(e) =>
+              patchWatching({
+                drops_conflict_policy: e.currentTarget
+                  .value as DropsConflictPolicy,
+              })}
+          >
+            <option value="ask">
+              {t("settings.watching.drops_conflict_ask")}
+            </option>
+            <option value="auto_slot_1">
+              {t("settings.watching.drops_conflict_auto_slot1")}
+            </option>
           </select>
         </label>
 

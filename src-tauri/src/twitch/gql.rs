@@ -121,6 +121,10 @@ pub struct DropProgressItem {
     pub allowed_channel_ids: Vec<String>,
     #[serde(default)]
     pub allow_is_enabled: bool,
+    /// `Some(true)` if the user's game account is linked, `Some(false)` if external link is required
+    /// and not yet connected, `None` when not reported / no external link needed.
+    #[serde(default)]
+    pub is_account_connected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +138,8 @@ pub struct ActiveDropCampaign {
     #[serde(default)]
     pub image_url: Option<String>,
     #[serde(default)]
+    pub account_link_url: Option<String>,
+    #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub end_at: Option<DateTime<Utc>>,
@@ -141,6 +147,8 @@ pub struct ActiveDropCampaign {
     pub allowed_channel_ids: Vec<String>,
     #[serde(default)]
     pub allow_is_enabled: bool,
+    #[serde(default)]
+    pub is_account_connected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -210,6 +218,12 @@ struct GqlTimeBasedDrop {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+struct GqlDropCampaignSelfEdge {
+    is_account_connected: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct GqlDropCampaign {
     id: Option<String>,
     name: Option<String>,
@@ -220,6 +234,8 @@ struct GqlDropCampaign {
     account_link_url: Option<String>,
     #[serde(rename = "imageURL")]
     image_url: Option<String>,
+    #[serde(rename = "self")]
+    self_edge: Option<GqlDropCampaignSelfEdge>,
     game: Option<GqlDropGame>,
     allow: Option<GqlDropAllow>,
     time_based_drops: Option<Vec<GqlTimeBasedDrop>>,
@@ -725,6 +741,9 @@ impl TwitchGqlClient {
                             endAt
                             accountLinkURL
                             imageURL
+                            self {
+                                isAccountConnected
+                            }
                             game {
                                 id
                                 name
@@ -806,6 +825,9 @@ impl TwitchGqlClient {
                         endAt
                         accountLinkURL
                         imageURL
+                        self {
+                            isAccountConnected
+                        }
                         game {
                             id
                             name
@@ -890,6 +912,9 @@ impl TwitchGqlClient {
                         endAt
                         accountLinkURL
                         imageURL
+                        self {
+                            isAccountConnected
+                        }
                         game {
                             id
                             name
@@ -946,63 +971,68 @@ impl TwitchGqlClient {
         parse_drop_campaigns(&wrapped, None, false, "DropCampaignDetails")
     }
 
-    /// Queries `user.channel.viewerDropCampaigns` in a single batched POST for live monitored
-    /// channels — crucial for discovering channel-specific or `game: null` Twitch badge campaigns
-    /// immediately when watching starts, even before `dropCampaignsInProgress` lists them.
+    /// Queries `DropsHighlightService_AvailableDrops` (`channel(id: $channelID).viewerDropCampaigns`)
+    /// in a single batched POST for live monitored channels — checks `isDropsEnabled` / `allow.isEnabled`,
+    /// `allow.channels`, `self.isAccountConnected`, and `game: null` Twitch badge campaigns directly
+    /// from Twitch's per-channel eligibility service.
     pub async fn fetch_channel_drop_campaigns(
         &self,
         session: &StoredSession,
-        logins: &[String],
-    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
-        if logins.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+        channel_ids: &[String],
+    ) -> AppResult<(
+        Vec<ActiveDropCampaign>,
+        Vec<DropProgressItem>,
+        HashMap<String, Vec<ActiveDropCampaign>>,
+    )> {
+        if channel_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new(), HashMap::new()));
         }
 
-        let query = r#"query ChannelDropCampaigns($login: String!) {
-            user(login: $login) {
+        let query = r#"query DropsHighlightService_AvailableDrops($channelID: ID!) {
+            channel(id: $channelID) {
                 id
-                login
-                channel {
-                    viewerDropCampaigns {
+                viewerDropCampaigns {
+                    id
+                    name
+                    status
+                    startAt
+                    endAt
+                    accountLinkURL
+                    imageURL
+                    self {
+                        isAccountConnected
+                    }
+                    game {
                         id
                         name
-                        status
-                        startAt
-                        endAt
-                        accountLinkURL
-                        imageURL
-                        game {
+                        displayName
+                    }
+                    allow {
+                        isEnabled
+                        channels {
                             id
                             name
                             displayName
                         }
-                        allow {
-                            isEnabled
-                            channels {
+                    }
+                    timeBasedDrops {
+                        id
+                        name
+                        startAt
+                        endAt
+                        requiredMinutesWatched
+                        benefitEdges {
+                            benefit {
                                 id
                                 name
-                                displayName
+                                imageAssetURL
                             }
                         }
-                        timeBasedDrops {
-                            id
-                            name
-                            startAt
-                            endAt
-                            requiredMinutesWatched
-                            benefitEdges {
-                                benefit {
-                                    id
-                                    name
-                                    imageAssetURL
-                                }
-                            }
-                            self {
-                                currentMinutesWatched
-                                dropInstanceID
-                                isClaimed
-                                hasPreconditionsMet
-                            }
+                        self {
+                            currentMinutesWatched
+                            dropInstanceID
+                            isClaimed
+                            hasPreconditionsMet
                         }
                     }
                 }
@@ -1011,48 +1041,60 @@ impl TwitchGqlClient {
 
         let mut all_campaigns = Vec::new();
         let mut all_drops = Vec::new();
+        let mut per_channel: HashMap<String, Vec<ActiveDropCampaign>> = HashMap::new();
 
-        for chunk in logins.chunks(GQL_MAX_BATCH_SIZE) {
+        for chunk in channel_ids.chunks(GQL_MAX_BATCH_SIZE) {
             let ops: Vec<Value> = chunk
                 .iter()
-                .map(|login| {
+                .map(|ch_id| {
                     json!({
-                        "operationName": "ChannelDropCampaigns",
+                        "operationName": "DropsHighlightService_AvailableDrops",
                         "query": query,
-                        "variables": { "login": login.to_lowercase() }
+                        "variables": { "channelID": ch_id }
                     })
                 })
                 .collect();
 
             let responses = self.post_batch(session, &ops).await?;
-            for resp in responses {
-                check_gql_errors(&resp, "ChannelDropCampaigns")?;
-                let Some(user) = resp
+            for (idx, resp) in responses.into_iter().enumerate() {
+                if check_gql_errors(&resp, "DropsHighlightService_AvailableDrops").is_err() {
+                    continue;
+                }
+                let fallback_ch_id = chunk.get(idx).cloned();
+                let Some(channel_node) = resp
                     .get("data")
-                    .and_then(|d| d.get("user"))
-                    .filter(|u| !u.is_null())
+                    .and_then(|d| d.get("channel"))
+                    .filter(|c| !c.is_null())
                 else {
                     continue;
                 };
-                let ch_id = str_field(user, "id").filter(|s| !s.is_empty());
-                let Some(campaigns_val) = user
-                    .pointer("/channel/viewerDropCampaigns")
+                let ch_id = str_field(channel_node, "id")
+                    .filter(|s| !s.is_empty())
+                    .or(fallback_ch_id);
+                let Some(campaigns_val) = channel_node
+                    .get("viewerDropCampaigns")
                     .filter(|v| !v.is_null())
                 else {
+                    if let Some(cid) = ch_id {
+                        per_channel.entry(cid).or_default();
+                    }
                     continue;
                 };
                 let (camps, drops) = parse_drop_campaigns(
                     campaigns_val,
                     ch_id.as_deref(),
                     true,
-                    "ChannelDropCampaigns",
+                    "DropsHighlightService_AvailableDrops",
                 )?;
+                if let Some(cid) = ch_id {
+                    per_channel.entry(cid).or_default().extend(camps.clone());
+                }
                 all_campaigns.extend(camps);
                 all_drops.extend(drops);
             }
         }
 
-        Ok((all_campaigns, all_drops))
+        Ok((all_campaigns, all_drops, per_channel))
     }
 
     /// Claims a completed Twitch Drop reward using its `dropInstanceID`.
@@ -1823,6 +1865,10 @@ fn parse_drop_campaigns(
         });
         let camp_image_url = non_empty(camp.image_url);
         let account_link_url = non_empty(camp.account_link_url);
+        let is_account_connected = camp
+            .self_edge
+            .as_ref()
+            .and_then(|s| s.is_account_connected);
         let start_at = parse_rfc3339_opt(camp.start_at.as_deref());
         let end_at = parse_rfc3339_opt(camp.end_at.as_deref());
 
@@ -1830,7 +1876,7 @@ fn parse_drop_campaigns(
             .allow
             .as_ref()
             .and_then(|a| a.is_enabled)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let mut allowed_channel_ids: Vec<String> = camp
             .allow
             .as_ref()
@@ -1855,10 +1901,12 @@ fn parse_drop_campaigns(
             game_id: game_id.clone(),
             game_name: game_name.clone(),
             image_url: camp_image_url.clone(),
+            account_link_url: account_link_url.clone(),
             start_at,
             end_at,
             allowed_channel_ids: allowed_channel_ids.clone(),
             allow_is_enabled,
+            is_account_connected,
         });
 
         for drop in camp.time_based_drops.unwrap_or_default() {
@@ -1911,6 +1959,7 @@ fn parse_drop_campaigns(
                 end_at: drop_end,
                 allowed_channel_ids: allowed_channel_ids.clone(),
                 allow_is_enabled,
+                is_account_connected,
             });
         }
     }
@@ -1967,6 +2016,13 @@ pub fn merge_drop_progress_items(
                 existing.start_at = item.start_at;
             }
             existing.allow_is_enabled = existing.allow_is_enabled || item.allow_is_enabled;
+            if existing.is_account_connected.is_none() {
+                existing.is_account_connected = item.is_account_connected;
+            } else if existing.is_account_connected == Some(false)
+                && item.is_account_connected == Some(true)
+            {
+                existing.is_account_connected = Some(true);
+            }
             for ch_id in item.allowed_channel_ids {
                 if !existing.allowed_channel_ids.iter().any(|c| c == &ch_id) {
                     existing.allowed_channel_ids.push(ch_id);
@@ -2210,6 +2266,7 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec![],
             allow_is_enabled: false,
+            is_account_connected: Some(true),
         };
         let from_chan = DropProgressItem {
             drop_id: "d1".into(),
@@ -2228,6 +2285,7 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec!["ch-1".into()],
             allow_is_enabled: false,
+            is_account_connected: Some(true),
         };
         let unrelated_game = DropProgressItem {
             drop_id: "d-other".into(),
@@ -2246,6 +2304,7 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec![],
             allow_is_enabled: false,
+            is_account_connected: Some(false),
         };
 
         let monitored_channels: HashSet<String> = ["ch-1".to_string()].into_iter().collect();

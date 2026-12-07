@@ -96,6 +96,8 @@ export const api = {
     invoke<WatchingConfig>("set_slot_selection_mode", { mode }),
   assignWatchingSlot: (slot: 1 | 2, channelLogin: string | null) =>
     invoke<WatchingConfig>("assign_watching_slot", { slot, channelLogin }),
+  selectDropsFocusChannel: (channelLogin: string) =>
+    invoke<string>("select_drops_focus_channel", { channelLogin }),
   updateWatchingConfig: (watching: WatchingConfig) =>
     invoke<WatchingConfig>("update_watching_config", { watching }),
   updateGiveawayConfig: (giveaways: GiveawayConfig) =>

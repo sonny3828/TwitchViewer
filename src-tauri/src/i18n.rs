@@ -337,6 +337,30 @@ pub fn log_slot_stopped(lang: Lang, login: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn log_spade_detailed(
+    _lang: Lang,
+    slot_index: u8,
+    login: &str,
+    broadcast_id: &str,
+    game_name: Option<&str>,
+    game_id: Option<&str>,
+    drops_focus: bool,
+    status_code: u16,
+) -> String {
+    let g_name = game_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("none");
+    let g_id = game_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0")
+        .unwrap_or("-");
+    format!(
+        "[Spade] Slot {slot_index} -> {login} | broadcast_id={broadcast_id} | game=\"{g_name}\" ({g_id}) | drops_focus={drops_focus} | status={status_code}"
+    )
+}
+
 pub fn log_spade_slot_active(lang: Lang, slot_index: usize, login: &str, broadcast_id: &str) -> String {
     match lang {
         Lang::En => format!("[Spade] Slot {slot_index} -> {login} (broadcast_id={broadcast_id})"),
@@ -373,6 +397,59 @@ pub fn err_invalid_slot(lang: Lang) -> String {
     match lang {
         Lang::En => "Invalid watching slot (must be 1 or 2).".to_string(),
         Lang::Fr => "Slot de visionnage invalide (doit être 1 ou 2).".to_string(),
+    }
+}
+
+pub fn err_drops_channel_not_in_slot(lang: Lang, login: &str) -> String {
+    match lang {
+        Lang::En => format!("Channel '{login}' is not currently occupying Slot 1 or Slot 2."),
+        Lang::Fr => format!("La chaîne « {login} » n'occupe actuellement ni le Slot 1 ni le Slot 2."),
+    }
+}
+
+pub fn log_drops_conflict_detected(lang: Lang, slot1: &str, slot2: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops] Conflict: both {slot1} (Slot 1) and {slot2} (Slot 2) have active Drops — choose which channel receives Drops progress."
+        ),
+        Lang::Fr => format!(
+            "[Drops] Conflit : {slot1} (Slot 1) et {slot2} (Slot 2) ont tous les deux des Drops actifs — choisis quelle chaîne reçoit la progression Drops."
+        ),
+    }
+}
+
+pub fn log_drops_focus_selected(lang: Lang, chosen: &str, secondary: Option<&str>) -> String {
+    match (lang, secondary) {
+        (Lang::En, Some(other)) => format!(
+            "[Drops] Focus set on {chosen} (hidden=false). {other} continues earning channel points in background (hidden=true)."
+        ),
+        (Lang::En, None) => format!("[Drops] Focus set on {chosen} (hidden=false)."),
+        (Lang::Fr, Some(other)) => format!(
+            "[Drops] Priorité Drops définie sur {chosen} (hidden=false). {other} continue de gagner les points de chaîne en arrière-plan (hidden=true)."
+        ),
+        (Lang::Fr, None) => format!("[Drops] Priorité Drops définie sur {chosen} (hidden=false)."),
+    }
+}
+
+pub fn log_drops_account_not_connected(lang: Lang, campaign_name: &str, game_label: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops] Warning: campaign '{campaign_name}' ({game_label}) requires linking your external game account to Twitch to claim rewards."
+        ),
+        Lang::Fr => format!(
+            "[Drops] Attention : la campagne « {campaign_name} » ({game_label}) nécessite de lier ton compte de jeu externe à Twitch pour recevoir les récompenses."
+        ),
+    }
+}
+
+pub fn log_hermes_drop_progress(_lang: Lang, drop_id: &str, cur: u32, req: u32) -> String {
+    format!("[Hermes Drop] drop_id={drop_id} progress={cur}/{req} min")
+}
+
+pub fn log_hermes_drop_claim_ready(lang: Lang, drop_id: &str, instance_id: &str) -> String {
+    match lang {
+        Lang::En => format!("[Hermes Drop] drop_id={drop_id} ready to claim (instance={instance_id})"),
+        Lang::Fr => format!("[Hermes Drop] drop_id={drop_id} prêt à réclamer (instance={instance_id})"),
     }
 }
 

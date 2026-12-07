@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Dual-Slot Drops Conflict Resolution & User Choice Banner**:
+  - Automatic per-channel Drops eligibility detection via `DropsHighlightService_AvailableDrops` (`allow.isEnabled`, `allow.channels`, `self.isAccountConnected`, and `game: null` global badge campaigns) with immediate re-evaluation on slot changes, category switches, or stream offline events.
+  - Action-required **Drops Conflict Banner** displayed in both the **Channels** and **Drops** tabs whenever Slot 1 and Slot 2 are both watching Drops-eligible streams simultaneously, letting the user choose which channel receives foreground Drops progress (`hidden: false`) while the secondary slot automatically switches to `hidden: true` to keep earning 100% of channel points & bonus chests without conflicting with Drops.
+  - Clear **`DROPS ACTIVE`** / **`DROPS PAUSED (Points active)`** badges + 1-click **`Switch Drops here`** button on Slot cards, external account linking warnings (`isAccountConnected == false`) in the Drops tab and Logs, and a new **Drops conflict resolution** setting (`Ask me on every conflict` by default vs. `Automatically prioritize Slot 1`).
+
+### Fixed
+- **Spade `minute-watched` Drops Tracking & Hermes Drop Diagnostics**:
+  - Aligned Spade requests with `Cookie: unique_id=<device_id>` alongside `X-Device-Id`, `Client-Id`, `Authorization`, `Origin`, `Referer`, and full `properties` (`player`, `location`, `live`, `muted`, `logged_in`, `hidden`, `channel`, `channel_id`, `broadcast_id`, `user_id`, `client_session_id`, `device_id`, plus live `game`/`game_id` refreshed automatically and omitted only for `game: null` badge campaigns).
+  - Prevented raw `"Drops"` stream freeform tags from overwriting verified `has_active_drops` campaign eligibility, and added structured Spade slot logs (`[Spade] Slot X -> <channel> | broadcast_id=... | game="..." (...) | drops_focus=... | status=...`) plus explicit Hermes `drop-progress` / `drop-claim` logs in the Logs tab.
+
 ## [1.7.0] - 2026-12-07
 
 ### Added

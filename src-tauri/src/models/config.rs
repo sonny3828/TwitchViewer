@@ -80,6 +80,23 @@ impl Default for SlotSelectionMode {
     }
 }
 
+/// Strategy when BOTH Slot 1 and Slot 2 are watching live channels with active Twitch Drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropsConflictPolicy {
+    /// Prompt the user via an action banner to pick which slot receives Drops progress.
+    Ask,
+    /// Automatically prioritize Slot 1 for Drops (Slot 2 runs with `hidden: true` for channel points).
+    #[serde(rename = "auto_slot_1")]
+    AutoSlot1,
+}
+
+impl Default for DropsConflictPolicy {
+    fn default() -> Self {
+        Self::Ask
+    }
+}
+
 /// 2-tier multi-channel architecture:
 /// - Tier 1 (Active Watching / Spade `minute-watched`): capped at 2 concurrent streams (`slot_1` & `slot_2`).
 /// - Tier 2 (Authenticated IRC Chat Presence): every active (`enabled`) channel joins IRC
@@ -110,6 +127,9 @@ pub struct WatchingConfig {
     /// (ordered by sub_tier descending, then manual priority) to maximize pts/h.
     #[serde(default)]
     pub prioritize_subscribed: bool,
+    /// Resolution strategy when both Slot 1 and Slot 2 have active Twitch Drops campaigns.
+    #[serde(default)]
+    pub drops_conflict_policy: DropsConflictPolicy,
     pub auto_claim_bonus_chests: bool,
     pub auto_claim_drops: bool,
     pub auto_join_raids: bool,
@@ -129,6 +149,7 @@ impl Default for WatchingConfig {
             prioritize_active_drops: true,
             prioritize_watch_streaks: false,
             prioritize_subscribed: false,
+            drops_conflict_policy: DropsConflictPolicy::Ask,
             auto_claim_bonus_chests: true,
             auto_claim_drops: true,
             auto_join_raids: false,

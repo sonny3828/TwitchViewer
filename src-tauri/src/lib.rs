@@ -240,6 +240,7 @@ pub fn run() {
             commands::channels::update_channel_settings,
             commands::channels::set_slot_selection_mode,
             commands::channels::assign_watching_slot,
+            commands::channels::select_drops_focus_channel,
             commands::channels::update_watching_config,
             commands::channels::update_giveaway_config,
             commands::channels::refresh_all_channels_now,

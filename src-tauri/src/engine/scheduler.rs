@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::models::config::{ChannelConfig, SlotSelectionMode, WatchGoalAction, WatchingConfig};
+use crate::models::config::{
+    ChannelConfig, DropsConflictPolicy, SlotSelectionMode, WatchGoalAction, WatchingConfig,
+};
 use crate::models::state::ChannelRuntimeState;
 use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem};
 
@@ -315,6 +317,274 @@ pub fn select_irc_presence_channels(
     ordered
 }
 
+/// Result of evaluating whether a live channel is genuinely eligible for an active Twitch Drop campaign.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChannelDropEligibility {
+    pub has_active_drops: bool,
+    pub campaign_id: Option<String>,
+    pub campaign_name: Option<String>,
+    pub is_account_connected: Option<bool>,
+    pub account_link_url: Option<String>,
+}
+
+/// Evaluates whether a live channel matches a **real active Drop campaign**
+/// (checking `allow.isEnabled`, `allow.channels`, `game_id`, `has_drops_tag`, and unclaimed drops).
+/// Never marks a channel eligible solely from an arbitrary `"Drops"` stream tag without a real campaign.
+pub fn evaluate_channel_drop_eligibility(
+    rt: &ChannelRuntimeState,
+    drops: &[DropProgressItem],
+    active_campaigns: &[ActiveDropCampaign],
+) -> ChannelDropEligibility {
+    if !rt.is_live {
+        return ChannelDropEligibility::default();
+    }
+
+    // Track campaigns whose known time-based drops are 100% claimed so we don't flag completed campaigns.
+    let mut campaign_has_any_drop: HashSet<&str> = HashSet::new();
+    let mut campaign_has_unclaimed_drop: HashSet<&str> = HashSet::new();
+    for d in drops {
+        if !d.campaign_id.is_empty() {
+            campaign_has_any_drop.insert(d.campaign_id.as_str());
+            if !d.is_claimed {
+                campaign_has_unclaimed_drop.insert(d.campaign_id.as_str());
+            }
+        }
+    }
+
+    let is_campaign_incomplete = |camp_id: &str| -> bool {
+        if camp_id.is_empty() || !campaign_has_any_drop.contains(camp_id) {
+            true
+        } else {
+            campaign_has_unclaimed_drop.contains(camp_id)
+        }
+    };
+
+    let rt_game = rt
+        .game_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty() && *g != "0");
+
+    // 1. Check active campaigns (from DropsHighlightService_AvailableDrops + ViewerDropsDashboard)
+    for camp in active_campaigns {
+        if !is_campaign_incomplete(&camp.id) {
+            continue;
+        }
+        let explicitly_allowed = camp
+            .allowed_channel_ids
+            .iter()
+            .any(|id| id == &rt.channel_id);
+        let camp_game = camp
+            .game_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty() && *g != "0");
+
+        let matched = if explicitly_allowed {
+            // Channel explicitly listed by allow.channels or DropsHighlightService_AvailableDrops
+            camp_game.is_none() || camp_game == rt_game
+        } else if camp.allowed_channel_ids.is_empty() && camp.allow_is_enabled {
+            match camp_game {
+                Some(gid) => rt_game == Some(gid) && (rt.has_drops_tag || rt.has_active_drops),
+                None => rt.has_drops_tag,
+            }
+        } else {
+            false
+        };
+
+        if matched {
+            let fallback_name = camp
+                .game_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| camp.name.clone());
+            return ChannelDropEligibility {
+                has_active_drops: true,
+                campaign_id: if camp.id.is_empty() {
+                    None
+                } else {
+                    Some(camp.id.clone())
+                },
+                campaign_name: if !camp.name.trim().is_empty() {
+                    Some(camp.name.clone())
+                } else if !fallback_name.trim().is_empty() {
+                    Some(fallback_name)
+                } else {
+                    None
+                },
+                is_account_connected: camp.is_account_connected,
+                account_link_url: camp.account_link_url.clone(),
+            };
+        }
+    }
+
+    // 2. Fallback check against unclaimed in-progress DropProgressItems (e.g. inventory-only badge drops)
+    for d in drops {
+        if d.is_claimed {
+            continue;
+        }
+        let explicitly_allowed = d
+            .allowed_channel_ids
+            .iter()
+            .any(|id| id == &rt.channel_id);
+        let drop_game = d
+            .game_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty() && *g != "0");
+
+        let matched = if explicitly_allowed {
+            drop_game.is_none() || drop_game == rt_game
+        } else if d.allowed_channel_ids.is_empty() && d.allow_is_enabled {
+            match drop_game {
+                Some(gid) => rt_game == Some(gid) && (rt.has_drops_tag || rt.has_active_drops),
+                None => rt.has_drops_tag,
+            }
+        } else {
+            false
+        };
+
+        if matched {
+            return ChannelDropEligibility {
+                has_active_drops: true,
+                campaign_id: if d.campaign_id.is_empty() {
+                    None
+                } else {
+                    Some(d.campaign_id.clone())
+                },
+                campaign_name: if !d.campaign_name.trim().is_empty() {
+                    Some(d.campaign_name.clone())
+                } else {
+                    Some(d.benefit_name.clone())
+                },
+                is_account_connected: d.is_account_connected,
+                account_link_url: d.account_link_url.clone(),
+            };
+        }
+    }
+
+    ChannelDropEligibility::default()
+}
+
+/// Resolution result for Drops focus across Slot 1 and Slot 2.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DropsConflictResolution {
+    pub drops_conflict: bool,
+    pub selected_drops_channel: Option<String>,
+}
+
+/// Computes `drops_conflict` and `selected_drops_channel` across the 2 active watching slots:
+/// - Neither slot has active Drops -> `drops_conflict = false`, `selected = None`
+/// - Exactly one slot has active Drops -> `drops_conflict = false`, auto-selects that slot
+/// - Both slots have active Drops:
+///   - If `current_selected` already matches Slot 1 or Slot 2 -> preserve choice (`drops_conflict = false`)
+///   - Else if `policy == AutoSlot1` -> auto-select Slot 1 (`drops_conflict = false`)
+///   - Else (`policy == Ask`) -> `drops_conflict = true`, `selected = None` (awaiting user decision)
+pub fn resolve_drops_conflict(
+    slot_1_login: Option<&str>,
+    slot_1_has_drops: bool,
+    slot_2_login: Option<&str>,
+    slot_2_has_drops: bool,
+    current_selected: Option<&str>,
+    policy: DropsConflictPolicy,
+) -> DropsConflictResolution {
+    let s1 = slot_1_login.filter(|_| slot_1_has_drops).map(str::to_lowercase);
+    let s2 = slot_2_login.filter(|_| slot_2_has_drops).map(str::to_lowercase);
+
+    match (s1, s2) {
+        (None, None) => DropsConflictResolution {
+            drops_conflict: false,
+            selected_drops_channel: None,
+        },
+        (Some(l1), None) => DropsConflictResolution {
+            drops_conflict: false,
+            selected_drops_channel: Some(l1),
+        },
+        (None, Some(l2)) => DropsConflictResolution {
+            drops_conflict: false,
+            selected_drops_channel: Some(l2),
+        },
+        (Some(l1), Some(l2)) => {
+            if let Some(cur) = current_selected {
+                if cur.eq_ignore_ascii_case(&l1) {
+                    return DropsConflictResolution {
+                        drops_conflict: false,
+                        selected_drops_channel: Some(l1),
+                    };
+                }
+                if cur.eq_ignore_ascii_case(&l2) {
+                    return DropsConflictResolution {
+                        drops_conflict: false,
+                        selected_drops_channel: Some(l2),
+                    };
+                }
+            }
+            match policy {
+                DropsConflictPolicy::AutoSlot1 => DropsConflictResolution {
+                    drops_conflict: false,
+                    selected_drops_channel: Some(l1),
+                },
+                DropsConflictPolicy::Ask => DropsConflictResolution {
+                    drops_conflict: true,
+                    selected_drops_channel: None,
+                },
+            }
+        }
+    }
+}
+
+/// Spade foreground/background focus decision for a single watching slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpadeFocusDecision {
+    pub drops_focus: bool,
+    pub hidden: bool,
+}
+
+/// Determines `hidden` and `drops_focus` for a Spade `minute-watched` beacon:
+/// - On the channel that holds Drops focus (or when only 1 slot has active Drops): `drops_focus = true`, `hidden = false`.
+/// - When BOTH slots have active Drops simultaneously:
+///   - The chosen channel receives `hidden = false`, `drops_focus = true`.
+///   - The non-chosen channel receives `hidden = true`, `drops_focus = false` (still earns 100% channel points & chests without conflicting with Drops).
+///   - While a conflict is still unresolved (`selected_drops_channel == None`), Slot 2 temporarily sends `hidden = true` so Twitch never sees two conflicting foreground Drops streams.
+/// - On channels without active Drops: `drops_focus = false`, `hidden = false`.
+pub fn compute_spade_focus(
+    slot_num: u8,
+    login: &str,
+    slot_has_active_drops: bool,
+    other_slot_has_active_drops: bool,
+    selected_drops_channel: Option<&str>,
+) -> SpadeFocusDecision {
+    if !slot_has_active_drops {
+        return SpadeFocusDecision {
+            drops_focus: false,
+            hidden: false,
+        };
+    }
+
+    if !other_slot_has_active_drops {
+        return SpadeFocusDecision {
+            drops_focus: true,
+            hidden: false,
+        };
+    }
+
+    // Both slots have active Drops simultaneously
+    match selected_drops_channel {
+        Some(chosen) if chosen.eq_ignore_ascii_case(login) => SpadeFocusDecision {
+            drops_focus: true,
+            hidden: false,
+        },
+        Some(_) => SpadeFocusDecision {
+            drops_focus: false,
+            hidden: true,
+        },
+        None => SpadeFocusDecision {
+            drops_focus: false,
+            hidden: slot_num == 2,
+        },
+    }
+}
+
 /// Returns true ONLY when a channel matches a **real active Drop campaign**
 /// (explicitly listed in `allowed_channel_ids`, or streaming a game with an active Drop
 /// campaign while having Drops enabled). Never promotes a channel purely on an arbitrary
@@ -327,7 +597,7 @@ pub fn is_channel_drop_eligible(
     if active_drop_channels.contains(rt.channel_id.as_str()) {
         return true;
     }
-    if rt.has_active_drops {
+    if rt.has_active_drops || rt.has_drops_tag {
         if let Some(ref gid) = rt.game_id {
             if !gid.trim().is_empty() && active_drop_games.contains(gid.as_str()) {
                 return true;
@@ -363,6 +633,7 @@ mod tests {
             login: format!("ch_{id}"),
             is_live: true,
             broadcast_id: Some(format!("b_{id}")),
+            has_drops_tag: drops,
             has_active_drops: drops,
             game_id: game_id.map(String::from),
             ..Default::default()
@@ -376,10 +647,12 @@ mod tests {
             game_id: game_id.map(String::from),
             game_name: None,
             image_url: None,
+            account_link_url: None,
             start_at: None,
             end_at: None,
             allowed_channel_ids: ch_ids.into_iter().map(String::from).collect(),
-            allow_is_enabled: false,
+            allow_is_enabled: true,
+            is_account_connected: Some(true),
         }
     }
 
@@ -633,5 +906,106 @@ mod tests {
         let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
         assert_eq!(alloc.slot_1.as_deref(), Some("ch_3"));
         assert_eq!(alloc.slot_2.as_deref(), Some("ch_4"));
+    }
+
+    #[test]
+    fn resolves_dual_slot_drops_conflict_for_ask_and_auto_slot1_policies() {
+        // Neither has drops
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), false, Some("b"), false, None, DropsConflictPolicy::Ask),
+            DropsConflictResolution {
+                drops_conflict: false,
+                selected_drops_channel: None
+            }
+        );
+
+        // Only Slot 2 has drops -> auto-selects Slot 2, no conflict
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), false, Some("b"), true, None, DropsConflictPolicy::Ask),
+            DropsConflictResolution {
+                drops_conflict: false,
+                selected_drops_channel: Some("b".into())
+            }
+        );
+
+        // Both have drops + Ask policy + no prior choice -> conflict!
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), true, Some("b"), true, None, DropsConflictPolicy::Ask),
+            DropsConflictResolution {
+                drops_conflict: true,
+                selected_drops_channel: None
+            }
+        );
+
+        // Both have drops + user already selected "b" -> preserved, no conflict
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), true, Some("b"), true, Some("b"), DropsConflictPolicy::Ask),
+            DropsConflictResolution {
+                drops_conflict: false,
+                selected_drops_channel: Some("b".into())
+            }
+        );
+
+        // Both have drops + AutoSlot1 policy -> auto-selects Slot 1, no conflict
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), true, Some("b"), true, None, DropsConflictPolicy::AutoSlot1),
+            DropsConflictResolution {
+                drops_conflict: false,
+                selected_drops_channel: Some("a".into())
+            }
+        );
+
+        // Previous choice ("c") left the slots -> new conflict triggered!
+        assert_eq!(
+            resolve_drops_conflict(Some("a"), true, Some("b"), true, Some("c"), DropsConflictPolicy::Ask),
+            DropsConflictResolution {
+                drops_conflict: true,
+                selected_drops_channel: None
+            }
+        );
+    }
+
+    #[test]
+    fn computes_spade_hidden_flag_correctly_for_single_and_dual_drops() {
+        // Single Drops slot -> drops_focus=true, hidden=false
+        assert_eq!(
+            compute_spade_focus(1, "a", true, false, Some("a")),
+            SpadeFocusDecision { drops_focus: true, hidden: false }
+        );
+        // Non-Drops slot -> drops_focus=false, hidden=false
+        assert_eq!(
+            compute_spade_focus(2, "b", false, true, Some("a")),
+            SpadeFocusDecision { drops_focus: false, hidden: false }
+        );
+        // Dual Drops conflict resolved in favor of Slot 2 -> Slot 1 hidden=true, Slot 2 hidden=false
+        assert_eq!(
+            compute_spade_focus(1, "a", true, true, Some("b")),
+            SpadeFocusDecision { drops_focus: false, hidden: true }
+        );
+        assert_eq!(
+            compute_spade_focus(2, "b", true, true, Some("b")),
+            SpadeFocusDecision { drops_focus: true, hidden: false }
+        );
+    }
+
+    #[test]
+    fn evaluates_channel_drop_eligibility_with_allow_channels_and_account_link() {
+        let mut rt = make_live("42", false, Some("490377"));
+        rt.has_active_drops = false;
+        let mut camp = make_campaign("camp-1", Some("490377"), vec!["42"]);
+        camp.name = "Sea of Thieves Drops".into();
+        camp.is_account_connected = Some(false);
+        camp.account_link_url = Some("https://www.seaofthieves.com/twitch-drops".into());
+
+        let match_ok = evaluate_channel_drop_eligibility(&rt, &[], &[camp.clone()]);
+        assert!(match_ok.has_active_drops);
+        assert_eq!(match_ok.campaign_name.as_deref(), Some("Sea of Thieves Drops"));
+        assert_eq!(match_ok.is_account_connected, Some(false));
+
+        // Channel not in allow.channels -> not eligible
+        let mut rt_other = make_live("99", true, Some("490377"));
+        rt_other.has_active_drops = false;
+        let match_no = evaluate_channel_drop_eligibility(&rt_other, &[], &[camp]);
+        assert!(!match_no.has_active_drops);
     }
 }

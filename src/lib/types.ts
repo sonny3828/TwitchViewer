@@ -2,6 +2,7 @@ export type LanguageSetting = "auto" | "en" | "fr";
 export type ResolvedLanguage = "en" | "fr";
 export type WatchGoalAction = "notify_only" | "notify_and_switch";
 export type SlotSelectionMode = "auto" | "manual";
+export type DropsConflictPolicy = "ask" | "auto_slot_1";
 export type LogCategory =
   | "points"
   | "drops"
@@ -71,6 +72,7 @@ export interface WatchingConfig {
   prioritize_active_drops: boolean;
   prioritize_watch_streaks: boolean;
   prioritize_subscribed: boolean;
+  drops_conflict_policy: DropsConflictPolicy;
   auto_claim_bonus_chests: boolean;
   auto_claim_drops: boolean;
   auto_join_raids: boolean;
@@ -327,7 +329,12 @@ export interface ChannelRuntimeState {
   game_name: string | null;
   title: string | null;
   viewer_count: number | null;
+  has_drops_tag: boolean;
   has_active_drops: boolean;
+  active_drop_campaign_id: string | null;
+  active_drop_campaign_name: string | null;
+  active_drop_account_connected: boolean | null;
+  active_drop_account_link_url: string | null;
   points_balance: number | null;
   points_session_gain: number;
   points_updated_at: string | null;
@@ -365,6 +372,7 @@ export interface DropProgressItem {
   end_at: string | null;
   allowed_channel_ids: string[];
   allow_is_enabled: boolean;
+  is_account_connected: boolean | null;
 }
 
 export interface ClaimedDropRecord {
@@ -425,6 +433,8 @@ export interface AppSnapshot {
   irc_connected: boolean;
   slot_1: string | null;
   slot_2: string | null;
+  drops_conflict: boolean;
+  selected_drops_channel: string | null;
   channels_runtime: Record<string, ChannelRuntimeState>;
   drops: DropProgressItem[];
   claimed_drops_history: ClaimedDropRecord[];

@@ -93,7 +93,8 @@ pub async fn add_channel(
                     game_name: snap.game_name,
                     title: snap.title,
                     viewer_count: snap.viewer_count,
-                    has_active_drops: snap.has_drops_tag,
+                    has_drops_tag: snap.has_drops_tag,
+                    has_active_drops: false,
                     points_balance: snap.points_balance,
                     points_updated_at: snap.points_balance.map(|_| now),
                     available_claim_id: snap.available_claim_id,
@@ -420,7 +421,81 @@ pub async fn assign_watching_slot(
     };
 
     crate::engine::sync_all_sockets_and_slots(&app).await;
+    if let Some(session) = state.session.read().await.clone() {
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            crate::engine::refresh_drops_and_autoclaim(&app_clone, &session).await;
+        });
+    }
     Ok(updated)
+}
+
+/// Resolves a dual-slot Drops conflict (or switches Drops priority between Slot 1 and Slot 2).
+/// Sets `selected_drops_channel` to the chosen channel (`hidden=false`), keeps the other slot
+/// earning 100% channel points in the background (`hidden=true`), and fires an immediate Spade
+/// heartbeat on both active slots.
+#[tauri::command]
+pub async fn select_drops_focus_channel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel_login: String,
+) -> AppResult<String> {
+    let lang = state.lang();
+    let wanted = channel_login.trim().to_lowercase();
+    let s1 = state.slot_1.read().await.clone();
+    let s2 = state.slot_2.read().await.clone();
+
+    let is_s1 = s1
+        .as_deref()
+        .map(|l| l.eq_ignore_ascii_case(&wanted))
+        .unwrap_or(false);
+    let is_s2 = s2
+        .as_deref()
+        .map(|l| l.eq_ignore_ascii_case(&wanted))
+        .unwrap_or(false);
+
+    if !is_s1 && !is_s2 {
+        return Err(AppError::InvalidConfig(
+            i18n::err_drops_channel_not_in_slot(lang, &wanted),
+        ));
+    }
+
+    let exact = if is_s1 {
+        s1.clone().unwrap_or_else(|| wanted.clone())
+    } else {
+        s2.clone().unwrap_or_else(|| wanted.clone())
+    };
+    let other = if is_s1 { s2.clone() } else { s1.clone() };
+
+    {
+        *state.selected_drops_channel.write().await = Some(exact.clone());
+        *state.drops_conflict.write().await = false;
+    }
+
+    let entry = LogEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        timestamp: Utc::now(),
+        category: LogCategory::Drops,
+        channel_login: Some(exact.clone()),
+        message: i18n::log_drops_focus_selected(lang, &exact, other.as_deref()),
+        giveaway_command: None,
+        giveaway_auto_sent: None,
+    };
+    state.push_log(entry.clone()).await;
+    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+
+    // Immediately re-send Spade beacons on both active slots so `hidden=false`/`hidden=true` apply right now
+    let mut active_logins = vec![exact.clone()];
+    if let Some(other_login) = other {
+        active_logins.push(other_login);
+    }
+    let app_clone = app.clone();
+    tokio::spawn(async move {
+        crate::engine::send_immediate_spade_for_logins(&app_clone, active_logins).await;
+    });
+
+    Ok(exact)
 }
 
 #[tauri::command]
@@ -505,7 +580,14 @@ pub async fn refresh_all_channels_now(
             entry.game_name = snap.game_name;
             entry.title = snap.title;
             entry.viewer_count = snap.viewer_count;
-            entry.has_active_drops = snap.has_drops_tag;
+            entry.has_drops_tag = snap.has_drops_tag;
+            if !snap.is_live {
+                entry.has_active_drops = false;
+                entry.active_drop_campaign_id = None;
+                entry.active_drop_campaign_name = None;
+                entry.active_drop_account_connected = None;
+                entry.active_drop_account_link_url = None;
+            }
             entry.available_claim_id = snap.available_claim_id;
 
             if let Some(bal) = snap.points_balance {

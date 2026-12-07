@@ -316,7 +316,18 @@
           </span>
         {/if}
         {#if isLive && runtime?.has_active_drops}
-          <span class="badge drops-badge">{t("channel.badge.drops")}</span>
+          <span
+            class="badge drops-badge"
+            title={runtime.active_drop_account_connected === false
+              ? t("channel.badge.drops_unlinked_tip", {
+                  campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
+                })
+              : t("channel.badge.drops_tip", {
+                  campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
+                })}
+          >
+            {t("channel.badge.drops")}{runtime.active_drop_account_connected === false ? " !" : ""}
+          </span>
         {/if}
       </div>
 

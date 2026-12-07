@@ -11,6 +11,7 @@
   } from "../lib/types";
   import { t } from "../i18n/index.svelte";
   import ChannelRow from "./ChannelRow.svelte";
+  import DropsConflictBanner from "./DropsConflictBanner.svelte";
 
   let newLogin = $state("");
   let adding = $state(false);
@@ -51,6 +52,9 @@
   // Single source of truth strictly from Rust backend (`snapshot.slot_1` & `snapshot.slot_2`)
   const slot1Login = $derived(snapshot?.slot_1?.toLowerCase() ?? null);
   const slot2Login = $derived(snapshot?.slot_2?.toLowerCase() ?? null);
+  const selectedDropsChannel = $derived(
+    snapshot?.selected_drops_channel?.toLowerCase() ?? null,
+  );
 
   function findChannelByLogin(login: string | null): {
     channel: ChannelConfig;
@@ -64,6 +68,12 @@
 
   const slot1Info = $derived(findChannelByLogin(slot1Login));
   const slot2Info = $derived(findChannelByLogin(slot2Login));
+  const bothSlotsHaveDrops = $derived(
+    Boolean(
+      slot1Info?.runtime?.has_active_drops &&
+        slot2Info?.runtime?.has_active_drops,
+    ),
+  );
   const activeSlotCount = $derived(
     (slot1Login ? 1 : 0) + (slot2Login ? 1 : 0),
   );
@@ -143,6 +153,19 @@
     }
   }
 
+  async function switchDropsFocus(login: string, displayName: string) {
+    if (slotBusy) return;
+    slotBusy = true;
+    try {
+      await api.selectDropsFocusChannel(login);
+      appStore.notify(t("drops.conflict.toast_chosen", { name: displayName }));
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      slotBusy = false;
+    }
+  }
+
   async function handleAdd(e: SubmitEvent) {
     e.preventDefault();
     const login = newLogin.trim();
@@ -201,6 +224,8 @@
 
 <section class="channels-tab">
   {#if snapshot?.auth.authenticated}
+    <DropsConflictBanner />
+
     <div class="slots-banner">
       <div class="slots-header">
         <div class="slots-title">
@@ -240,6 +265,16 @@
           {@const slotDisabledByCap = slot === 2 && maxSlots < 2}
           {@const subInfo = getSubBadgeInfo(info?.runtime)}
           {@const estimate = getHourlyPointsEstimate(info?.runtime, autoClaimBonusChests)}
+          {@const slotHasDrops = Boolean(info?.runtime?.has_active_drops)}
+          {@const isDropsFocused =
+            slotHasDrops &&
+            (!bothSlotsHaveDrops || selectedDropsChannel === currentLogin)}
+          {@const isDropsPaused =
+            slotHasDrops && bothSlotsHaveDrops && selectedDropsChannel !== currentLogin}
+          {@const dropsCampaignLabel =
+            info?.runtime?.active_drop_campaign_name?.trim() ||
+            info?.runtime?.game_name?.trim() ||
+            t("drops.fallback_game")}
 
           <div
             class="slot-card"
@@ -247,20 +282,49 @@
             class:slot-dim={slotDisabledByCap}
           >
             <div class="slot-card-top">
-              <span class="slot-pill" class:slot2={slot === 2}>
-                {slot === 1 ? t("slots.card.slot1") : t("slots.card.slot2")}
-              </span>
+              <div class="slot-top-badges">
+                <span class="slot-pill" class:slot2={slot === 2}>
+                  {slot === 1 ? t("slots.card.slot1") : t("slots.card.slot2")}
+                </span>
+                {#if info && isDropsFocused}
+                  <span
+                    class="slot-drops-pill active"
+                    title={t("drops.slot.active_tip", { campaign: dropsCampaignLabel })}
+                  >
+                    {t("drops.slot.active")}
+                  </span>
+                {:else if info && isDropsPaused}
+                  <span
+                    class="slot-drops-pill paused"
+                    title={t("drops.slot.paused_tip", { campaign: dropsCampaignLabel })}
+                  >
+                    {t("drops.slot.paused")}
+                  </span>
+                {/if}
+              </div>
 
-              {#if info}
-                <button
-                  class="slot-release-btn"
-                  disabled={slotBusy}
-                  title={t("slots.btn.release_tip")}
-                  onclick={() => assignSlot(slot, null)}
-                >
-                  × {t("slots.btn.release")}
-                </button>
-              {/if}
+              <div class="slot-top-actions">
+                {#if info && isDropsPaused}
+                  <button
+                    class="slot-switch-drops-btn"
+                    disabled={slotBusy}
+                    title={t("drops.slot.switch_here_tip", { name: info.channel.display_name })}
+                    onclick={() => switchDropsFocus(info.channel.login, info.channel.display_name)}
+                  >
+                    {t("drops.slot.switch_here")}
+                  </button>
+                {/if}
+                {#if info}
+                  <button
+                    class="slot-release-btn"
+                    disabled={slotBusy}
+                    title={t("slots.btn.release_tip")}
+                    onclick={() => assignSlot(slot, null)}
+                  >
+                    × {t("slots.btn.release")}
+                  </button>
+                {/if}
+              </div>
             </div>
 
             {#if slotDisabledByCap}
@@ -540,6 +604,51 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .slot-top-badges,
+  .slot-top-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .slot-drops-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+  }
+
+  .slot-drops-pill.active {
+    background: rgba(34, 197, 94, 0.18);
+    color: #86efac;
+    border: 1px solid rgba(34, 197, 94, 0.55);
+  }
+
+  .slot-drops-pill.paused {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.5);
+  }
+
+  .slot-switch-drops-btn {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(145, 70, 255, 0.18);
+    border: 1px solid rgba(145, 70, 255, 0.5);
+    color: #e9d5ff;
+  }
+
+  .slot-switch-drops-btn:hover:not(:disabled) {
+    background: rgba(145, 70, 255, 0.32);
+    border-color: #a970ff;
   }
 
   .slot-pill {

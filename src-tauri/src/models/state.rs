@@ -138,7 +138,19 @@ pub struct ChannelRuntimeState {
     pub game_name: Option<String>,
     pub title: Option<String>,
     pub viewer_count: Option<u64>,
+    /// Raw Twitch freeform `"Drops"` stream tag (used together with active Drop campaigns).
+    #[serde(default)]
+    pub has_drops_tag: bool,
+    /// True ONLY when this live channel is eligible for a real active Twitch Drop campaign.
     pub has_active_drops: bool,
+    #[serde(default)]
+    pub active_drop_campaign_id: Option<String>,
+    #[serde(default)]
+    pub active_drop_campaign_name: Option<String>,
+    #[serde(default)]
+    pub active_drop_account_connected: Option<bool>,
+    #[serde(default)]
+    pub active_drop_account_link_url: Option<String>,
     pub points_balance: Option<u64>,
     pub points_session_gain: u64,
     pub points_updated_at: Option<DateTime<Utc>>,
@@ -261,6 +273,10 @@ pub struct AppSnapshot {
     pub slot_1: Option<String>,
     /// Single source of truth from Rust scheduler: exact `channel_login` in Slot 2.
     pub slot_2: Option<String>,
+    /// True when BOTH Slot 1 and Slot 2 have active Drops campaigns and user selection is required.
+    pub drops_conflict: bool,
+    /// Exact lowercase `channel_login` currently receiving foreground Drops focus (`hidden: false`).
+    pub selected_drops_channel: Option<String>,
     pub channels_runtime: HashMap<String, ChannelRuntimeState>,
     pub drops: Vec<DropProgressItem>,
     pub claimed_drops_history: Vec<ClaimedDropRecord>,
@@ -283,6 +299,9 @@ pub struct AppState {
     pub auth: RwLock<AuthSummary>,
     pub slot_1: RwLock<Option<String>>,
     pub slot_2: RwLock<Option<String>>,
+    pub drops_conflict: RwLock<bool>,
+    pub selected_drops_channel: RwLock<Option<String>>,
+    pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
     pub spade_confirmed_broadcasts: RwLock<HashSet<String>>,
     pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
     pub drops: RwLock<Vec<DropProgressItem>>,
@@ -357,6 +376,9 @@ impl AppState {
             auth: RwLock::new(AuthSummary::default()),
             slot_1: RwLock::new(None),
             slot_2: RwLock::new(None),
+            drops_conflict: RwLock::new(false),
+            selected_drops_channel: RwLock::new(None),
+            warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             spade_confirmed_broadcasts: RwLock::new(HashSet::new()),
             channels_runtime: RwLock::new(channels_runtime),
             drops: RwLock::new(Vec::new()),

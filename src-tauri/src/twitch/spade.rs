@@ -21,6 +21,9 @@ pub struct SpadeMinuteWatchedParams<'a> {
     pub access_token: Option<&'a str>,
     pub game_id: Option<&'a str>,
     pub game_name: Option<&'a str>,
+    /// `false` on the Drops-focused / foreground slot; `true` on the non-chosen slot during
+    /// a dual-Drops conflict so it keeps earning 100% channel points without conflicting with Drops.
+    pub hidden: bool,
 }
 
 #[derive(Clone)]
@@ -99,6 +102,7 @@ impl SpadeClient {
             self.client_session_id(),
             params.game_id,
             params.game_name,
+            params.hidden,
         );
 
         let mut req = self
@@ -106,6 +110,7 @@ impl SpadeClient {
             .post(&spade_url)
             .header("User-Agent", DEFAULT_USER_AGENT)
             .header("X-Device-Id", self.device_id())
+            .header("Cookie", format!("unique_id={}", self.device_id()))
             .header("Origin", "https://www.twitch.tv")
             .header("Referer", format!("https://www.twitch.tv/{channel_login}"));
 
@@ -192,6 +197,7 @@ pub fn build_minute_watched_payload(
     client_session_id: &str,
     game_id: Option<&str>,
     game_name: Option<&str>,
+    hidden: bool,
 ) -> String {
     let uid_num = user_id.trim().parse::<u64>().unwrap_or(0);
     let mut props = Map::new();
@@ -200,7 +206,7 @@ pub fn build_minute_watched_payload(
     props.insert("channel".into(), Value::String(channel_login.trim().to_string()));
     props.insert("client_session_id".into(), Value::String(client_session_id.to_string()));
     props.insert("device_id".into(), Value::String(device_id.to_string()));
-    props.insert("hidden".into(), Value::Bool(false));
+    props.insert("hidden".into(), Value::Bool(hidden));
     props.insert("live".into(), Value::Bool(true));
     props.insert("location".into(), Value::String("channel".to_string()));
     props.insert("logged_in".into(), Value::Bool(true));
@@ -328,6 +334,7 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             Some("490377"),
             Some("Sea of Thieves"),
+            false,
         );
         let decoded = BASE64_STANDARD.decode(encoded).unwrap();
         let val: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
@@ -349,7 +356,24 @@ mod tests {
         assert_eq!(val[0]["properties"]["hidden"], false);
         assert_eq!(val[0]["properties"]["live"], true);
         assert_eq!(val[0]["properties"]["logged_in"], true);
+        assert_eq!(val[0]["properties"]["muted"], false);
+        assert_eq!(val[0]["properties"]["location"], "channel");
         assert_eq!(val[0]["properties"]["player"], "site");
+
+        let encoded_hidden = build_minute_watched_payload(
+            "111",
+            "222",
+            "streamer",
+            "333",
+            "dev12345678901234567890123456789",
+            "sess1234567890abcdef1234567890ab",
+            Some("490377"),
+            Some("Sea of Thieves"),
+            true,
+        );
+        let decoded_hidden = BASE64_STANDARD.decode(encoded_hidden).unwrap();
+        let val_hidden: serde_json::Value = serde_json::from_slice(&decoded_hidden).unwrap();
+        assert_eq!(val_hidden[0]["properties"]["hidden"], true);
     }
 
     #[test]
@@ -363,6 +387,7 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             Some("0"),
             Some("   "),
+            false,
         );
         let decoded = BASE64_STANDARD.decode(encoded).unwrap();
         let val: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
@@ -379,6 +404,7 @@ mod tests {
             "sess1234567890abcdef1234567890ab",
             None,
             None,
+            false,
         );
         let decoded_none = BASE64_STANDARD.decode(encoded_none).unwrap();
         let val_none: serde_json::Value = serde_json::from_slice(&decoded_none).unwrap();

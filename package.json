@@ -1,7 +1,7 @@
 {
   "name": "twitch-viewer",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "GPL-3.0",
   "version": "1.9.0",
   "type": "module",
   "scripts": {

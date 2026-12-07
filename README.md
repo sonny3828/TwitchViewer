@@ -6,7 +6,7 @@
 [![Windows Build](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-Svelte%205-24292e?style=flat)](https://v2.tauri.app/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
-[![License All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-8b1e24?style=flat)](./LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat)](./LICENSE)
 
 Ultra-lightweight Windows desktop application built with **Rust + Tauri v2** to automate Twitch channel tracking, channel points harvesting, Twitch Drops, watch-time accumulation, and chat giveaway detection in the background.
 
@@ -190,6 +190,6 @@ This project is an independent tool, not affiliated with Twitch Interactive, Inc
 
 ## License
 
-**All Rights Reserved** — Copyright (c) 2026 `sonny3828`.
+This project is licensed under the **GNU General Public License v3.0 (`GPL-3.0`)** — Copyright (c) 2026 `NKMSonny`.
 
-This source code is made publicly available strictly for **transparency and personal use**. Any copying, modification, redistribution, sublicensing, commercial use, or resale of all or part of this software and its source code is strictly prohibited without the prior written permission of the author. See [LICENSE](./LICENSE) for the full text.
+You are free to use, study, share, and modify this software under the terms of the GNU GPL-3.0. See [LICENSE](./LICENSE) for the full license text.

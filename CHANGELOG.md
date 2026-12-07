@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Collapsible Campaign Accordion Cards in the Twitch Drops Tab**:
+  - Grouped all Drop reward tiers belonging to the same campaign (`campaign_id`) into clean collapsible campaign cards with rewards sorted ascending by required watch time (e.g. `10 min` → `30 min` → `60 min`), alongside campaign-level search and status filters (*All*, *In Progress*, *Available*, *Completed*).
+  - Always-visible campaign header displaying campaign/game artwork, campaign title, game name, claimed rewards ratio (`X / Y claimed`), active tier progress, global progress bar, remaining time / end date, and clear status badges (*In Progress*, *Ready to claim*, clickable *Account link required*, *Completed*). Active/in-progress campaigns expand by default while 100% completed campaigns stay collapsed until clicked.
+  - Expanded campaign view displaying optional campaign description, eligible category/channels info, account-linking callout when needed, and a structured grid of all reward items with thumbnail, required time, dedicated progress bar (`X / Y min` + `%`), individual status (*Pending*, *In Progress*, *Ready to claim* with manual **Claim** button, *Claimed*), and campaign-level tab count.
+
 ## [1.9.1] - 2026-12-07
 
 ### Changed

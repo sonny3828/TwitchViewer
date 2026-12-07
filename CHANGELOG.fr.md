@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Regroupement des récompenses par campagnes dépliables (accordéon) dans l'onglet Twitch Drops** :
+  - Regroupement de tous les paliers appartenant à une même campagne (`campaign_id`) dans des cartes de campagne dépliables triées par temps requis croissant (ex. `10 min` → `30 min` → `60 min`), avec recherche et filtres par état (*Toutes*, *En cours*, *Disponibles*, *Terminées*) au niveau des campagnes.
+  - En-tête de campagne toujours visible (visuel jeu/campagne, nom de la campagne et du jeu, compteur `X / Y réclamés`, progression du palier actif, barre de progression globale, temps restant / date de fin et badges *En cours*, *Prêt à réclamer*, *Liaison requise* cliquable ou *Terminée*). Les campagnes actives/en cours sont dépliées par défaut et les campagnes terminées à 100 % repliées par défaut.
+  - Contenu déplié présentant la description éventuelle, la catégorie / les chaînes éligibles, le rappel de liaison de compte si nécessaire, ainsi qu'une grille lisible de tous les items de la campagne (miniature, temps requis, barre dédiée `X / Y min` + `%`, statut individuel *En attente*, *En cours*, *Prêt à réclamer* avec bouton **Réclamer** manuel ou *Réclamé*).
+
 ## [1.9.1] - 2026-12-07
 
 ### Modifications

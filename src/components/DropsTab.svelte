@@ -3,14 +3,48 @@
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
+  import type { DropProgressItem } from "../lib/types";
   import DropsConflictBanner from "./DropsConflictBanner.svelte";
+
+  type CampaignFilter = "all" | "in_progress" | "available" | "completed";
+
+  interface GroupedDropCampaign {
+    id: string;
+    name: string;
+    gameId: string | null;
+    gameName: string;
+    hasExternalGame: boolean;
+    imageUrl: string | null;
+    description: string | null;
+    startAt: string | null;
+    endAt: string | null;
+    requiresAccountLink: boolean;
+    accountLinkUrl: string | null;
+    allowIsEnabled: boolean;
+    allowedChannelIds: string[];
+    items: DropProgressItem[];
+    claimedCount: number;
+    readyToClaimCount: number;
+    totalCount: number;
+    isCompleted: boolean;
+    hasProgress: boolean;
+    isFarming: boolean;
+    farmingChannels: string[];
+    eligibleMonitoredChannels: string[];
+    activeTier: DropProgressItem | null;
+    overallPercent: number;
+  }
 
   let refreshing = $state(false);
   let claimingId = $state<string | null>(null);
+  let filter = $state<CampaignFilter>("all");
+  let searchQuery = $state("");
+  let expandedOverrides = $state<Record<string, boolean>>({});
 
   const snapshot = $derived(appStore.snapshot);
   const drops = $derived(snapshot?.drops ?? []);
   const history = $derived(snapshot?.claimed_drops_history ?? []);
+
   const watchedWithoutDrops = $derived.by(() => {
     if (!snapshot) return [] as { name: string; game: string | null }[];
     const slots = [snapshot.slot_1, snapshot.slot_2]
@@ -32,6 +66,262 @@
     }
     return out;
   });
+
+  const campaigns = $derived.by<GroupedDropCampaign[]>(() => {
+    if (drops.length === 0) return [];
+
+    const byKey = new Map<string, DropProgressItem[]>();
+    for (const item of drops) {
+      const key =
+        item.campaign_id?.trim() ||
+        item.campaign_name?.trim() ||
+        item.drop_id ||
+        item.benefit_name;
+      const bucket = byKey.get(key);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        byKey.set(key, [item]);
+      }
+    }
+
+    const activeSlotLogins = new Set(
+      [snapshot?.slot_1, snapshot?.slot_2]
+        .filter((s): s is string => Boolean(s))
+        .map((s) => s.toLowerCase()),
+    );
+    const configuredChannels = snapshot?.config.channels ?? [];
+    const runtimeMap = snapshot?.channels_runtime ?? {};
+
+    const grouped: GroupedDropCampaign[] = [];
+
+    for (const [id, rawItems] of byKey.entries()) {
+      // Sort reward tiers ascending by required minutes (e.g. 10 min -> 30 min -> 60 min)
+      const items = [...rawItems].sort((a, b) => {
+        if (a.required_minutes !== b.required_minutes) {
+          return a.required_minutes - b.required_minutes;
+        }
+        return a.benefit_name.localeCompare(b.benefit_name);
+      });
+
+      const first = items[0];
+      const gameId = items.find((i) => i.game_id)?.game_id ?? null;
+      const rawGameName =
+        items.find((i) => i.game_name?.trim())?.game_name?.trim() ?? null;
+      const hasExternalGame = Boolean(gameId || rawGameName);
+      const gameName = rawGameName || t("drops.fallback_game");
+      const name =
+        items.find((i) => i.campaign_name?.trim())?.campaign_name?.trim() ||
+        gameName;
+      const imageUrl =
+        items.find((i) => i.campaign_image_url)?.campaign_image_url ??
+        items.find((i) => i.image_url)?.image_url ??
+        null;
+      const description =
+        items
+          .find((i) => i.campaign_description?.trim())
+          ?.campaign_description?.trim() ?? null;
+
+      let startAt: string | null = null;
+      let endAt: string | null = null;
+      let requiresAccountLink = false;
+      let accountLinkUrl: string | null = null;
+      let allowIsEnabled = false;
+      const allowedSet = new Set<string>();
+
+      for (const it of items) {
+        if (it.start_at && (!startAt || it.start_at < startAt)) {
+          startAt = it.start_at;
+        }
+        if (it.end_at && (!endAt || it.end_at > endAt)) {
+          endAt = it.end_at;
+        }
+        if (it.account_link_url && !accountLinkUrl) {
+          accountLinkUrl = it.account_link_url;
+        }
+        if (it.requires_account_link) {
+          requiresAccountLink = true;
+        }
+        if (it.allow_is_enabled) {
+          allowIsEnabled = true;
+        }
+        for (const chId of it.allowed_channel_ids ?? []) {
+          if (chId) allowedSet.add(chId);
+        }
+      }
+      const allowedChannelIds = [...allowedSet];
+
+      const claimedCount = items.filter((i) => i.is_claimed).length;
+      const readyToClaimCount = items.filter(
+        (i) =>
+          !i.is_claimed &&
+          i.required_minutes > 0 &&
+          i.current_minutes >= i.required_minutes,
+      ).length;
+      const totalCount = items.length;
+      const isCompleted = totalCount > 0 && claimedCount === totalCount;
+      const hasProgress =
+        claimedCount > 0 || items.some((i) => i.current_minutes > 0);
+      const activeTier = items.find((i) => !i.is_claimed) ?? null;
+
+      // Match actively watched channels farming this campaign
+      const farmingChannels: string[] = [];
+      const eligibleMonitoredChannels: string[] = [];
+      for (const ch of configuredChannels) {
+        const rt = runtimeMap[ch.channel_id];
+        const isWatchedSlot = activeSlotLogins.has(ch.login.toLowerCase());
+        const matchesCampaign =
+          (rt?.active_drop_campaign_id &&
+            first.campaign_id &&
+            rt.active_drop_campaign_id === first.campaign_id) ||
+          (rt?.active_drop_campaign_name &&
+            first.campaign_name &&
+            rt.active_drop_campaign_name.toLowerCase() ===
+              first.campaign_name.toLowerCase());
+
+        if (isWatchedSlot && rt?.is_live && rt.has_active_drops && matchesCampaign) {
+          farmingChannels.push(ch.display_name);
+        }
+        if (allowedSet.size > 0 && allowedSet.has(ch.channel_id)) {
+          eligibleMonitoredChannels.push(ch.display_name);
+        }
+      }
+
+      const isFarming = farmingChannels.length > 0 && !isCompleted;
+
+      // Global progress bar percentage across all campaign tiers
+      let overallPercent = 0;
+      if (isCompleted) {
+        overallPercent = 100;
+      } else {
+        const totalReq = items.reduce(
+          (acc, i) => acc + Math.max(0, i.required_minutes),
+          0,
+        );
+        if (totalReq > 0) {
+          const totalDone = items.reduce((acc, i) => {
+            if (i.is_claimed) return acc + Math.max(0, i.required_minutes);
+            return acc + Math.min(i.current_minutes, i.required_minutes);
+          }, 0);
+          overallPercent = Math.min(100, Math.round((totalDone / totalReq) * 100));
+        } else if (totalCount > 0) {
+          overallPercent = Math.round((claimedCount / totalCount) * 100);
+        }
+      }
+
+      grouped.push({
+        id,
+        name,
+        gameId,
+        gameName,
+        hasExternalGame,
+        imageUrl,
+        description,
+        startAt,
+        endAt,
+        requiresAccountLink,
+        accountLinkUrl,
+        allowIsEnabled,
+        allowedChannelIds,
+        items,
+        claimedCount,
+        readyToClaimCount,
+        totalCount,
+        isCompleted,
+        hasProgress,
+        isFarming,
+        farmingChannels,
+        eligibleMonitoredChannels,
+        activeTier,
+        overallPercent,
+      });
+    }
+
+    // Order: farming -> ready to claim -> in progress -> available -> completed
+    grouped.sort((a, b) => {
+      const rank = (c: GroupedDropCampaign): number => {
+        if (c.isFarming) return 0;
+        if (c.readyToClaimCount > 0) return 1;
+        if (c.hasProgress && !c.isCompleted) return 2;
+        if (!c.isCompleted) return 3;
+        return 4;
+      };
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return a.name.localeCompare(b.name);
+    });
+
+    return grouped;
+  });
+
+  const filterCounts = $derived.by(() => {
+    let inProgress = 0;
+    let available = 0;
+    let completed = 0;
+    for (const c of campaigns) {
+      if (c.isCompleted) {
+        completed++;
+      } else if (c.isFarming || c.hasProgress || c.readyToClaimCount > 0) {
+        inProgress++;
+      } else {
+        available++;
+      }
+    }
+    return {
+      all: campaigns.length,
+      inProgress,
+      available,
+      completed,
+    };
+  });
+
+  const filteredCampaigns = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return campaigns.filter((c) => {
+      if (filter === "in_progress") {
+        if (
+          c.isCompleted ||
+          !(c.isFarming || c.hasProgress || c.readyToClaimCount > 0)
+        ) {
+          return false;
+        }
+      } else if (filter === "available") {
+        if (c.isCompleted || c.isFarming || c.hasProgress || c.readyToClaimCount > 0) {
+          return false;
+        }
+      } else if (filter === "completed") {
+        if (!c.isCompleted) return false;
+      }
+
+      if (!q) return true;
+      if (c.name.toLowerCase().includes(q)) return true;
+      if (c.gameName.toLowerCase().includes(q)) return true;
+      if (c.description && c.description.toLowerCase().includes(q)) return true;
+      return c.items.some((it) => it.benefit_name.toLowerCase().includes(q));
+    });
+  });
+
+  function isCampaignExpanded(c: GroupedDropCampaign): boolean {
+    if (c.id in expandedOverrides) {
+      return expandedOverrides[c.id];
+    }
+    // Active / in-progress / available campaigns expanded by default; 100% completed collapsed
+    return !c.isCompleted;
+  }
+
+  function toggleCampaign(c: GroupedDropCampaign) {
+    expandedOverrides = {
+      ...expandedOverrides,
+      [c.id]: !isCampaignExpanded(c),
+    };
+  }
+
+  function handleHeaderKeydown(e: KeyboardEvent, c: GroupedDropCampaign) {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleCampaign(c);
+    }
+  }
 
   async function refreshDrops() {
     refreshing = true;
@@ -63,12 +353,58 @@
     if (req <= 0) return 0;
     return Math.min(100, Math.round((cur / req) * 100));
   }
+
+  function formatRequiredTime(mins: number): string {
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const rem = mins % 60;
+      return rem > 0
+        ? t("drops.item.required_hours_mins", { hours: h, mins: rem })
+        : t("drops.item.required_hours", { hours: h });
+    }
+    return t("drops.item.required_mins", { mins });
+  }
+
+  function formatEndTime(iso: string): string {
+    const d = new Date(iso);
+    const diffMs = d.getTime() - Date.now();
+    const dateStr = d.toLocaleDateString(i18n.localeTag);
+    if (Number.isNaN(diffMs) || diffMs <= 0) {
+      return t("drops.ends", { date: dateStr });
+    }
+    const diffHours = Math.floor(diffMs / 3_600_000);
+    if (diffHours < 1) {
+      return t("drops.ends_soon");
+    }
+    if (diffHours < 48) {
+      return t("drops.ends_in_hours", { hours: diffHours });
+    }
+    const diffDays = Math.ceil(diffHours / 24);
+    return t("drops.ends_in_days", { days: diffDays, date: dateStr });
+  }
+
+  function itemStatus(
+    item: DropProgressItem,
+    campaign: GroupedDropCampaign,
+  ): "claimed" | "ready" | "in_progress" | "pending" {
+    if (item.is_claimed) return "claimed";
+    if (item.required_minutes > 0 && item.current_minutes >= item.required_minutes) {
+      return "ready";
+    }
+    if (
+      item.current_minutes > 0 ||
+      (campaign.isFarming && campaign.activeTier?.drop_id === item.drop_id)
+    ) {
+      return "in_progress";
+    }
+    return "pending";
+  }
 </script>
 
 <section class="drops-tab">
   <div class="header-bar">
     <div>
-      <h2>{t("drops.title", { count: drops.length })}</h2>
+      <h2>{t("drops.title", { count: campaigns.length })}</h2>
       <p class="sub">
         {t("drops.autoclaim")}
         <strong>
@@ -109,72 +445,307 @@
     </div>
   {/if}
 
-  {#if drops.length === 0}
+  {#if campaigns.length > 0}
+    <div class="toolbar">
+      <input
+        class="search-input"
+        type="search"
+        placeholder={t("drops.search.placeholder")}
+        bind:value={searchQuery}
+      />
+      <div class="filter-bar">
+        <button
+          class:active={filter === "all"}
+          onclick={() => (filter = "all")}
+        >
+          {t("drops.filter.all", { count: filterCounts.all })}
+        </button>
+        <button
+          class:active={filter === "in_progress"}
+          onclick={() => (filter = "in_progress")}
+        >
+          {t("drops.filter.in_progress", { count: filterCounts.inProgress })}
+        </button>
+        <button
+          class:active={filter === "available"}
+          onclick={() => (filter = "available")}
+        >
+          {t("drops.filter.available", { count: filterCounts.available })}
+        </button>
+        <button
+          class:active={filter === "completed"}
+          onclick={() => (filter = "completed")}
+        >
+          {t("drops.filter.completed", { count: filterCounts.completed })}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if campaigns.length === 0}
     <div class="empty">{t("drops.empty")}</div>
+  {:else if filteredCampaigns.length === 0}
+    <div class="empty">{t("drops.empty_filtered")}</div>
   {:else}
-    <div class="drops-grid">
-      {#each drops as drop (`${drop.campaign_id}::${drop.drop_id || drop.benefit_name}`)}
-        {@const percent = pct(drop.current_minutes, drop.required_minutes)}
-        {@const gameLabel = drop.game_name?.trim() || t("drops.fallback_game")}
-        <div class="drop-card">
-          <div class="drop-top">
-            {#if drop.image_url}
-              <img class="drop-img" src={drop.image_url} alt={drop.benefit_name} />
-            {/if}
-            <div class="drop-meta">
-              <div class="drop-title">{drop.benefit_name}</div>
-              <div class="drop-sub">
-                {drop.campaign_name ? `${gameLabel} — ${drop.campaign_name}` : gameLabel}
+    <div class="campaigns-list">
+      {#each filteredCampaigns as campaign (campaign.id)}
+        {@const expanded = isCampaignExpanded(campaign)}
+        <article
+          class="campaign-card"
+          class:is-farming={campaign.isFarming}
+          class:is-completed={campaign.isCompleted}
+        >
+          <div
+            class="campaign-header"
+            role="button"
+            tabindex="0"
+            aria-expanded={expanded}
+            title={t("drops.campaign.toggle_tip")}
+            onclick={() => toggleCampaign(campaign)}
+            onkeydown={(e) => handleHeaderKeydown(e, campaign)}
+          >
+            <div class="campaign-header-top">
+              <div class="campaign-thumb-wrap">
+                {#if campaign.imageUrl}
+                  <img
+                    class="campaign-thumb"
+                    src={campaign.imageUrl}
+                    alt={campaign.name}
+                  />
+                {:else}
+                  <div class="campaign-thumb-fallback">
+                    {campaign.gameName.slice(0, 2).toUpperCase()}
+                  </div>
+                {/if}
+              </div>
+
+              <div class="campaign-heading">
+                <div class="campaign-title-row">
+                  <h3 class="campaign-title">{campaign.name}</h3>
+                  <div class="campaign-badges">
+                    {#if campaign.isCompleted}
+                      <span class="badge badge-completed">
+                        {t("drops.badge.completed")}
+                      </span>
+                    {:else if campaign.isFarming}
+                      <span class="badge badge-farming">
+                        <span class="live-dot"></span>
+                        {t("drops.badge.farming")}
+                      </span>
+                    {/if}
+                    {#if campaign.readyToClaimCount > 0}
+                      <span class="badge badge-ready">
+                        {t("drops.badge.ready_to_claim", {
+                          count: campaign.readyToClaimCount,
+                        })}
+                      </span>
+                    {/if}
+                    {#if campaign.requiresAccountLink && campaign.accountLinkUrl}
+                      <button
+                        class="badge badge-link-btn"
+                        type="button"
+                        title={t("drops.btn.link_account_tip")}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openUrl(campaign.accountLinkUrl!);
+                        }}
+                      >
+                        {t("drops.badge.link_required")} ↗
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+
+                <div class="campaign-sub-row">
+                  <span class="game-label">{campaign.gameName}</span>
+                  {#if campaign.farmingChannels.length > 0}
+                    <span class="sep">•</span>
+                    <span class="farming-label">
+                      {t("drops.campaign.farming_on", {
+                        channels: campaign.farmingChannels.join(", "),
+                      })}
+                    </span>
+                  {/if}
+                  {#if campaign.endAt}
+                    <span class="sep">•</span>
+                    <span class="end-label">{formatEndTime(campaign.endAt)}</span>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="campaign-summary-right">
+                <div class="claimed-ratio">
+                  {t("drops.campaign.claimed_ratio", {
+                    claimed: campaign.claimedCount,
+                    total: campaign.totalCount,
+                  })}
+                </div>
+                {#if !campaign.isCompleted && campaign.activeTier}
+                  <div class="active-tier-mini">
+                    {t("drops.campaign.active_tier", {
+                      cur: campaign.activeTier.current_minutes,
+                      req: campaign.activeTier.required_minutes,
+                    })}
+                  </div>
+                {/if}
+              </div>
+
+              <span class="chevron" class:open={expanded} aria-hidden="true">▸</span>
+            </div>
+
+            <div class="campaign-progress-row">
+              <div class="bar-track compact">
+                <div
+                  class="bar-fill"
+                  class:completed={campaign.isCompleted}
+                  style:width="{campaign.overallPercent}%"
+                ></div>
+              </div>
+              <span class="overall-pct">{campaign.overallPercent}%</span>
+            </div>
+          </div>
+
+          {#if expanded}
+            <div class="campaign-body">
+              <div class="campaign-details">
+                {#if campaign.description}
+                  <p class="campaign-desc">{campaign.description}</p>
+                {/if}
+                <div class="campaign-eligibility">
+                  {#if campaign.hasExternalGame}
+                    <span class="meta-chip">
+                      {t("drops.campaign.category_req", {
+                        game: campaign.gameName,
+                      })}
+                    </span>
+                  {:else}
+                    <span class="meta-chip">
+                      {t("drops.campaign.eligible_all_twitch")}
+                    </span>
+                  {/if}
+
+                  {#if campaign.allowIsEnabled && campaign.allowedChannelIds.length > 0}
+                    {#if campaign.eligibleMonitoredChannels.length > 0}
+                      <span class="meta-chip">
+                        {t("drops.campaign.eligible_channels_monitored", {
+                          channels: campaign.eligibleMonitoredChannels.join(", "),
+                        })}
+                      </span>
+                    {:else}
+                      <span class="meta-chip">
+                        {t("drops.campaign.eligible_channels_restricted", {
+                          count: campaign.allowedChannelIds.length,
+                        })}
+                      </span>
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+
+              {#if campaign.requiresAccountLink && campaign.accountLinkUrl}
+                <div
+                  class="account-warning"
+                  title={t("drops.btn.link_account_tip")}
+                >
+                  <span>{t("drops.account_unlinked_warn")}</span>
+                  <button
+                    class="link-account-btn"
+                    type="button"
+                    title={t("drops.btn.link_account_tip")}
+                    onclick={() => openUrl(campaign.accountLinkUrl!)}
+                  >
+                    {t("drops.btn.link_account")} ↗
+                  </button>
+                </div>
+              {/if}
+
+              <div class="items-grid">
+                {#each campaign.items as drop (`${drop.campaign_id}::${drop.drop_id || drop.benefit_name}`)}
+                  {@const percent = drop.is_claimed
+                    ? 100
+                    : pct(drop.current_minutes, drop.required_minutes)}
+                  {@const status = itemStatus(drop, campaign)}
+                  <div
+                    class="item-card"
+                    class:is-claimed={status === "claimed"}
+                    class:is-ready={status === "ready"}
+                    class:is-active={status === "in_progress"}
+                  >
+                    <div class="item-top">
+                      {#if drop.image_url}
+                        <img
+                          class="item-img"
+                          src={drop.image_url}
+                          alt={drop.benefit_name}
+                        />
+                      {:else}
+                        <div class="item-img-fallback">★</div>
+                      {/if}
+                      <div class="item-meta">
+                        <div class="item-name" title={drop.benefit_name}>
+                          {drop.benefit_name}
+                        </div>
+                        <div class="item-req">
+                          {formatRequiredTime(drop.required_minutes)}
+                        </div>
+                      </div>
+                      <div class="item-status-col">
+                        {#if status === "claimed"}
+                          <span class="pill claimed">
+                            {t("drops.item.status.claimed")}
+                          </span>
+                        {:else if status === "ready" && drop.drop_instance_id}
+                          <button
+                            class="primary small-claim"
+                            type="button"
+                            disabled={claimingId === drop.drop_instance_id}
+                            onclick={() => claimDrop(drop.drop_instance_id!)}
+                          >
+                            {claimingId === drop.drop_instance_id
+                              ? "..."
+                              : t("drops.claim_now")}
+                          </button>
+                        {:else if status === "ready"}
+                          <span class="pill ready">
+                            {t("drops.item.status.ready")}
+                          </span>
+                        {:else if status === "in_progress"}
+                          <span class="pill progress">
+                            {t("drops.item.status.in_progress")}
+                          </span>
+                        {:else}
+                          <span class="pill pending">
+                            {t("drops.item.status.pending")}
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="bar-track">
+                      <div
+                        class="bar-fill"
+                        class:completed={status === "claimed" || status === "ready"}
+                        style:width="{percent}%"
+                      ></div>
+                    </div>
+
+                    <div class="bar-footer">
+                      <span>
+                        {t("drops.progress_mins", {
+                          cur: drop.is_claimed
+                            ? drop.required_minutes
+                            : drop.current_minutes,
+                          req: drop.required_minutes,
+                        })}
+                      </span>
+                      <span>{percent}%</span>
+                    </div>
+                  </div>
+                {/each}
               </div>
             </div>
-            {#if drop.is_claimed}
-              <span class="pill claimed">{t("drops.claimed")}</span>
-            {:else if percent >= 100 && drop.drop_instance_id}
-              <button
-                class="primary"
-                disabled={claimingId === drop.drop_instance_id}
-                onclick={() => claimDrop(drop.drop_instance_id!)}
-              >
-                {claimingId === drop.drop_instance_id ? "..." : t("drops.claim_now")}
-              </button>
-            {:else}
-              <span class="pill progress">{percent}%</span>
-            {/if}
-          </div>
-          {#if drop.requires_account_link && drop.account_link_url}
-            <div
-              class="account-warning"
-              title={t("drops.btn.link_account_tip")}
-            >
-              <span>{t("drops.account_unlinked_warn")}</span>
-              <button
-                class="link-account-btn"
-                title={t("drops.btn.link_account_tip")}
-                onclick={() => openUrl(drop.account_link_url!)}
-              >
-                {t("drops.btn.link_account")} ↗
-              </button>
-            </div>
           {/if}
-          <div class="bar-track">
-            <div class="bar-fill" style:width="{percent}%"></div>
-          </div>
-          <div class="bar-footer">
-            <span>
-              {t("drops.progress_mins", {
-                cur: drop.current_minutes,
-                req: drop.required_minutes,
-              })}
-            </span>
-            {#if drop.end_at}
-              <span>
-                {t("drops.ends", {
-                  date: new Date(drop.end_at).toLocaleDateString(i18n.localeTag),
-                })}
-              </span>
-            {/if}
-          </div>
-        </div>
+        </article>
       {/each}
     </div>
   {/if}
@@ -203,9 +774,10 @@
   .drops-tab {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     height: 100%;
     overflow-y: auto;
+    padding-right: 2px;
   }
 
   .header-bar {
@@ -230,59 +802,388 @@
     gap: 8px;
   }
 
-  .drops-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .search-input {
+    min-width: 220px;
+    flex: 1;
+    max-width: 340px;
+    font-size: 12px;
+    padding: 6px 10px;
+  }
+
+  .filter-bar {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .filter-bar button {
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+
+  .filter-bar button.active {
+    border-color: var(--accent);
+    background: rgba(145, 70, 255, 0.2);
+    color: #fff;
+  }
+
+  .campaigns-list {
+    display: flex;
+    flex-direction: column;
     gap: 10px;
   }
 
-  .drop-card {
+  .campaign-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 12px;
+    overflow: hidden;
+  }
+
+  .campaign-card.is-farming {
+    border-color: rgba(145, 70, 255, 0.45);
+  }
+
+  .campaign-card.is-completed {
+    opacity: 0.9;
+  }
+
+  .campaign-header {
+    padding: 12px 14px;
+    cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
+    user-select: none;
+    transition: background 0.12s ease;
   }
 
-  .drop-top {
+  .campaign-header:hover {
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .campaign-header:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .campaign-header-top {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
   }
 
-  .drop-img {
+  .campaign-thumb-wrap {
+    flex-shrink: 0;
+  }
+
+  .campaign-thumb,
+  .campaign-thumb-fallback {
     width: 44px;
     height: 44px;
     border-radius: 6px;
-    object-fit: cover;
+    border: 1px solid var(--border);
     background: var(--bg);
   }
 
-  .drop-meta {
+  .campaign-thumb {
+    object-fit: cover;
+    display: block;
+  }
+
+  .campaign-thumb-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .campaign-heading {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .campaign-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .campaign-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  .campaign-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    line-height: 1.3;
+  }
+
+  .badge-farming {
+    background: rgba(145, 70, 255, 0.2);
+    border: 1px solid rgba(145, 70, 255, 0.45);
+    color: #e9d5ff;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4ade80;
+    flex-shrink: 0;
+  }
+
+  .badge-ready {
+    background: rgba(34, 197, 94, 0.18);
+    border: 1px solid rgba(34, 197, 94, 0.42);
+    color: #bbf7d0;
+  }
+
+  .badge-completed {
+    background: rgba(34, 197, 94, 0.14);
+    border: 1px solid rgba(34, 197, 94, 0.35);
+    color: #86efac;
+  }
+
+  .badge-link-btn {
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    color: #fde68a;
+    cursor: pointer;
+  }
+
+  .badge-link-btn:hover {
+    background: rgba(245, 158, 11, 0.3);
+  }
+
+  .campaign-sub-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .game-label {
+    color: var(--text);
+    opacity: 0.85;
+    font-weight: 500;
+  }
+
+  .farming-label {
+    color: #d8b4fe;
+  }
+
+  .sep {
+    opacity: 0.45;
+  }
+
+  .campaign-summary-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex-shrink: 0;
+    text-align: right;
+  }
+
+  .claimed-ratio {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .active-tier-mini {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: Consolas, monospace;
+  }
+
+  .chevron {
+    font-size: 13px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: transform 0.14s ease;
+    display: inline-block;
+    width: 14px;
+    text-align: center;
+  }
+
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+
+  .campaign-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .overall-pct {
+    font-size: 11px;
+    font-family: Consolas, monospace;
+    color: var(--text-muted);
+    min-width: 32px;
+    text-align: right;
+  }
+
+  .campaign-body {
+    border-top: 1px solid var(--border);
+    padding: 12px 14px 14px;
+    background: rgba(0, 0, 0, 0.14);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .campaign-details {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .campaign-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.4;
+    margin: 0;
+  }
+
+  .campaign-eligibility {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .meta-chip {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 8px;
+  }
+
+  .items-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 8px;
+  }
+
+  .item-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .item-card.is-active {
+    border-color: rgba(145, 70, 255, 0.4);
+  }
+
+  .item-card.is-ready {
+    border-color: rgba(34, 197, 94, 0.45);
+  }
+
+  .item-card.is-claimed {
+    opacity: 0.78;
+  }
+
+  .item-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .item-img,
+  .item-img-fallback {
+    width: 38px;
+    height: 38px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .item-img {
+    object-fit: cover;
+    display: block;
+  }
+
+  .item-img-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+
+  .item-meta {
     flex: 1;
     min-width: 0;
   }
 
-  .drop-title {
+  .item-name {
     font-weight: 600;
-    font-size: 13px;
-  }
-
-  .drop-sub {
-    font-size: 12px;
-    color: var(--text-muted);
+    font-size: 12.5px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .pill {
+  .item-req {
     font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .item-status-col {
+    flex-shrink: 0;
+  }
+
+  .small-claim {
+    font-size: 11px;
+    padding: 3px 9px;
+  }
+
+  .pill {
+    font-size: 10px;
     font-weight: 700;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 999px;
+    white-space: nowrap;
   }
 
   .pill.claimed {
@@ -290,9 +1191,19 @@
     color: #86efac;
   }
 
+  .pill.ready {
+    background: rgba(34, 197, 94, 0.22);
+    color: #bbf7d0;
+  }
+
   .pill.progress {
     background: rgba(145, 70, 255, 0.2);
     color: #d8b4fe;
+  }
+
+  .pill.pending {
+    background: var(--surface-2);
+    color: var(--text-muted);
   }
 
   .account-warning {
@@ -305,8 +1216,8 @@
     border: 1px solid rgba(245, 158, 11, 0.5);
     color: #fde68a;
     border-radius: 6px;
-    padding: 6px 9px;
-    font-size: 11px;
+    padding: 7px 10px;
+    font-size: 11.5px;
   }
 
   .link-account-btn {
@@ -344,15 +1255,25 @@
   }
 
   .bar-track {
-    height: 7px;
+    flex: 1;
+    height: 6px;
     background: var(--bg);
     border-radius: 4px;
     overflow: hidden;
   }
 
+  .bar-track.compact {
+    height: 5px;
+  }
+
   .bar-fill {
     height: 100%;
     background: var(--accent);
+    transition: width 0.2s ease;
+  }
+
+  .bar-fill.completed {
+    background: #22c55e;
   }
 
   .bar-footer {
@@ -360,6 +1281,7 @@
     justify-content: space-between;
     font-size: 11px;
     color: var(--text-muted);
+    font-family: Consolas, monospace;
   }
 
   .empty {

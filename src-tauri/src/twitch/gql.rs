@@ -156,6 +156,10 @@ pub struct DropProgressItem {
     #[serde(default)]
     pub image_url: Option<String>,
     #[serde(default)]
+    pub campaign_image_url: Option<String>,
+    #[serde(default)]
+    pub campaign_description: Option<String>,
+    #[serde(default)]
     pub account_link_url: Option<String>,
     pub current_minutes: u32,
     pub required_minutes: u32,
@@ -280,6 +284,7 @@ struct GqlDropCampaignSelfEdge {
 struct GqlDropCampaign {
     id: Option<String>,
     name: Option<String>,
+    description: Option<String>,
     status: Option<String>,
     start_at: Option<String>,
     end_at: Option<String>,
@@ -2720,6 +2725,7 @@ fn parse_drop_campaigns(
         });
         let has_game = camp.game.is_some() && (game_id.is_some() || game_name.is_some());
         let camp_image_url = non_empty(camp.image_url);
+        let camp_description = non_empty(camp.description);
         let account_link_url = non_empty(camp.account_link_url);
         let is_account_connected_raw = camp
             .self_edge
@@ -2825,6 +2831,8 @@ fn parse_drop_campaigns(
                 game_name: game_name.clone(),
                 benefit_name,
                 image_url,
+                campaign_image_url: camp_image_url.clone(),
+                campaign_description: camp_description.clone(),
                 account_link_url: account_link_url.clone(),
                 current_minutes,
                 required_minutes,
@@ -2871,6 +2879,12 @@ pub fn merge_drop_progress_items(
             }
             if existing.image_url.is_none() {
                 existing.image_url = item.image_url;
+            }
+            if existing.campaign_image_url.is_none() {
+                existing.campaign_image_url = item.campaign_image_url;
+            }
+            if existing.campaign_description.is_none() {
+                existing.campaign_description = item.campaign_description;
             }
             if existing.account_link_url.is_none() {
                 existing.account_link_url = item.account_link_url;
@@ -3157,6 +3171,8 @@ mod tests {
             game_name: None,
             benefit_name: "Cool Badge".into(),
             image_url: None,
+            campaign_image_url: None,
+            campaign_description: None,
             account_link_url: None,
             current_minutes: 5,
             required_minutes: 15,
@@ -3177,6 +3193,8 @@ mod tests {
             game_name: None,
             benefit_name: "Cool Badge".into(),
             image_url: Some("https://img/badge.png".into()),
+            campaign_image_url: None,
+            campaign_description: None,
             account_link_url: None,
             current_minutes: 15,
             required_minutes: 15,
@@ -3197,6 +3215,8 @@ mod tests {
             game_name: Some("Other Game".into()),
             benefit_name: "Skin".into(),
             image_url: None,
+            campaign_image_url: None,
+            campaign_description: None,
             account_link_url: None,
             current_minutes: 0,
             required_minutes: 60,

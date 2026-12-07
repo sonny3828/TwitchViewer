@@ -165,7 +165,13 @@
       class:active={activeTab === "drops"}
       onclick={() => (activeTab = "drops")}
     >
-      {t("app.tab.drops", { count: snapshot?.drops.length ?? 0 })}
+      {t("app.tab.drops", {
+        count: new Set(
+          (snapshot?.drops ?? []).map(
+            (d) => d.campaign_id || d.campaign_name || d.drop_id,
+          ),
+        ).size,
+      })}
     </button>
     <button
       class:active={activeTab === "radar"}

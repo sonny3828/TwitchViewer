@@ -366,6 +366,8 @@ export interface DropProgressItem {
   game_name: string | null;
   benefit_name: string;
   image_url: string | null;
+  campaign_image_url?: string | null;
+  campaign_description?: string | null;
   account_link_url: string | null;
   current_minutes: number;
   required_minutes: number;

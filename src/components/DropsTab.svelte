@@ -107,18 +107,18 @@
               <span class="pill progress">{percent}%</span>
             {/if}
           </div>
-          {#if !drop.is_claimed && drop.is_account_connected === false}
-            <div class="account-warning">
+          {#if drop.requires_account_link && drop.account_link_url}
+            <div
+              class="account-warning"
+              title={t("drops.btn.link_account_tip")}
+            >
               <span>{t("drops.account_unlinked_warn")}</span>
               <button
                 class="link-account-btn"
-                onclick={() =>
-                  openUrl(
-                    drop.account_link_url?.trim() ||
-                      "https://www.twitch.tv/drops/campaigns",
-                  )}
+                title={t("drops.btn.link_account_tip")}
+                onclick={() => openUrl(drop.account_link_url!)}
               >
-                {t("drops.btn.link_account")}
+                {t("drops.btn.link_account")} ↗
               </button>
             </div>
           {/if}

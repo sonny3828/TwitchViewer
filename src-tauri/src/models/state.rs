@@ -149,7 +149,9 @@ pub struct ChannelRuntimeState {
     #[serde(default)]
     pub active_drop_campaign_name: Option<String>,
     #[serde(default)]
-    pub active_drop_account_connected: Option<bool>,
+    pub active_drop_is_account_connected: bool,
+    #[serde(default)]
+    pub active_drop_requires_account_link: bool,
     #[serde(default)]
     pub active_drop_account_link_url: Option<String>,
     pub points_balance: Option<u64>,

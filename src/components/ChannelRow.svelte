@@ -316,18 +316,27 @@
           </span>
         {/if}
         {#if isLive && runtime?.has_active_drops}
-          <span
-            class="badge drops-badge"
-            title={runtime.active_drop_account_connected === false
-              ? t("channel.badge.drops_unlinked_tip", {
-                  campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
-                })
-              : t("channel.badge.drops_tip", {
-                  campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
-                })}
-          >
-            {t("channel.badge.drops")}{runtime.active_drop_account_connected === false ? " !" : ""}
-          </span>
+          {#if runtime.active_drop_requires_account_link && runtime.active_drop_account_link_url}
+            <button
+              type="button"
+              class="badge drops-badge drops-badge-link"
+              title={t("channel.badge.drops_unlinked_tip", {
+                campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
+              })}
+              onclick={() => openUrl(runtime.active_drop_account_link_url!)}
+            >
+              {t("channel.badge.drops")} !
+            </button>
+          {:else}
+            <span
+              class="badge drops-badge"
+              title={t("channel.badge.drops_tip", {
+                campaign: runtime.active_drop_campaign_name ?? t("drops.fallback_game"),
+              })}
+            >
+              {t("channel.badge.drops")}
+            </span>
+          {/if}
         {/if}
       </div>
 
@@ -639,6 +648,17 @@
     background: rgba(34, 197, 94, 0.16);
     color: #86efac;
     border: 1px solid var(--green);
+  }
+
+  .drops-badge-link {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.65);
+    cursor: pointer;
+  }
+
+  .drops-badge-link:hover {
+    background: rgba(245, 158, 11, 0.3);
   }
 
   .irc-active-badge {

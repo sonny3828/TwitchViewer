@@ -285,7 +285,8 @@ async fn run_batched_gql_sync(
                         entry.has_active_drops = false;
                         entry.active_drop_campaign_id = None;
                         entry.active_drop_campaign_name = None;
-                        entry.active_drop_account_connected = None;
+                        entry.active_drop_is_account_connected = false;
+                        entry.active_drop_requires_account_link = false;
                         entry.active_drop_account_link_url = None;
                     }
                     entry.available_claim_id = snap.available_claim_id.clone();
@@ -516,13 +517,11 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
                 if existing.account_link_url.is_none() {
                     existing.account_link_url = camp.account_link_url.clone();
                 }
-                if existing.is_account_connected.is_none() {
-                    existing.is_account_connected = camp.is_account_connected;
-                } else if existing.is_account_connected == Some(false)
-                    && camp.is_account_connected == Some(true)
-                {
-                    existing.is_account_connected = Some(true);
-                }
+                existing.is_account_connected =
+                    existing.is_account_connected || camp.is_account_connected;
+                existing.requires_account_link = (existing.requires_account_link
+                    || camp.requires_account_link)
+                    && !existing.is_account_connected;
                 existing.allow_is_enabled = existing.allow_is_enabled || camp.allow_is_enabled;
                 for ch_id in &camp.allowed_channel_ids {
                     if !existing.allowed_channel_ids.contains(ch_id) {
@@ -543,21 +542,19 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
         &monitored_game_ids,
     );
 
-    // Warn once per session in Logs when an active unclaimed Drop campaign requires external account linking
+    // Warn once per session in Logs ONLY when a campaign truly requires external account linking
     {
         let mut warned = state.warned_unlinked_campaigns.write().await;
         let mut unlinked_logs: Vec<LogEntry> = Vec::new();
         for d in &merged_drops {
-            if !d.is_claimed
-                && d.is_account_connected == Some(false)
+            if d.requires_account_link
                 && !d.campaign_id.is_empty()
                 && warned.insert(d.campaign_id.clone())
             {
-                let game_label = d
-                    .game_name
+                let link_url = d
+                    .account_link_url
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| i18n::drop_fallback_game(lang));
+                    .unwrap_or("https://www.twitch.tv/drops/campaigns");
                 let camp_name = if d.campaign_name.trim().is_empty() {
                     d.benefit_name.as_str()
                 } else {
@@ -568,7 +565,7 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
                     timestamp: Utc::now(),
                     category: LogCategory::Drops,
                     channel_login: None,
-                    message: i18n::log_drops_account_not_connected(lang, camp_name, game_label),
+                    message: i18n::log_drops_account_not_connected(lang, camp_name, link_url),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 });
@@ -856,7 +853,8 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                         entry.has_active_drops = false;
                         entry.active_drop_campaign_id = None;
                         entry.active_drop_campaign_name = None;
-                        entry.active_drop_account_connected = None;
+                        entry.active_drop_is_account_connected = false;
+                        entry.active_drop_requires_account_link = false;
                         entry.active_drop_account_link_url = None;
                         entry.watch_streak_watched_minutes = 0;
                         entry.watch_streak_loan_active = false;
@@ -1296,7 +1294,8 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
             rt.has_active_drops = elig.has_active_drops;
             rt.active_drop_campaign_id = elig.campaign_id;
             rt.active_drop_campaign_name = elig.campaign_name;
-            rt.active_drop_account_connected = elig.is_account_connected;
+            rt.active_drop_is_account_connected = elig.is_account_connected;
+            rt.active_drop_requires_account_link = elig.requires_account_link;
             rt.active_drop_account_link_url = elig.account_link_url;
         }
     }
@@ -1871,7 +1870,8 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     entry.has_active_drops = false;
                     entry.active_drop_campaign_id = None;
                     entry.active_drop_campaign_name = None;
-                    entry.active_drop_account_connected = None;
+                    entry.active_drop_is_account_connected = false;
+                    entry.active_drop_requires_account_link = false;
                     entry.active_drop_account_link_url = None;
                     entry.watch_streak_watched_minutes = 0;
                     entry.watch_streak_loan_active = false;

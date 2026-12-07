@@ -585,7 +585,8 @@ pub async fn refresh_all_channels_now(
                 entry.has_active_drops = false;
                 entry.active_drop_campaign_id = None;
                 entry.active_drop_campaign_name = None;
-                entry.active_drop_account_connected = None;
+                entry.active_drop_is_account_connected = false;
+                entry.active_drop_requires_account_link = false;
                 entry.active_drop_account_link_url = None;
             }
             entry.available_claim_id = snap.available_claim_id;

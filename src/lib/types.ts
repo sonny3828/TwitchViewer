@@ -333,7 +333,8 @@ export interface ChannelRuntimeState {
   has_active_drops: boolean;
   active_drop_campaign_id: string | null;
   active_drop_campaign_name: string | null;
-  active_drop_account_connected: boolean | null;
+  active_drop_is_account_connected: boolean;
+  active_drop_requires_account_link: boolean;
   active_drop_account_link_url: string | null;
   points_balance: number | null;
   points_session_gain: number;
@@ -372,7 +373,8 @@ export interface DropProgressItem {
   end_at: string | null;
   allowed_channel_ids: string[];
   allow_is_enabled: boolean;
-  is_account_connected: boolean | null;
+  is_account_connected: boolean;
+  requires_account_link: boolean;
 }
 
 export interface ClaimedDropRecord {

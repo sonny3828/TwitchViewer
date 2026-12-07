@@ -512,13 +512,17 @@ pub fn log_drops_focus_selected(lang: Lang, chosen: &str, secondary: Option<&str
     }
 }
 
-pub fn log_drops_account_not_connected(lang: Lang, campaign_name: &str, game_label: &str) -> String {
+pub fn log_drops_account_not_connected(
+    lang: Lang,
+    campaign_name: &str,
+    account_link_url: &str,
+) -> String {
     match lang {
         Lang::En => format!(
-            "[Drops] Warning: campaign '{campaign_name}' ({game_label}) requires linking your external game account to Twitch to claim rewards."
+            "[Drops] Account link required for \"{campaign_name}\" ({account_link_url})"
         ),
         Lang::Fr => format!(
-            "[Drops] Attention : la campagne « {campaign_name} » ({game_label}) nécessite de lier ton compte de jeu externe à Twitch pour recevoir les récompenses."
+            "[Drops] Liaison de compte requise pour « {campaign_name} » ({account_link_url})"
         ),
     }
 }

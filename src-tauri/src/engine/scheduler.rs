@@ -323,7 +323,8 @@ pub struct ChannelDropEligibility {
     pub has_active_drops: bool,
     pub campaign_id: Option<String>,
     pub campaign_name: Option<String>,
-    pub is_account_connected: Option<bool>,
+    pub is_account_connected: bool,
+    pub requires_account_link: bool,
     pub account_link_url: Option<String>,
 }
 
@@ -339,14 +340,18 @@ pub fn evaluate_channel_drop_eligibility(
         return ChannelDropEligibility::default();
     }
 
-    // Track campaigns whose known time-based drops are 100% claimed so we don't flag completed campaigns.
+    // Track campaigns whose known time-based drops are 100% claimed, or have already progressed/linked
     let mut campaign_has_any_drop: HashSet<&str> = HashSet::new();
     let mut campaign_has_unclaimed_drop: HashSet<&str> = HashSet::new();
+    let mut campaign_progressed_or_linked: HashSet<&str> = HashSet::new();
     for d in drops {
         if !d.campaign_id.is_empty() {
             campaign_has_any_drop.insert(d.campaign_id.as_str());
             if !d.is_claimed {
                 campaign_has_unclaimed_drop.insert(d.campaign_id.as_str());
+            }
+            if d.current_minutes > 0 || d.is_claimed || d.is_account_connected {
+                campaign_progressed_or_linked.insert(d.campaign_id.as_str());
             }
         }
     }
@@ -398,6 +403,9 @@ pub fn evaluate_channel_drop_eligibility(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| camp.name.clone());
+            let requires_link = camp.requires_account_link
+                && !camp.is_account_connected
+                && !campaign_progressed_or_linked.contains(camp.id.as_str());
             return ChannelDropEligibility {
                 has_active_drops: true,
                 campaign_id: if camp.id.is_empty() {
@@ -413,6 +421,7 @@ pub fn evaluate_channel_drop_eligibility(
                     None
                 },
                 is_account_connected: camp.is_account_connected,
+                requires_account_link: requires_link,
                 account_link_url: camp.account_link_url.clone(),
             };
         }
@@ -445,6 +454,11 @@ pub fn evaluate_channel_drop_eligibility(
         };
 
         if matched {
+            let requires_link = d.requires_account_link
+                && !d.is_account_connected
+                && d.current_minutes == 0
+                && !d.is_claimed
+                && !campaign_progressed_or_linked.contains(d.campaign_id.as_str());
             return ChannelDropEligibility {
                 has_active_drops: true,
                 campaign_id: if d.campaign_id.is_empty() {
@@ -458,6 +472,7 @@ pub fn evaluate_channel_drop_eligibility(
                     Some(d.benefit_name.clone())
                 },
                 is_account_connected: d.is_account_connected,
+                requires_account_link: requires_link,
                 account_link_url: d.account_link_url.clone(),
             };
         }
@@ -652,7 +667,8 @@ mod tests {
             end_at: None,
             allowed_channel_ids: ch_ids.into_iter().map(String::from).collect(),
             allow_is_enabled: true,
-            is_account_connected: Some(true),
+            is_account_connected: true,
+            requires_account_link: false,
         }
     }
 
@@ -994,13 +1010,15 @@ mod tests {
         rt.has_active_drops = false;
         let mut camp = make_campaign("camp-1", Some("490377"), vec!["42"]);
         camp.name = "Sea of Thieves Drops".into();
-        camp.is_account_connected = Some(false);
+        camp.is_account_connected = false;
+        camp.requires_account_link = true;
         camp.account_link_url = Some("https://www.seaofthieves.com/twitch-drops".into());
 
         let match_ok = evaluate_channel_drop_eligibility(&rt, &[], &[camp.clone()]);
         assert!(match_ok.has_active_drops);
         assert_eq!(match_ok.campaign_name.as_deref(), Some("Sea of Thieves Drops"));
-        assert_eq!(match_ok.is_account_connected, Some(false));
+        assert!(!match_ok.is_account_connected);
+        assert!(match_ok.requires_account_link);
 
         // Channel not in allow.channels -> not eligible
         let mut rt_other = make_live("99", true, Some("490377"));

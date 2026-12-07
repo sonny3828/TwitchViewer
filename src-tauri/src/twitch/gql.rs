@@ -121,10 +121,14 @@ pub struct DropProgressItem {
     pub allowed_channel_ids: Vec<String>,
     #[serde(default)]
     pub allow_is_enabled: bool,
-    /// `Some(true)` if the user's game account is linked, `Some(false)` if external link is required
-    /// and not yet connected, `None` when not reported / no external link needed.
+    /// True when Twitch explicitly reports the user's external game account as connected.
     #[serde(default)]
-    pub is_account_connected: Option<bool>,
+    pub is_account_connected: bool,
+    /// True ONLY when all 4 conditions hold: valid external `accountLinkURL` (non-empty `http(s)://`,
+    /// not `twitch.tv/drops`), `game.is_some()`, `self.isAccountConnected == Some(false)`, and no drop
+    /// in the campaign has progressed or been claimed yet.
+    #[serde(default)]
+    pub requires_account_link: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,7 +152,9 @@ pub struct ActiveDropCampaign {
     #[serde(default)]
     pub allow_is_enabled: bool,
     #[serde(default)]
-    pub is_account_connected: Option<bool>,
+    pub is_account_connected: bool,
+    #[serde(default)]
+    pub requires_account_link: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1998,6 +2004,35 @@ fn non_empty(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Returns true only for a valid external account-linking URL (`http://` or `https://`)
+/// that does NOT merely point back to Twitch's own Drops pages (`twitch.tv/drops`).
+pub fn is_valid_external_account_link_url(url: Option<&str>) -> bool {
+    let Some(trimmed) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !lower.contains("twitch.tv/drops")
+}
+
+/// Strictly evaluates whether a Twitch Drop campaign requires external account linking.
+/// Returns `true` ONLY when ALL 4 conditions are satisfied:
+/// 1. `accountLinkURL` is a valid external `http(s)://` URL (and not `twitch.tv/drops`).
+/// 2. Campaign is attached to an external game (`has_game == true`; native Twitch badges never require linking).
+/// 3. `self.isAccountConnected` is explicitly `Some(false)`.
+/// 4. No drop in the campaign has progressed (`current_minutes > 0`) or been claimed yet.
+pub fn compute_requires_account_link(
+    account_link_url: Option<&str>,
+    has_game: bool,
+    is_account_connected_raw: Option<bool>,
+    any_drop_progressed_or_claimed: bool,
+) -> bool {
+    is_valid_external_account_link_url(account_link_url)
+        && has_game
+        && is_account_connected_raw == Some(false)
+        && !any_drop_progressed_or_claimed
+}
+
 fn parse_drop_campaigns(
     campaigns_val: &Value,
     extra_channel_id: Option<&str>,
@@ -2032,12 +2067,14 @@ fn parse_drop_campaigns(
         let game_name = camp.game.as_ref().and_then(|g| {
             non_empty(g.display_name.clone()).or_else(|| non_empty(g.name.clone()))
         });
+        let has_game = camp.game.is_some() && (game_id.is_some() || game_name.is_some());
         let camp_image_url = non_empty(camp.image_url);
         let account_link_url = non_empty(camp.account_link_url);
-        let is_account_connected = camp
+        let is_account_connected_raw = camp
             .self_edge
             .as_ref()
             .and_then(|s| s.is_account_connected);
+        let is_account_connected = is_account_connected_raw.unwrap_or(false);
         let start_at = parse_rfc3339_opt(camp.start_at.as_deref());
         let end_at = parse_rfc3339_opt(camp.end_at.as_deref());
 
@@ -2064,6 +2101,22 @@ fn parse_drop_campaigns(
             }
         }
 
+        let raw_drops = camp.time_based_drops.unwrap_or_default();
+        let any_progressed_or_claimed = raw_drops.iter().any(|d| {
+            d.self_edge
+                .as_ref()
+                .map(|s| {
+                    s.current_minutes_watched.unwrap_or(0) > 0 || s.is_claimed.unwrap_or(false)
+                })
+                .unwrap_or(false)
+        });
+        let requires_account_link = compute_requires_account_link(
+            account_link_url.as_deref(),
+            has_game,
+            is_account_connected_raw,
+            any_progressed_or_claimed,
+        );
+
         active_campaigns.push(ActiveDropCampaign {
             id: campaign_id.clone(),
             name: campaign_name.clone(),
@@ -2076,9 +2129,10 @@ fn parse_drop_campaigns(
             allowed_channel_ids: allowed_channel_ids.clone(),
             allow_is_enabled,
             is_account_connected,
+            requires_account_link,
         });
 
-        for drop in camp.time_based_drops.unwrap_or_default() {
+        for drop in raw_drops {
             let drop_id = non_empty(drop.id).unwrap_or_default();
             let required_minutes = drop.required_minutes_watched.unwrap_or(0);
             let self_edge = drop.self_edge.unwrap_or_default();
@@ -2129,6 +2183,7 @@ fn parse_drop_campaigns(
                 allowed_channel_ids: allowed_channel_ids.clone(),
                 allow_is_enabled,
                 is_account_connected,
+                requires_account_link,
             });
         }
     }
@@ -2185,13 +2240,11 @@ pub fn merge_drop_progress_items(
                 existing.start_at = item.start_at;
             }
             existing.allow_is_enabled = existing.allow_is_enabled || item.allow_is_enabled;
-            if existing.is_account_connected.is_none() {
-                existing.is_account_connected = item.is_account_connected;
-            } else if existing.is_account_connected == Some(false)
-                && item.is_account_connected == Some(true)
-            {
-                existing.is_account_connected = Some(true);
-            }
+            existing.is_account_connected =
+                existing.is_account_connected || item.is_account_connected;
+            existing.requires_account_link = (existing.requires_account_link
+                || item.requires_account_link)
+                && !existing.is_account_connected;
             for ch_id in item.allowed_channel_ids {
                 if !existing.allowed_channel_ids.iter().any(|c| c == &ch_id) {
                     existing.allowed_channel_ids.push(ch_id);
@@ -2228,6 +2281,32 @@ pub fn merge_drop_progress_items(
     }
 
     let mut list: Vec<DropProgressItem> = merged.into_values().collect();
+
+    // Cross-drop campaign check: if ANY drop in a campaign has progressed, been claimed,
+    // or is connected, NO drop in that campaign requires account linking.
+    let mut progressed_or_linked_campaigns: HashSet<String> = HashSet::new();
+    for d in &list {
+        if !d.campaign_id.is_empty()
+            && (d.current_minutes > 0 || d.is_claimed || d.is_account_connected)
+        {
+            progressed_or_linked_campaigns.insert(d.campaign_id.clone());
+        }
+    }
+    for d in &mut list {
+        let has_game = d.game_id.is_some() || d.game_name.is_some();
+        let camp_progressed = !d.campaign_id.is_empty()
+            && progressed_or_linked_campaigns.contains(&d.campaign_id);
+        if !is_valid_external_account_link_url(d.account_link_url.as_deref())
+            || !has_game
+            || d.is_account_connected
+            || d.current_minutes > 0
+            || d.is_claimed
+            || camp_progressed
+        {
+            d.requires_account_link = false;
+        }
+    }
+
     list.sort_by(|a, b| {
         let rank = |d: &DropProgressItem| -> u8 {
             if !d.is_claimed && d.required_minutes > 0 && d.current_minutes >= d.required_minutes {
@@ -2435,7 +2514,8 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec![],
             allow_is_enabled: false,
-            is_account_connected: Some(true),
+            is_account_connected: true,
+            requires_account_link: false,
         };
         let from_chan = DropProgressItem {
             drop_id: "d1".into(),
@@ -2454,7 +2534,8 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec!["ch-1".into()],
             allow_is_enabled: false,
-            is_account_connected: Some(true),
+            is_account_connected: true,
+            requires_account_link: false,
         };
         let unrelated_game = DropProgressItem {
             drop_id: "d-other".into(),
@@ -2473,7 +2554,8 @@ mod tests {
             end_at: None,
             allowed_channel_ids: vec![],
             allow_is_enabled: false,
-            is_account_connected: Some(false),
+            is_account_connected: false,
+            requires_account_link: false,
         };
 
         let monitored_channels: HashSet<String> = ["ch-1".to_string()].into_iter().collect();
@@ -2523,5 +2605,52 @@ mod tests {
         assert_eq!(batch_errs.len(), 1);
         assert_eq!(batch_errs[0].0, "ChannelDropCampaigns");
         assert_eq!(batch_errs[0].1, "service error");
+    }
+
+    #[test]
+    fn requires_account_link_is_false_for_badges_twitch_urls_null_self_and_progressed_campaigns() {
+        // 1. Native Twitch badge (game = None) even if self.isAccountConnected == Some(false) -> FALSE
+        assert!(!compute_requires_account_link(
+            Some("https://example.com/link"),
+            false,
+            Some(false),
+            false
+        ));
+        // 2. Empty or twitch.tv/drops URL -> FALSE
+        assert!(!compute_requires_account_link(None, true, Some(false), false));
+        assert!(!compute_requires_account_link(Some("   "), true, Some(false), false));
+        assert!(!compute_requires_account_link(
+            Some("https://www.twitch.tv/drops/campaigns"),
+            true,
+            Some(false),
+            false
+        ));
+        // 3. self.isAccountConnected == None or Some(true) -> FALSE
+        assert!(!compute_requires_account_link(
+            Some("https://www.seaofthieves.com/twitch-drops"),
+            true,
+            None,
+            false
+        ));
+        assert!(!compute_requires_account_link(
+            Some("https://www.seaofthieves.com/twitch-drops"),
+            true,
+            Some(true),
+            false
+        ));
+        // 4. Already progressed or claimed -> FALSE
+        assert!(!compute_requires_account_link(
+            Some("https://www.seaofthieves.com/twitch-drops"),
+            true,
+            Some(false),
+            true
+        ));
+        // 5. All 4 conditions met -> TRUE!
+        assert!(compute_requires_account_link(
+            Some("https://www.seaofthieves.com/twitch-drops"),
+            true,
+            Some(false),
+            false
+        ));
     }
 }

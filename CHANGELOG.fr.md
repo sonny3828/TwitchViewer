@@ -12,8 +12,6 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Modifications
-- **Licence Open-Source (`GNU GPL-3.0`)** :
-  - Passage de l'intégralité du dépôt sous licence officielle **GNU General Public License v3.0 (`GPL-3.0`)** (`LICENSE`, `package.json`, `src-tauri/Cargo.toml`, `README.md` et `README.fr.md`) pour une distribution open-source et l'éligibilité SignPath.io.
 - **Métadonnées Windows PE, Profil Release & Compatibilité Antivirus** :
   - Embarquement complet et cohérent des métadonnées Windows PE `VS_VERSION_INFO` (`FileDescription`, `ProductName`, `OriginalFilename`, `InternalName`, `CompanyName`, `LegalCopyright`, ainsi que l'icône `icon.ico` vérifiée) via `src-tauri/build.rs`, `src-tauri/Cargo.toml` et `src-tauri/tauri.conf.json`.
   - Optimisation du profil `[profile.release]` (`opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) à la place de `opt-level = "z"`, `lto = true` et `strip = true` afin de réduire les faux positifs antivirus statiques.

@@ -121,6 +121,17 @@ pub struct PlaybackAccessToken {
     pub forbidden_reason: Option<String>,
 }
 
+/// Live Twitch `channel.chatters` presence snapshot returned by public Android GraphQL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChattersCheckResult {
+    pub total_count: usize,
+    pub sampled_count: usize,
+    pub user_present: bool,
+    /// `true` when Twitch returned the complete chatter list (`sampled_count >= total_count`),
+    /// `false` on large rooms where GQL caps `viewers` to a 100-user sample.
+    pub is_complete_list: bool,
+}
+
 /// Live server-side Twitch Drops session state returned by `DropCurrentSessionContext`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropCurrentSession {
@@ -1780,6 +1791,67 @@ impl TwitchGqlClient {
         Ok(results)
     }
 
+    /// Queries Twitch's `user(login: $login).channel.chatters` via public Android GraphQL
+    /// (zero OAuth risk, zero Web Kasada integrity failure) to verify whether `target_user_login`
+    /// appears in the channel's official live Twitch chatters list.
+    pub async fn fetch_channel_chatters_presence(
+        &self,
+        channel_login: &str,
+        target_user_login: &str,
+    ) -> AppResult<ChattersCheckResult> {
+        let ch_login = channel_login.trim().trim_start_matches('#').to_lowercase();
+        let target = target_user_login.trim().to_lowercase();
+        if ch_login.is_empty() || target.is_empty() {
+            return Err(AppError::Twitch(
+                "Chatters presence check: empty channel or target user login".to_string(),
+            ));
+        }
+
+        let payload = json!({
+            "query": r#"query($login: String!) {
+                user(login: $login) {
+                    id
+                    channel {
+                        id
+                        chatters {
+                            count
+                            broadcasters { login }
+                            moderators { login }
+                            vips { login }
+                            staff { login }
+                            viewers { login }
+                        }
+                    }
+                }
+            }"#,
+            "variables": { "login": ch_login }
+        });
+
+        let resp = self
+            .http
+            .post(GQL_URL)
+            .header("Client-Id", CLIENT_ID_ANDROID)
+            .header("User-Agent", ANDROID_USER_AGENT)
+            .header("X-Device-Id", &self.device_id)
+            .json(&payload)
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::Twitch(format!(
+                "Chatters GQL HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let val: Value = resp.json().await?;
+        check_gql_errors(&val, "ChannelChatters")?;
+        parse_channel_chatters_presence(&val, &target).ok_or_else(|| {
+            AppError::Twitch(format!(
+                "ChannelChatters returned null chatters for '{ch_login}'"
+            ))
+        })
+    }
+
     /// Searches Twitch game/category names anonymously for the Radar category picker.
     pub async fn search_twitch_categories(
         &self,
@@ -2317,6 +2389,53 @@ pub fn parse_playback_token_metadata(raw_value: &str) -> PlaybackTokenMetadata {
         forbidden,
         forbidden_reason,
     }
+}
+
+/// Parses `data.user.channel.chatters` to verify whether `target_user_login` is listed in Twitch's
+/// official chatters list and whether the returned list is complete or a 100-viewer sample.
+pub fn parse_channel_chatters_presence(
+    data: &Value,
+    target_user_login: &str,
+) -> Option<ChattersCheckResult> {
+    let chatters = data
+        .pointer("/data/user/channel/chatters")
+        .filter(|v| !v.is_null())?;
+    let total_count = chatters
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let target = target_user_login.trim().to_lowercase();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut user_present = false;
+
+    for bucket in ["broadcasters", "moderators", "vips", "staff", "viewers"] {
+        if let Some(arr) = chatters.get(bucket).and_then(Value::as_array) {
+            for entry in arr {
+                if let Some(login) = entry
+                    .get("login")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                {
+                    if login == target {
+                        user_present = true;
+                    }
+                    seen.insert(login);
+                }
+            }
+        }
+    }
+
+    let sampled_count = seen.len();
+    let is_complete_list = total_count == 0 || sampled_count >= total_count;
+
+    Some(ChattersCheckResult {
+        total_count,
+        sampled_count,
+        user_present,
+        is_complete_list,
+    })
 }
 
 /// Parses `data.currentUser.dropCurrentSession` from a `DropCurrentSessionContext` response.
@@ -3272,5 +3391,67 @@ mod tests {
             "data": { "currentUser": { "id": "123", "dropCurrentSession": null } }
         });
         assert_eq!(parse_drop_current_session(&null_resp), None);
+    }
+
+    #[test]
+    fn parses_channel_chatters_presence_complete_and_partial_samples() {
+        let complete_present = json!({
+            "data": {
+                "user": {
+                    "channel": {
+                        "chatters": {
+                            "count": 3,
+                            "broadcasters": [{ "login": "streamer" }],
+                            "moderators": [{ "login": "wizebot" }],
+                            "vips": [],
+                            "viewers": [{ "login": "nkmsonny" }]
+                        }
+                    }
+                }
+            }
+        });
+        let res = parse_channel_chatters_presence(&complete_present, "NkmSonny").unwrap();
+        assert_eq!(res.total_count, 3);
+        assert_eq!(res.sampled_count, 3);
+        assert!(res.user_present);
+        assert!(res.is_complete_list);
+
+        let complete_missing = json!({
+            "data": {
+                "user": {
+                    "channel": {
+                        "chatters": {
+                            "count": 2,
+                            "broadcasters": [{ "login": "streamer" }],
+                            "moderators": [{ "login": "streamelements" }],
+                            "vips": [],
+                            "viewers": []
+                        }
+                    }
+                }
+            }
+        });
+        let res_miss = parse_channel_chatters_presence(&complete_missing, "nkmsonny").unwrap();
+        assert!(!res_miss.user_present);
+        assert!(res_miss.is_complete_list);
+
+        let partial_large = json!({
+            "data": {
+                "user": {
+                    "channel": {
+                        "chatters": {
+                            "count": 7600,
+                            "broadcasters": [],
+                            "moderators": [{ "login": "wizebot" }],
+                            "vips": [],
+                            "viewers": [{ "login": "alice" }, { "login": "bob" }]
+                        }
+                    }
+                }
+            }
+        });
+        let res_partial = parse_channel_chatters_presence(&partial_large, "nkmsonny").unwrap();
+        assert!(!res_partial.user_present);
+        assert!(!res_partial.is_complete_list);
     }
 }

@@ -322,6 +322,10 @@ pub struct AppState {
     pub hls_sessions: RwLock<HashMap<String, HlsSession>>,
     /// Tracks whether Hermes has connected at least once (to distinguish connect vs. reconnect logs).
     pub hermes_ever_connected: AtomicBool,
+    /// Tracks whether the first IRC keepalive PONG has been logged for the current connection.
+    pub irc_keepalive_logged: AtomicBool,
+    /// Tracks channels whose official Twitch `chatters` presence was already confirmed in Logs.
+    pub irc_chatters_verified_channels: RwLock<HashSet<String>>,
     pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
     pub drops: RwLock<Vec<DropProgressItem>>,
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
@@ -415,6 +419,8 @@ impl AppState {
             spade_last_global_sent: RwLock::new(None),
             hls_sessions: RwLock::new(HashMap::new()),
             hermes_ever_connected: AtomicBool::new(false),
+            irc_keepalive_logged: AtomicBool::new(false),
+            irc_chatters_verified_channels: RwLock::new(HashSet::new()),
             channels_runtime: RwLock::new(channels_runtime),
             drops: RwLock::new(Vec::new()),
             active_campaigns: RwLock::new(Vec::new()),

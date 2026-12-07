@@ -900,6 +900,50 @@ pub fn log_irc_disconnected(lang: Lang, reason: &str) -> String {
     }
 }
 
+pub fn log_irc_keepalive_ok(lang: Lang, joined_count: usize, rtt_ms: u64) -> String {
+    match lang {
+        Lang::En => format!(
+            "[IRC] Persistent connection verified (PONG {rtt_ms} ms, {joined_count} channel(s) joined)."
+        ),
+        Lang::Fr => format!(
+            "[IRC] Connexion persistante confirmée (PONG {rtt_ms} ms, {joined_count} salon(s) actifs)."
+        ),
+    }
+}
+
+pub fn log_irc_server_parted(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[IRC] Twitch removed our session from #{channel} (PART) — automatically rejoining..."
+        ),
+        Lang::Fr => format!(
+            "[IRC] Twitch a retiré la session du salon #{channel} (PART) — reconnexion automatique..."
+        ),
+    }
+}
+
+pub fn log_irc_chatters_verified(lang: Lang, channel: &str, total_chatters: usize) -> String {
+    match lang {
+        Lang::En => format!(
+            "[IRC] Presence confirmed in Twitch official chatters list on #{channel} ({total_chatters} chatters)."
+        ),
+        Lang::Fr => format!(
+            "[IRC] Présence confirmée dans la liste officielle des chatters Twitch sur #{channel} ({total_chatters} chatteurs)."
+        ),
+    }
+}
+
+pub fn log_irc_chatters_missing_rejoin(lang: Lang, channel: &str, total_chatters: usize) -> String {
+    match lang {
+        Lang::En => format!(
+            "[IRC] Account missing from Twitch chatters list on #{channel} ({total_chatters} chatters) — forcing clean PART+JOIN refresh."
+        ),
+        Lang::Fr => format!(
+            "[IRC] Compte absent de la liste officielle des chatters Twitch sur #{channel} ({total_chatters} chatteurs) — relance propre PART+JOIN."
+        ),
+    }
+}
+
 pub fn log_giveaway_missing_scope(lang: Lang, cmd: &str, channel: &str) -> String {
     match lang {
         Lang::En => format!("Auto-send unavailable for {cmd} on {channel}: OAuth token lacks chat:edit permission."),

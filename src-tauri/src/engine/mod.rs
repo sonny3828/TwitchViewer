@@ -79,6 +79,9 @@ pub fn spawn_background_engine(app: AppHandle) {
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
         // 2-minute Drops inventory & campaigns sync (Android Client-Id) + Auto-Claim
         let mut drops_tick = tokio::time::interval(Duration::from_secs(120));
+        // 3-minute official Twitch `channel.chatters` presence self-check & auto-rejoin
+        let mut irc_chatters_tick = tokio::time::interval(Duration::from_secs(180));
+        irc_chatters_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
 
         // Skip immediate bursts on startup
@@ -87,6 +90,7 @@ pub fn spawn_background_engine(app: AppHandle) {
         drops_session_tick.reset();
         bonus_fallback_tick.reset();
         drops_tick.reset();
+        irc_chatters_tick.reset();
 
         let mut last_full_gql_sync = Instant::now() - Duration::from_secs(3600);
         let mut last_live_sync = Instant::now() - Duration::from_secs(3600);
@@ -162,6 +166,10 @@ pub fn spawn_background_engine(app: AppHandle) {
                         refresh_drops_and_autoclaim(&app, &session).await;
                         last_drops_sync = Instant::now();
                     }
+                }
+
+                _ = irc_chatters_tick.tick() => {
+                    run_irc_chatters_presence_check(&app).await;
                 }
 
                 _ = prune_tick.tick() => {
@@ -288,13 +296,18 @@ async fn run_batched_gql_sync(
                         state.dispatch_discord(d_ev);
                     }
 
-                    // Reset Watch Streak & watch timer if a new broadcast session started or stream went offline
+                    // Reset Watch Streak & watch timer if a new broadcast session started or stream went offline.
+                    // Keep `irc_since` armed if the authenticated IRC socket is already joined in this room!
                     if !snap.is_live || entry.broadcast_id != snap.broadcast_id {
                         entry.watch_streak_watched_minutes = 0;
                         entry.watch_streak_loan_active = false;
                         entry.watching_since = None;
                         entry.watching_accumulated_secs = 0;
-                        entry.irc_since = None;
+                        if entry.irc_joined {
+                            entry.irc_since = Some(now.timestamp());
+                        } else {
+                            entry.irc_since = None;
+                        }
                         entry.irc_accumulated_secs = 0;
                     }
 
@@ -2495,7 +2508,11 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                         entry.watch_streak_loan_active = false;
                                         entry.watching_since = None;
                                         entry.watching_accumulated_secs = 0;
-                                        entry.irc_since = None;
+                                        if entry.irc_joined {
+                                            entry.irc_since = Some(now.timestamp());
+                                        } else {
+                                            entry.irc_since = None;
+                                        }
                                         entry.irc_accumulated_secs = 0;
                                     }
                                     entry.is_live = true;
@@ -2853,6 +2870,7 @@ async fn handle_irc_event(
         }
         IrcEvent::Authenticated(user_login) => {
             state.irc_connected.store(true, Ordering::Relaxed);
+            state.irc_keepalive_logged.store(false, Ordering::Relaxed);
             let lang = state.lang();
             let entry = LogEntry {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -2866,6 +2884,26 @@ async fn handle_irc_event(
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::KeepalivePong {
+            joined_count,
+            rtt_ms,
+        } => {
+            if !state.irc_keepalive_logged.swap(true, Ordering::Relaxed) {
+                let lang = state.lang();
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: None,
+                    message: i18n::log_irc_keepalive_ok(lang, joined_count, rtt_ms),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
+            }
         }
         IrcEvent::AuthFailed(reason) => {
             state.irc_connected.store(false, Ordering::Relaxed);
@@ -2898,6 +2936,8 @@ async fn handle_irc_event(
         }
         IrcEvent::Disconnected(reason) => {
             state.irc_connected.store(false, Ordering::Relaxed);
+            state.irc_keepalive_logged.store(false, Ordering::Relaxed);
+            state.irc_chatters_verified_channels.write().await.clear();
             let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
                 if rt.irc_joined {
@@ -2969,6 +3009,11 @@ async fn handle_irc_event(
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         IrcEvent::Parted(ch) => {
+            state
+                .irc_chatters_verified_channels
+                .write()
+                .await
+                .remove(&ch.to_lowercase());
             let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
                 if rt.login.eq_ignore_ascii_case(&ch) {
@@ -2982,6 +3027,43 @@ async fn handle_irc_event(
                 }
             }
             let lang = state.lang();
+            let paused = state.paused.load(Ordering::Relaxed);
+            let watching = state.watching_count().await;
+            let chats = state.irc_joined_count().await;
+            let _ = refresh_tray_state(app, lang, paused, watching, chats);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::ServerParted(ch) => {
+            state
+                .irc_chatters_verified_channels
+                .write()
+                .await
+                .remove(&ch.to_lowercase());
+            let now_ts = Utc::now().timestamp();
+            for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.login.eq_ignore_ascii_case(&ch) {
+                    if rt.irc_joined {
+                        if let Some(since) = rt.irc_since.take() {
+                            rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
+                        }
+                    }
+                    rt.irc_joined = false;
+                    rt.irc_connecting = true;
+                }
+            }
+            let lang = state.lang();
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(ch.clone()),
+                message: i18n::log_irc_server_parted(lang, &ch),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
             let chats = state.irc_joined_count().await;
@@ -3333,6 +3415,123 @@ async fn handle_irc_event(
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+    }
+}
+
+/// Periodically verifies real presence in Twitch's official `channel.chatters` list via public
+/// Android GraphQL for joined IRC channels (up to 4 channels per 3-minute sweep, preferring
+/// active watching slots and smaller rooms where Twitch returns the full chatter list).
+///
+/// - When our account is found in `chatters`: logs a one-time confirmation per channel in Logs.
+/// - When Twitch returns the COMPLETE chatter list (`is_complete_list == true`) on a channel
+///   that has been joined for >= 60s and our account is MISSING: logs a clear warning and triggers
+///   a clean `IrcCommand::RejoinChannel` (`PART` + `JOIN`) to self-heal immediately.
+async fn run_irc_chatters_presence_check(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) || !state.irc_connected.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+    let own_login = session.login.trim().to_lowercase();
+    if own_login.is_empty() {
+        return;
+    }
+
+    let now_ts = Utc::now().timestamp();
+    let targets: Vec<String> = {
+        let rt_map = state.channels_runtime.read().await;
+        let mut joined: Vec<(u8, u64, String)> = rt_map
+            .values()
+            .filter(|rt| {
+                rt.irc_joined
+                    && rt
+                        .irc_since
+                        .map(|since| now_ts - since >= 60)
+                        .unwrap_or(false)
+            })
+            .map(|rt| {
+                let rank = if rt.is_watching { 0u8 } else { 1u8 };
+                let viewers = rt.viewer_count.unwrap_or(0);
+                (rank, viewers, rt.login.to_lowercase())
+            })
+            .collect();
+        // Prioritize active watching slots first, then smaller channels where chatters list is complete
+        joined.sort_by_key(|(rank, viewers, _)| (*rank, *viewers));
+        joined.into_iter().take(4).map(|(_, _, l)| l).collect()
+    };
+
+    if targets.is_empty() {
+        return;
+    }
+
+    let lang = state.lang();
+    let irc_tx = state.irc_cmd_tx.read().await.clone();
+
+    for ch_login in targets {
+        match state
+            .gql
+            .fetch_channel_chatters_presence(&ch_login, &own_login)
+            .await
+        {
+            Ok(check) => {
+                if check.user_present {
+                    let newly_verified = state
+                        .irc_chatters_verified_channels
+                        .write()
+                        .await
+                        .insert(ch_login.clone());
+                    if newly_verified {
+                        let entry = LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::System,
+                            channel_login: Some(ch_login.clone()),
+                            message: i18n::log_irc_chatters_verified(
+                                lang,
+                                &ch_login,
+                                check.total_count,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                        };
+                        if state.push_log(entry.clone()).await {
+                            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                        }
+                    }
+                } else if check.is_complete_list {
+                    // Complete chatter list returned and our account is genuinely missing -> self-heal!
+                    state
+                        .irc_chatters_verified_channels
+                        .write()
+                        .await
+                        .remove(&ch_login);
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Error,
+                        channel_login: Some(ch_login.clone()),
+                        message: i18n::log_irc_chatters_missing_rejoin(
+                            lang,
+                            &ch_login,
+                            check.total_count,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+                    if let Some(ref tx) = irc_tx {
+                        let _ = tx.send(IrcCommand::RejoinChannel(ch_login)).await;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::debug!("ChannelChatters presence check skipped for #{ch_login}: {err}");
+            }
         }
     }
 }

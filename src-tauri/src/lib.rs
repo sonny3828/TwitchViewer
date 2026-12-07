@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod discord_webhook;
 pub mod engine;
 pub mod error;
 pub mod i18n;
@@ -139,6 +140,9 @@ pub fn run() {
             // Launch non-blocking background In-App Updater (5s after start + every 6h)
             crate::updater::spawn_updater_task(app_handle_bg.clone());
 
+            // Launch non-blocking background Discord Webhooks dispatcher
+            crate::discord_webhook::spawn_discord_worker(app_handle_bg.clone());
+
             // Restore & validate saved Twitch session asynchronously without blocking UI startup
             let app_auth = app_handle_bg.clone();
             tauri::async_runtime::spawn(async move {
@@ -171,6 +175,14 @@ pub fn run() {
                                 None,
                                 None,
                             );
+                            let mut d_ev = crate::discord_webhook::DiscordDispatchEvent::new(
+                                crate::models::config::WebhookEventType::SystemAlert,
+                                crate::discord_webhook::DiscordEventSource::System,
+                            );
+                            d_ev.title_override =
+                                Some(i18n::toast_session_expired_title(lang).to_string());
+                            d_ev.description = Some(msg.to_string());
+                            state.dispatch_discord(d_ev);
                         } else if let Some(user) = login {
                             let entry = LogEntry {
                                 id: uuid::Uuid::new_v4().to_string(),
@@ -247,6 +259,10 @@ pub fn run() {
             commands::updater::download_and_install_update,
             commands::updater::acknowledge_whats_new,
             commands::updater::get_current_patch_notes,
+            commands::discord::upsert_discord_webhook,
+            commands::discord::remove_discord_webhook,
+            commands::discord::toggle_discord_webhook,
+            commands::discord::test_discord_webhook,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TwitchViewer Tauri application");

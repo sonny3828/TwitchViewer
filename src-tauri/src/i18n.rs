@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::engine::giveaway::GiveawayConfidence;
-use crate::models::config::{LanguageSetting, WatchGoalAction};
+use crate::models::config::{LanguageSetting, WatchGoalAction, WebhookEventType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -825,6 +825,237 @@ pub fn err_update_sha_mismatch(lang: Lang, expected: &str, actual: &str) -> Stri
     match lang {
         Lang::En => format!("SHA-256 verification failed! Expected {expected}, got {actual}. Downloaded file deleted."),
         Lang::Fr => format!("Échec de la vérification SHA-256 ! Attendu {expected}, obtenu {actual}. Fichier téléchargé supprimé."),
+    }
+}
+
+// ---------- Discord Webhooks & Chat Mentions ----------
+
+pub fn log_chat_mention(lang: Lang, channel: &str, sender: &str, text: &str) -> String {
+    let preview: String = text.trim().chars().take(120).collect();
+    match lang {
+        Lang::En => format!("[Mention] {sender} mentioned you on {channel}: {preview}"),
+        Lang::Fr => format!("[Mention] {sender} t'a mentionné sur {channel} : {preview}"),
+    }
+}
+
+pub fn discord_source_main(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Main channel",
+        Lang::Fr => "Chaîne principale",
+    }
+}
+
+pub fn discord_event_label(lang: Lang, event_type: WebhookEventType) -> &'static str {
+    match (lang, event_type) {
+        (Lang::En, WebhookEventType::GiveawayDetected) => "Giveaway",
+        (Lang::En, WebhookEventType::DropClaimed) => "Twitch Drop",
+        (Lang::En, WebhookEventType::BonusChestClaimed) => "Bonus Chest",
+        (Lang::En, WebhookEventType::WatchStreak) => "Watch Streak",
+        (Lang::En, WebhookEventType::RaidJoined) => "Raid",
+        (Lang::En, WebhookEventType::MomentClaimed) => "Moment",
+        (Lang::En, WebhookEventType::ChannelOnline) => "Channel Online",
+        (Lang::En, WebhookEventType::ChannelOffline) => "Channel Offline",
+        (Lang::En, WebhookEventType::ChatMention) => "Chat Mention",
+        (Lang::En, WebhookEventType::SystemAlert) => "System Alert",
+        (Lang::Fr, WebhookEventType::GiveawayDetected) => "Giveaway",
+        (Lang::Fr, WebhookEventType::DropClaimed) => "Drop Twitch",
+        (Lang::Fr, WebhookEventType::BonusChestClaimed) => "Coffre bonus",
+        (Lang::Fr, WebhookEventType::WatchStreak) => "Watch Streak",
+        (Lang::Fr, WebhookEventType::RaidJoined) => "Raid",
+        (Lang::Fr, WebhookEventType::MomentClaimed) => "Moment",
+        (Lang::Fr, WebhookEventType::ChannelOnline) => "Passage en direct",
+        (Lang::Fr, WebhookEventType::ChannelOffline) => "Passage hors ligne",
+        (Lang::Fr, WebhookEventType::ChatMention) => "Mention chat",
+        (Lang::Fr, WebhookEventType::SystemAlert) => "Alerte système",
+    }
+}
+
+pub fn discord_title_giveaway(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("🎁 Giveaway detected on {channel}"),
+        Lang::Fr => format!("🎁 Giveaway détecté sur {channel}"),
+    }
+}
+
+pub fn discord_title_drop(lang: Lang) -> String {
+    match lang {
+        Lang::En => "📦 Twitch Drop auto-claimed!".to_string(),
+        Lang::Fr => "📦 Drop Twitch réclamé automatiquement !".to_string(),
+    }
+}
+
+pub fn discord_title_system(lang: Lang) -> String {
+    match lang {
+        Lang::En => "⚠️ TwitchViewer — System Alert".to_string(),
+        Lang::Fr => "⚠️ TwitchViewer — Alerte système".to_string(),
+    }
+}
+
+pub fn discord_title_channel_event(
+    lang: Lang,
+    event_type: WebhookEventType,
+    channel: &str,
+) -> String {
+    match (lang, event_type) {
+        (Lang::En, WebhookEventType::BonusChestClaimed) => format!("💰 Bonus chest claimed on {channel}"),
+        (Lang::En, WebhookEventType::WatchStreak) => format!("🔥 Watch Streak validated on {channel}"),
+        (Lang::En, WebhookEventType::RaidJoined) => format!("⚔️ Raid joined → {channel}"),
+        (Lang::En, WebhookEventType::MomentClaimed) => format!("✨ Moment claimed on {channel}"),
+        (Lang::En, WebhookEventType::ChannelOnline) => format!("🟢 {channel} is now LIVE"),
+        (Lang::En, WebhookEventType::ChannelOffline) => format!("⚫ {channel} went offline"),
+        (Lang::En, WebhookEventType::ChatMention) => format!("💬 You were mentioned on {channel}"),
+        (Lang::Fr, WebhookEventType::BonusChestClaimed) => format!("💰 Coffre bonus réclamé sur {channel}"),
+        (Lang::Fr, WebhookEventType::WatchStreak) => format!("🔥 Watch Streak validée sur {channel}"),
+        (Lang::Fr, WebhookEventType::RaidJoined) => format!("⚔️ Raid suivi → {channel}"),
+        (Lang::Fr, WebhookEventType::MomentClaimed) => format!("✨ Moment réclamé sur {channel}"),
+        (Lang::Fr, WebhookEventType::ChannelOnline) => format!("🟢 {channel} est maintenant EN DIRECT"),
+        (Lang::Fr, WebhookEventType::ChannelOffline) => format!("⚫ {channel} est passé hors ligne"),
+        (Lang::Fr, WebhookEventType::ChatMention) => format!("💬 Tu as été mentionné sur {channel}"),
+        (_, other) => format!("{} — {channel}", discord_event_label(lang, other)),
+    }
+}
+
+pub fn discord_field_command(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Command / Keyword",
+        Lang::Fr => "Commande / Mot-clé",
+    }
+}
+
+pub fn discord_field_confidence(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Confidence",
+        Lang::Fr => "Confiance",
+    }
+}
+
+pub fn discord_field_users(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Unique Users",
+        Lang::Fr => "Utilisateurs uniques",
+    }
+}
+
+pub fn discord_field_source(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Source",
+        Lang::Fr => "Source",
+    }
+}
+
+pub fn discord_field_when(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Time",
+        Lang::Fr => "Heure",
+    }
+}
+
+pub fn discord_field_stream_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Stream Title",
+        Lang::Fr => "Titre du stream",
+    }
+}
+
+pub fn discord_field_reward(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Reward",
+        Lang::Fr => "Récompense",
+    }
+}
+
+pub fn discord_field_reward_type(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Type",
+        Lang::Fr => "Type",
+    }
+}
+
+pub fn discord_field_gain(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Gain",
+        Lang::Fr => "Gain",
+    }
+}
+
+pub fn discord_field_balance(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Current Balance",
+        Lang::Fr => "Solde actuel",
+    }
+}
+
+pub fn discord_field_raid_route(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Raid",
+        Lang::Fr => "Raid",
+    }
+}
+
+pub fn discord_field_game(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Category",
+        Lang::Fr => "Catégorie",
+    }
+}
+
+pub fn discord_field_viewers(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Viewers",
+        Lang::Fr => "Viewers",
+    }
+}
+
+pub fn discord_field_sender(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Author",
+        Lang::Fr => "Auteur",
+    }
+}
+
+pub fn discord_field_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Message",
+        Lang::Fr => "Message",
+    }
+}
+
+pub fn discord_test_title(lang: Lang, name: &str) -> String {
+    match lang {
+        Lang::En => format!("✅ TwitchViewer Webhook Test — {name}"),
+        Lang::Fr => format!("✅ Test Webhook TwitchViewer — {name}"),
+    }
+}
+
+pub fn discord_test_desc(lang: Lang, event_count: usize) -> String {
+    match lang {
+        Lang::En => format!(
+            "Connection successful! This webhook is configured with {event_count} subscribed event(s)."
+        ),
+        Lang::Fr => format!(
+            "Connexion réussie ! Ce webhook est configuré avec {event_count} événement(s) abonné(s)."
+        ),
+    }
+}
+
+pub fn discord_test_ok(lang: Lang, status: u16) -> String {
+    match lang {
+        Lang::En => format!("Test sent successfully (HTTP {status} OK)."),
+        Lang::Fr => format!("Test envoyé avec succès (HTTP {status} OK)."),
+    }
+}
+
+pub fn err_discord_empty_name(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Webhook name cannot be empty.".to_string(),
+        Lang::Fr => "Le nom du webhook ne peut pas être vide.".to_string(),
+    }
+}
+
+pub fn err_discord_invalid_url(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Invalid Discord webhook URL (expected https://discord.com/api/webhooks/...).".to_string(),
+        Lang::Fr => "URL de webhook Discord invalide (format attendu : https://discord.com/api/webhooks/...).".to_string(),
     }
 }
 

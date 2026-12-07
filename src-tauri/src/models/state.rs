@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify, RwLock};
 
 use super::config::{AppConfig, RadarConfig, CURRENT_SCHEMA_VERSION};
+use crate::discord_webhook::DiscordDispatchEvent;
 use crate::engine::giveaway::GiveawayConfidence;
 use crate::i18n::Lang;
 use crate::storage::json_store::JsonStorage;
@@ -290,6 +291,7 @@ pub struct AppState {
     pub webview_reopen_count: AtomicU64,
     pub hermes_cmd_tx: RwLock<Option<mpsc::Sender<RealtimeCommand>>>,
     pub irc_cmd_tx: RwLock<Option<mpsc::Sender<IrcCommand>>>,
+    pub discord_tx: RwLock<Option<mpsc::Sender<DiscordDispatchEvent>>>,
     pub engine_notify: Arc<Notify>,
 }
 
@@ -358,6 +360,7 @@ impl AppState {
             webview_reopen_count: AtomicU64::new(0),
             hermes_cmd_tx: RwLock::new(None),
             irc_cmd_tx: RwLock::new(None),
+            discord_tx: RwLock::new(None),
             engine_notify: Arc::new(Notify::new()),
         }
     }
@@ -431,6 +434,15 @@ impl AppState {
             let _ = tx.send(IrcCommand::UpdateSession(session)).await;
         }
         self.engine_notify.notify_one();
+    }
+
+    /// Non-blocking fire-and-forget dispatch to the background Discord Webhooks worker.
+    pub fn dispatch_discord(&self, event: DiscordDispatchEvent) {
+        if let Ok(guard) = self.discord_tx.try_read() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.try_send(event);
+            }
+        }
     }
 
     pub async fn record_stat<F>(&self, mut updater: F)

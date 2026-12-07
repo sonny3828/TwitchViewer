@@ -11,6 +11,7 @@ use chrono::Utc;
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
 
+use crate::discord_webhook::{detect_chat_mention, DiscordDispatchEvent, DiscordEventSource};
 use crate::engine::automation::{
     claim_bonus_chest_if_enabled, claim_ready_drops_if_enabled, handle_moment_if_enabled,
     handle_raid_if_enabled,
@@ -21,7 +22,7 @@ use crate::engine::scheduler::{
     WATCH_STREAK_LOAN_MINUTES,
 };
 use crate::i18n;
-use crate::models::config::WatchGoalAction;
+use crate::models::config::{WatchGoalAction, WebhookEventType};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
     AppState, ChannelRuntimeState, GiveawayRecord, LogCategory, LogEntry, MAX_RECENT_GIVEAWAYS,
@@ -210,6 +211,19 @@ async fn run_batched_gql_sync(
                             giveaway_command: None,
                             giveaway_auto_sent: None,
                         });
+                        let mut d_ev = DiscordDispatchEvent::new(
+                            if snap.is_live {
+                                WebhookEventType::ChannelOnline
+                            } else {
+                                WebhookEventType::ChannelOffline
+                            },
+                            DiscordEventSource::MainChannel,
+                        );
+                        d_ev.channel_login = Some(snap.login.clone());
+                        d_ev.game_name = snap.game_name.clone();
+                        d_ev.stream_title = snap.title.clone();
+                        d_ev.viewer_count = snap.viewer_count;
+                        state.dispatch_discord(d_ev);
                     }
 
                     // Reset Watch Streak & watch timer if a new broadcast session started or stream went offline
@@ -566,6 +580,22 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+        let bal = state
+            .channels_runtime
+            .read()
+            .await
+            .values()
+            .find(|c| c.login.eq_ignore_ascii_case(&login))
+            .and_then(|c| c.points_balance);
+        let mut d_ev = DiscordDispatchEvent::new(
+            WebhookEventType::WatchStreak,
+            DiscordEventSource::MainChannel,
+        );
+        d_ev.channel_login = Some(login);
+        d_ev.amount_label = Some("+300–450 pts".to_string());
+        d_ev.balance = bal;
+        state.dispatch_discord(d_ev);
     }
 
     for (login, target_min, action) in goal_notifications {
@@ -787,7 +817,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                     entry.broadcast_id = snap.broadcast_id;
                                     entry.game_id = snap.game_id;
                                     entry.game_name = snap.game_name.clone();
-                                    entry.title = snap.title;
+                                    entry.title = snap.title.clone();
                                     entry.viewer_count = snap.viewer_count;
                                     entry.has_active_drops = snap.has_drops_tag;
                                 }
@@ -804,6 +834,17 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                             };
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                            let mut d_ev = DiscordDispatchEvent::new(
+                                WebhookEventType::ChannelOnline,
+                                DiscordEventSource::MainChannel,
+                            );
+                            d_ev.channel_login = Some(login.clone());
+                            d_ev.game_name = snap.game_name;
+                            d_ev.stream_title = snap.title;
+                            d_ev.viewer_count = snap.viewer_count;
+                            state.dispatch_discord(d_ev);
+
                             sync_all_sockets_and_slots(app).await;
                         }
                     }
@@ -841,6 +882,14 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                let mut d_ev = DiscordDispatchEvent::new(
+                    WebhookEventType::ChannelOffline,
+                    DiscordEventSource::MainChannel,
+                );
+                d_ev.channel_login = Some(login);
+                state.dispatch_discord(d_ev);
+
                 sync_all_sockets_and_slots(app).await;
             }
         }
@@ -893,6 +942,17 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                if reason_code.eq_ignore_ascii_case("WATCH_STREAK") {
+                    let mut d_ev = DiscordDispatchEvent::new(
+                        WebhookEventType::WatchStreak,
+                        DiscordEventSource::MainChannel,
+                    );
+                    d_ev.channel_login = Some(login.clone());
+                    d_ev.amount_label = Some(format!("+{delta} pts"));
+                    d_ev.balance = Some(new_balance);
+                    state.dispatch_discord(d_ev);
+                }
             }
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
@@ -1024,13 +1084,40 @@ async fn handle_irc_event(
         IrcEvent::PrivMsg {
             channel,
             user_id,
-            username: _,
+            username,
             text,
             emotes,
             is_privileged_announcer,
         } => {
             if state.paused.load(Ordering::Relaxed) {
                 return;
+            }
+
+            // Detect whole-word `@<own_login>` / `<own_login>` mentions in main-channel chats
+            if let Some(own_login) = state.auth.read().await.login.clone() {
+                if detect_chat_mention(&text, &own_login, &username) {
+                    let lang = state.lang();
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Giveaways,
+                        channel_login: Some(channel.clone()),
+                        message: i18n::log_chat_mention(lang, &channel, &username, &text),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    state.push_log(entry.clone()).await;
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+                    let mut d_ev = DiscordDispatchEvent::new(
+                        WebhookEventType::ChatMention,
+                        DiscordEventSource::MainChannel,
+                    );
+                    d_ev.channel_login = Some(channel.clone());
+                    d_ev.mention_sender = Some(username.clone());
+                    d_ev.mention_message = Some(text.clone());
+                    state.dispatch_discord(d_ev);
+                }
             }
 
             let (g_cfg, ch_auto_override) = {
@@ -1063,6 +1150,29 @@ async fn handle_irc_event(
             let Some(trig) = trigger else {
                 return;
             };
+
+            // Dispatch Discord Webhook alert for main-channel giveaway detection
+            {
+                let (stream_title, game_name, viewer_count) = {
+                    let rt = state.channels_runtime.read().await;
+                    rt.values()
+                        .find(|c| c.login.eq_ignore_ascii_case(&trig.channel_login))
+                        .map(|c| (c.title.clone(), c.game_name.clone(), c.viewer_count))
+                        .unwrap_or((None, None, None))
+                };
+                let mut d_ev = DiscordDispatchEvent::new(
+                    WebhookEventType::GiveawayDetected,
+                    DiscordEventSource::MainChannel,
+                );
+                d_ev.channel_login = Some(trig.channel_login.clone());
+                d_ev.command = Some(trig.command.clone());
+                d_ev.confidence = Some(trig.confidence);
+                d_ev.unique_users = Some(trig.unique_users);
+                d_ev.stream_title = stream_title;
+                d_ev.game_name = game_name;
+                d_ev.viewer_count = viewer_count;
+                state.dispatch_discord(d_ev);
+            }
 
             let lang = state.lang();
             let base_auto_send = ch_auto_override.unwrap_or(g_cfg.auto_send_global);

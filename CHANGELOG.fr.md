@@ -11,6 +11,14 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Webhooks Discord multi-salons avec pings de rôles & embeds riches** :
+  - Configuration persistante `discord_webhooks` gérant un nombre illimité de webhooks Discord avec nom personnalisé du bot, interrupteur ON/OFF par webhook, validation stricte de l'URL Discord, filtre de source optionnel (`Toutes`, `Chaînes principales uniquement`, `Radar uniquement`) et routage par tags/catégories (ex. `SOT` pour séparer `#giveaways-sot` de `#giveaways-general`).
+  - Abonnement fin sur **10 types d'événements** (`giveaway_detected`, `drop_claimed`, `bonus_chest_claimed`, `watch_streak`, `raid_joined`, `moment_claimed`, `channel_online`, `channel_offline`, `chat_mention`, `system_alert`), chacun avec sa propre configuration de ping (`Aucun`, `@here`, `@everyone`, IDs de rôles formatés auto en `<@&ROLE_ID>` ou `<@USER_ID>` placés hors embed dans `content` avec `allowed_mentions`).
+  - Dispatcher asynchrone 100 % Rust (`discord_webhook.rs` sur `tokio::sync::mpsc`) actif même fenêtre fermée dans le System Tray, avec espacement minimal de 500 ms par webhook, anti-doublon 30 s, gestion automatique HTTP `429 Too Many Requests` (`retry_after`), embeds traduits EN/FR avec couleurs par catégorie et timestamps dynamiques `<t:UNIX:R>`, plus bouton **Tester** avec retour HTTP exact.
+  - **Détection des mentions `@pseudo` en mot entier** dans le chat des chaînes principales pour être alerté lorsqu'un streamer ou un bot annonce ton pseudo comme gagnant (`chat_mention`).
+  - Section dédiée **Webhooks Discord** et modale d'édition complète dans les **Paramètres** (URL masquée avec bouton afficher/masquer, badges d'événements/pings, info-bulle ID de rôle, boutons Tester/Modifier/Supprimer).
+
 ## [1.3.0] - 2026-12-07
 
 ### Ajouts

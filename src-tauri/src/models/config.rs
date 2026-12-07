@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub giveaways: GiveawayConfig,
     pub channels: Vec<ChannelConfig>,
     pub radar: RadarConfig,
+    pub discord_webhooks: Vec<DiscordWebhookConfig>,
 }
 
 impl Default for AppConfig {
@@ -22,6 +23,7 @@ impl Default for AppConfig {
             giveaways: GiveawayConfig::default(),
             channels: Vec::new(),
             radar: RadarConfig::default(),
+            discord_webhooks: Vec::new(),
         }
     }
 }
@@ -327,4 +329,57 @@ fn default_radar_category_limit() -> usize {
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookEventType {
+    GiveawayDetected,
+    DropClaimed,
+    BonusChestClaimed,
+    WatchStreak,
+    RaidJoined,
+    MomentClaimed,
+    ChannelOnline,
+    ChannelOffline,
+    ChatMention,
+    SystemAlert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookSourceFilter {
+    All,
+    MainChannelsOnly,
+    RadarOnly,
+}
+
+impl Default for WebhookSourceFilter {
+    fn default() -> Self {
+        Self::All
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookEventRule {
+    pub event_type: WebhookEventType,
+    #[serde(default)]
+    pub mention_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscordWebhookConfig {
+    pub id: String,
+    pub name: String,
+    pub webhook_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub custom_username: Option<String>,
+    #[serde(default)]
+    pub events: Vec<WebhookEventRule>,
+    #[serde(default)]
+    pub source_filter: WebhookSourceFilter,
+    #[serde(default)]
+    pub tag_filters: Vec<String>,
 }

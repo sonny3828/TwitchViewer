@@ -3,12 +3,16 @@
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
+  import DiscordWebhookModal from "./DiscordWebhookModal.svelte";
   import type {
+    DiscordWebhookConfig,
     GiveawayConfig,
     LanguageSetting,
     SystemConfig,
     WatchingConfig,
+    WebhookEventType,
   } from "../lib/types";
+  import type { TranslationKey } from "../i18n/en";
 
   const snapshot = $derived(appStore.snapshot);
 
@@ -20,6 +24,65 @@
   let simCommand = $state("!giveaway");
   let simulating = $state(false);
   let checkingUpdates = $state(false);
+
+  // Discord Webhooks UI state
+  let showWebhookModal = $state(false);
+  let editingWebhook = $state<DiscordWebhookConfig | null>(null);
+  let revealedWebhookIds = $state<Record<string, boolean>>({});
+  let testingWebhookId = $state<string | null>(null);
+  let webhookTestResult = $state<Record<string, { ok: boolean; msg: string }>>(
+    {},
+  );
+
+  function maskWebhookUrl(url: string): string {
+    const idx = url.indexOf("/webhooks/");
+    if (idx === -1) return "••••••••";
+    const prefix = url.slice(0, idx + "/webhooks/".length);
+    const rest = url.slice(idx + "/webhooks/".length);
+    const id = rest.split("/")[0] ?? "";
+    return `${prefix}${id.slice(0, 6)}…/••••••••`;
+  }
+
+  function eventLabelKey(ev: WebhookEventType): TranslationKey {
+    return `discord.ev.${ev}` as TranslationKey;
+  }
+
+  async function toggleWebhook(wh: DiscordWebhookConfig) {
+    try {
+      await api.toggleDiscordWebhook(wh.id, !wh.enabled);
+      await appStore.refresh();
+    } catch (e) {
+      appStore.setError(e);
+    }
+  }
+
+  async function removeWebhook(wh: DiscordWebhookConfig) {
+    try {
+      await api.removeDiscordWebhook(wh.id);
+      await appStore.refresh();
+      appStore.notify(t("discord.toast.removed"));
+    } catch (e) {
+      appStore.setError(e);
+    }
+  }
+
+  async function testWebhookCard(wh: DiscordWebhookConfig) {
+    testingWebhookId = wh.id;
+    try {
+      const res = await api.testDiscordWebhook(wh);
+      webhookTestResult = {
+        ...webhookTestResult,
+        [wh.id]: { ok: true, msg: res.message },
+      };
+    } catch (e) {
+      webhookTestResult = {
+        ...webhookTestResult,
+        [wh.id]: { ok: false, msg: String(e) },
+      };
+    } finally {
+      testingWebhookId = null;
+    }
+  }
 
   const updater = $derived(appStore.updater);
 
@@ -716,7 +779,122 @@
       </div>
     </div>
 
-    <!-- 4. Updates & Version -->
+    <!-- 4. Multi-Channel Discord Webhooks -->
+    <div class="card">
+      <div class="card-head-row">
+        <div>
+          <h2>{t("discord.section.title")}</h2>
+          <p class="sub">{t("discord.section.desc")}</p>
+        </div>
+        <button
+          class="primary small"
+          onclick={() => {
+            editingWebhook = null;
+            showWebhookModal = true;
+          }}
+        >
+          + {t("discord.btn.add")}
+        </button>
+      </div>
+
+      {#if snapshot.config.discord_webhooks.length === 0}
+        <p class="sub">{t("discord.section.empty")}</p>
+      {:else}
+        <div class="webhook-list">
+          {#each snapshot.config.discord_webhooks as wh (wh.id)}
+            {@const revealed = Boolean(revealedWebhookIds[wh.id])}
+            {@const feedback = webhookTestResult[wh.id]}
+            <div class="webhook-card" class:disabled={!wh.enabled}>
+              <div class="wh-top">
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={wh.enabled}
+                    onchange={() => toggleWebhook(wh)}
+                  />
+                  <strong>{wh.name}</strong>
+                </label>
+
+                <span class="wh-url" title={revealed ? wh.webhook_url : ""}>
+                  {revealed ? wh.webhook_url : maskWebhookUrl(wh.webhook_url)}
+                </span>
+
+                <button
+                  class="small"
+                  onclick={() =>
+                    (revealedWebhookIds = {
+                      ...revealedWebhookIds,
+                      [wh.id]: !revealed,
+                    })}
+                >
+                  {revealed ? t("discord.btn.hide_url") : t("discord.btn.show_url")}
+                </button>
+
+                <div class="wh-actions">
+                  <button
+                    class="small"
+                    disabled={testingWebhookId === wh.id}
+                    onclick={() => testWebhookCard(wh)}
+                  >
+                    {testingWebhookId === wh.id
+                      ? t("discord.btn.testing")
+                      : t("discord.btn.test")}
+                  </button>
+                  <button
+                    class="small"
+                    onclick={() => {
+                      editingWebhook = wh;
+                      showWebhookModal = true;
+                    }}
+                  >
+                    {t("radar.cat.edit")}
+                  </button>
+                  <button
+                    class="small danger"
+                    onclick={() => removeWebhook(wh)}
+                  >
+                    {t("radar.cat.remove")}
+                  </button>
+                </div>
+              </div>
+
+              <div class="wh-badges">
+                {#each wh.events as rule (rule.event_type)}
+                  <span class="ev-pill">
+                    {t(eventLabelKey(rule.event_type))}
+                    {#if rule.mention_target}
+                      <span class="ping-dot" title={rule.mention_target}>🔔</span>
+                    {/if}
+                  </span>
+                {/each}
+                {#if wh.source_filter !== "all"}
+                  <span class="filter-pill">
+                    {wh.source_filter === "radar_only"
+                      ? t("discord.source.radar")
+                      : t("discord.source.main")}
+                  </span>
+                {/if}
+                {#each wh.tag_filters as tg (tg)}
+                  <span class="filter-pill">#{tg}</span>
+                {/each}
+              </div>
+
+              {#if feedback}
+                <div
+                  class="wh-feedback"
+                  class:ok={feedback.ok}
+                  class:err={!feedback.ok}
+                >
+                  {feedback.msg}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <!-- 5. Updates & Version -->
     <div class="card">
       <h2>{t("settings.updates.title")}</h2>
       <div class="version-summary">
@@ -760,7 +938,7 @@
       </div>
     </div>
 
-    <!-- 5. JSON Configuration -->
+    <!-- 6. JSON Configuration -->
     <div class="card">
       <h2>{t("settings.json.title")}</h2>
       <p class="sub">{t("settings.json.desc")}</p>
@@ -770,6 +948,14 @@
       </div>
     </div>
   </section>
+{/if}
+
+{#if showWebhookModal}
+  <DiscordWebhookModal
+    initial={editingWebhook}
+    onClose={() => (showWebhookModal = false)}
+    onSaved={() => appStore.refresh()}
+  />
 {/if}
 
 <style>
@@ -951,5 +1137,103 @@
     border: 1px solid rgba(145, 71, 255, 0.5);
     border-radius: 999px;
     padding: 1px 8px;
+  }
+
+  .card-head-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .webhook-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .webhook-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .webhook-card.disabled {
+    opacity: 0.6;
+  }
+
+  .wh-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .wh-url {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wh-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 6px;
+  }
+
+  .wh-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .ev-pill {
+    font-size: 11px;
+    background: rgba(145, 71, 255, 0.16);
+    border: 1px solid rgba(145, 71, 255, 0.4);
+    color: #e9d5ff;
+    border-radius: 4px;
+    padding: 1px 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .ping-dot {
+    font-size: 10px;
+  }
+
+  .filter-pill {
+    font-size: 11px;
+    background: rgba(59, 130, 246, 0.15);
+    border: 1px solid rgba(59, 130, 246, 0.4);
+    color: #93c5fd;
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+
+  .wh-feedback {
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 5px;
+  }
+
+  .wh-feedback.ok {
+    background: rgba(16, 185, 129, 0.14);
+    color: #86efac;
+  }
+
+  .wh-feedback.err {
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
   }
 </style>

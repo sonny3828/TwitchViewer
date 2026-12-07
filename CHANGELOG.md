@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Multi-Channel Discord Webhooks with Role Pings & Rich Embeds**:
+  - Persistent `discord_webhooks` configuration supporting unlimited Discord webhooks with custom bot display name, per-webhook ON/OFF toggle, strict Discord URL validation, optional source filter (`All`, `Main channels only`, `Radar only`), and optional tag/category routing filters (e.g. `SOT` to separate `#giveaways-sot` from `#giveaways-general`).
+  - Full event routing across **10 alert types** (`giveaway_detected`, `drop_claimed`, `bonus_chest_claimed`, `watch_streak`, `raid_joined`, `moment_claimed`, `channel_online`, `channel_offline`, `chat_mention`, `system_alert`), each with its own configurable ping (`None`, `@here`, `@everyone`, auto-formatted `<@&ROLE_ID>`, or `<@USER_ID>` placed outside the embed with `allowed_mentions`).
+  - Dedicated pure-Rust async `tokio::sync::mpsc` dispatcher (`discord_webhook.rs`) active even when WebView2 is closed in the System Tray, with 500 ms per-webhook spacing, 30 s anti-duplicate cooldown, automatic HTTP `429 Too Many Requests` (`retry_after`) backoff, rich EN/FR localized embeds with color-coded sidebars and dynamic `<t:UNIX:R>` timestamps, and a 1-click **Test** command returning exact HTTP status.
+  - **Whole-word `@username` chat mention detector** on authenticated main channels to alert when a streamer or giveaway bot announces your username in chat (`chat_mention`).
+  - Clean **Discord Webhooks** management section and editor modal inside **Settings** (masked URLs with show/hide toggle, event & ping badges, Role ID helper tooltip, inline Test/Edit/Delete controls).
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

@@ -10,9 +10,10 @@ use chrono::Utc;
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
 
+use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
 use crate::engine::giveaway::GiveawayDetector;
 use crate::i18n;
-use crate::models::config::{RadarCategoryConfig, RadarConfig};
+use crate::models::config::{RadarCategoryConfig, RadarConfig, WebhookEventType};
 use crate::models::events::{
     LogAddedPayload, RadarAlertPayload, EVENT_LOG_ADDED, EVENT_RADAR_ALERT, EVENT_RADAR_UPDATED,
     EVENT_STATE_CHANGED,
@@ -497,7 +498,7 @@ async fn handle_anon_irc_event(
                 return;
             };
 
-            let (source_label, stream_title, viewer_count) = {
+            let (source_label, source_tags, stream_title, game_name, viewer_count) = {
                 let live_map = state.radar_live_channels.read().await;
                 if let Some(info) = live_map.get(&trig.channel_login) {
                     let src = if info.source_labels.is_empty() {
@@ -505,9 +506,15 @@ async fn handle_anon_irc_event(
                     } else {
                         info.source_labels.join(" · ")
                     };
-                    (src, info.title.clone(), info.viewer_count)
+                    (
+                        src,
+                        info.source_labels.clone(),
+                        info.title.clone(),
+                        info.game_name.clone(),
+                        info.viewer_count,
+                    )
                 } else {
-                    ("Radar".to_string(), None, None)
+                    ("Radar".to_string(), Vec::new(), None, None, None)
                 }
             };
 
@@ -550,6 +557,20 @@ async fn handle_anon_irc_event(
             emit_if_window_open(app, EVENT_RADAR_ALERT, RadarAlertPayload { alert });
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: log_entry });
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+            let mut d_ev = DiscordDispatchEvent::new(
+                WebhookEventType::GiveawayDetected,
+                DiscordEventSource::Radar,
+            );
+            d_ev.channel_login = Some(trig.channel_login.clone());
+            d_ev.source_tags = source_tags;
+            d_ev.command = Some(trig.command.clone());
+            d_ev.confidence = Some(trig.confidence);
+            d_ev.unique_users = Some(trig.unique_users);
+            d_ev.stream_title = stream_title.clone();
+            d_ev.game_name = game_name;
+            d_ev.viewer_count = viewer_count;
+            state.dispatch_discord(d_ev);
 
             if radar_notifs {
                 let url = format!("https://twitch.tv/{}", trig.channel_login);

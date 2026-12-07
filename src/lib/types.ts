@@ -214,6 +214,44 @@ export interface ChannelConfig {
   watch_goal: WatchGoalConfig | null;
 }
 
+export type WebhookEventType =
+  | "giveaway_detected"
+  | "drop_claimed"
+  | "bonus_chest_claimed"
+  | "watch_streak"
+  | "raid_joined"
+  | "moment_claimed"
+  | "channel_online"
+  | "channel_offline"
+  | "chat_mention"
+  | "system_alert";
+
+export type WebhookSourceFilter =
+  | "all"
+  | "main_channels_only"
+  | "radar_only";
+
+export interface WebhookEventRule {
+  event_type: WebhookEventType;
+  mention_target: string | null;
+}
+
+export interface DiscordWebhookConfig {
+  id: string;
+  name: string;
+  webhook_url: string;
+  enabled: boolean;
+  custom_username: string | null;
+  events: WebhookEventRule[];
+  source_filter: WebhookSourceFilter;
+  tag_filters: string[];
+}
+
+export interface DiscordTestResult {
+  status_code: number;
+  message: string;
+}
+
 export interface AppConfig {
   schema_version: number;
   system: SystemConfig;
@@ -221,6 +259,7 @@ export interface AppConfig {
   giveaways: GiveawayConfig;
   channels: ChannelConfig[];
   radar: RadarConfig;
+  discord_webhooks: DiscordWebhookConfig[];
 }
 
 export interface AuthSummary {

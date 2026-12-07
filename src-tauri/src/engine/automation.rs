@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
 
+use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
 use crate::i18n;
+use crate::models::config::WebhookEventType;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, ClaimedDropRecord, LogCategory, LogEntry};
 use crate::storage::secrets::StoredSession;
@@ -80,6 +82,15 @@ pub async fn claim_bonus_chest_if_enabled(
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+
+            let mut ev = DiscordDispatchEvent::new(
+                WebhookEventType::BonusChestClaimed,
+                DiscordEventSource::MainChannel,
+            );
+            ev.channel_login = Some(channel_login.clone());
+            ev.amount_label = Some("+50 pts".to_string());
+            ev.balance = new_balance;
+            state.dispatch_discord(ev);
         }
         Err(err) => {
             tracing::warn!("Bonus chest claim failed for {channel_login}: {err}");
@@ -170,6 +181,16 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
                 emit_if_window_open(app, EVENT_STATE_CHANGED, ());
 
+                let mut d_ev = DiscordDispatchEvent::new(
+                    WebhookEventType::DropClaimed,
+                    DiscordEventSource::MainChannel,
+                );
+                d_ev.amount_label = Some(drop.benefit_name.clone());
+                d_ev.game_name = Some(drop.game_name.clone());
+                d_ev.description = Some(drop.campaign_name.clone());
+                d_ev.url_override = Some("https://www.twitch.tv/drops/inventory".to_string());
+                state.dispatch_discord(d_ev);
+
                 let notify_enabled = state.config.read().await.giveaways.windows_notifications;
                 if notify_enabled {
                     let _ = send_clickable_url_toast(
@@ -254,6 +275,15 @@ pub async fn handle_raid_if_enabled(
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+            let mut d_ev = DiscordDispatchEvent::new(
+                WebhookEventType::RaidJoined,
+                DiscordEventSource::MainChannel,
+            );
+            d_ev.channel_login = Some(target_display.to_string());
+            d_ev.source_channel_login = Some(source_login.clone());
+            d_ev.amount_label = Some("+250 pts".to_string());
+            state.dispatch_discord(d_ev);
         }
         Err(err) => {
             tracing::warn!(
@@ -311,5 +341,12 @@ pub async fn handle_moment_if_enabled(
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+
+        let mut d_ev = DiscordDispatchEvent::new(
+            WebhookEventType::MomentClaimed,
+            DiscordEventSource::MainChannel,
+        );
+        d_ev.channel_login = Some(channel_login);
+        state.dispatch_discord(d_ev);
     }
 }

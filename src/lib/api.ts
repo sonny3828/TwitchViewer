@@ -6,6 +6,8 @@ import type {
   ChannelConfig,
   DeviceCodeStart,
   DevicePollResult,
+  DiscordTestResult,
+  DiscordWebhookConfig,
   GiveawayConfig,
   LanguageSetting,
   LogEntry,
@@ -153,4 +155,14 @@ export const api = {
   acknowledgeWhatsNew: () => invoke<void>("acknowledge_whats_new"),
   getCurrentPatchNotes: () =>
     invoke<PatchNotesPayload>("get_current_patch_notes"),
+
+  // Multi-Channel Discord Webhooks
+  upsertDiscordWebhook: (webhook: DiscordWebhookConfig) =>
+    invoke<DiscordWebhookConfig>("upsert_discord_webhook", { webhook }),
+  removeDiscordWebhook: (webhookId: string) =>
+    invoke<void>("remove_discord_webhook", { webhookId }),
+  toggleDiscordWebhook: (webhookId: string, enabled: boolean) =>
+    invoke<void>("toggle_discord_webhook", { webhookId, enabled }),
+  testDiscordWebhook: (webhook: DiscordWebhookConfig) =>
+    invoke<DiscordTestResult>("test_discord_webhook", { webhook }),
 };

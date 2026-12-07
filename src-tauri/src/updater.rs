@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
+use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
 use crate::error::{AppError, AppResult};
 use crate::i18n;
+use crate::models::config::WebhookEventType;
 use crate::models::events::{
     LogAddedPayload, UpdateAvailablePayload, UpdateProgressPayload, EVENT_LOG_ADDED,
     EVENT_STATE_CHANGED, EVENT_UPDATE_AVAILABLE, EVENT_UPDATE_PROGRESS,
@@ -415,6 +417,25 @@ pub async fn check_for_updates_internal(
             Some(&info.release_url),
             Some(i18n::toast_open_release(lang)),
         );
+    }
+
+    if is_newly_discovered {
+        let mut d_ev = DiscordDispatchEvent::new(
+            WebhookEventType::SystemAlert,
+            DiscordEventSource::System,
+        );
+        d_ev.title_override = Some(i18n::toast_update_title(
+            lang,
+            &info.latest_version,
+            info.mandatory,
+        ));
+        d_ev.description = Some(i18n::toast_update_body(
+            lang,
+            info.versions_behind,
+            info.mandatory,
+        ));
+        d_ev.url_override = Some(info.release_url.clone());
+        state.dispatch_discord(d_ev);
     }
 
     Ok(Some(info))

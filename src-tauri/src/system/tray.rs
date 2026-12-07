@@ -67,6 +67,7 @@ pub fn init_tray(
                                 message: i18n::log_paused_from_tray(lang, next),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
+                                is_debug: false,
                             })
                             .await;
 

@@ -326,6 +326,19 @@
         />
         <span>{t("settings.system.close_tray")}</span>
       </label>
+
+      <div class="debug-toggle-block">
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={Boolean(snapshot.config.system.debug_mode)}
+            onchange={(e) =>
+              patchSystem({ debug_mode: e.currentTarget.checked })}
+          />
+          <span>{t("settings.system.debug_mode")}</span>
+        </label>
+        <p class="sub debug-desc">{t("settings.system.debug_mode_desc")}</p>
+      </div>
     </div>
 
     <!-- 2. 2-Tier Architecture -->
@@ -1033,6 +1046,19 @@
     gap: 8px;
     cursor: pointer;
     font-size: 13px;
+  }
+
+  .debug-toggle-block {
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .debug-desc {
+    padding-left: 22px;
   }
 
   .toggle-grid {

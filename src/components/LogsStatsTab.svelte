@@ -12,6 +12,7 @@
   });
 
   const snapshot = $derived(appStore.snapshot);
+  const debugMode = $derived(Boolean(snapshot?.config.system.debug_mode));
   const todayKey = new Date().toISOString().slice(0, 10);
 
   const todayStats = $derived(
@@ -37,10 +38,11 @@
 
   const filteredLogs = $derived.by(() => {
     const logs = snapshot?.logs ?? [];
+    const visibleLogs = debugMode ? logs : logs.filter((l) => !l.is_debug);
     const list =
       categoryFilter === "all"
-        ? logs
-        : logs.filter((l) => l.category === categoryFilter);
+        ? visibleLogs
+        : visibleLogs.filter((l) => l.category === categoryFilter);
     return [...list].reverse();
   });
 
@@ -131,7 +133,12 @@
 
   <div class="logs-panel">
     <div class="logs-header">
-      <h2>{t("logs.title", { count: filteredLogs.length })}</h2>
+      <div class="logs-title-group">
+        <h2>{t("logs.title", { count: filteredLogs.length })}</h2>
+        {#if debugMode}
+          <span class="debug-active-pill">{t("logs.debug_active_pill")}</span>
+        {/if}
+      </div>
       <div class="filter-bar">
         <button class:active={categoryFilter === "all"} onclick={() => (categoryFilter = "all")}>
           {t("logs.filter.all")}
@@ -162,11 +169,18 @@
         <p class="empty-log">{t("logs.empty")}</p>
       {:else}
         {#each filteredLogs as log (log.id)}
-          <div class="log-row" class:is-error={log.category === "error"}>
+          <div
+            class="log-row"
+            class:is-error={log.category === "error"}
+            class:is-debug={Boolean(log.is_debug)}
+          >
             <span class="ts">
               {new Date(log.timestamp).toLocaleTimeString(i18n.localeTag)}
             </span>
             <span class="cat-badge cat-{log.category}">{catLabel(log.category)}</span>
+            {#if log.is_debug}
+              <span class="debug-badge">{t("logs.badge.debug")}</span>
+            {/if}
             <span class="msg">{log.message}</span>
 
             {#if log.category === "giveaways" && log.channel_login}
@@ -257,6 +271,25 @@
     font-size: 14px;
   }
 
+  .logs-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .debug-active-pill {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.4);
+    color: #c7d2fe;
+  }
+
   .filter-bar {
     display: flex;
     gap: 5px;
@@ -295,6 +328,24 @@
 
   .log-row.is-error {
     border-left: 3px solid var(--red);
+  }
+
+  .log-row.is-debug {
+    border-left: 2px solid rgba(129, 140, 248, 0.5);
+    opacity: 0.88;
+  }
+
+  .debug-badge {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(129, 140, 248, 0.38);
+    color: #c7d2fe;
   }
 
   .ts {

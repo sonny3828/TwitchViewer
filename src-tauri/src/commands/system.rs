@@ -114,6 +114,7 @@ pub async fn set_paused(
         message: i18n::log_paused_from_ui(lang, paused),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     state.engine_notify.notify_one();
@@ -143,6 +144,7 @@ pub async fn update_system_config(
     let resolved = Lang::resolve(system.language);
     state.set_resolved_lang(resolved);
 
+    let prev_debug = state.is_debug_mode();
     let saved_system = {
         let mut config = state.config.write().await;
         let prev_seen = config.system.last_seen_version.clone();
@@ -153,6 +155,48 @@ pub async fn update_system_config(
         state.storage.save_config(&config)?;
         config.system.clone()
     };
+
+    state.set_debug_mode(saved_system.debug_mode);
+    if saved_system.debug_mode != prev_debug {
+        let toggle_entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::System,
+            channel_login: None,
+            message: i18n::log_debug_mode_toggled(resolved, saved_system.debug_mode),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+            is_debug: false,
+        };
+        if state.push_log(toggle_entry.clone()).await {
+            emit_if_window_open(
+                &app,
+                EVENT_LOG_ADDED,
+                LogAddedPayload {
+                    entry: toggle_entry,
+                },
+            );
+        }
+
+        if saved_system.debug_mode {
+            // Reset one-shot diagnostic caches so active subsystems immediately emit fresh
+            // diagnostics on their next tick without requiring an app restart.
+            state.spade_confirmed_broadcasts.write().await.clear();
+            *state.last_drops_sync_diag.write().await = None;
+            state.last_drops_session_diag.write().await.clear();
+            state.irc_keepalive_logged.store(false, Ordering::Relaxed);
+            state.irc_chatters_verified_channels.write().await.clear();
+            for hls_sess in state.hls_sessions.write().await.values_mut() {
+                hls_sess.confirmed_logged = false;
+            }
+            if let Some(sess) = state.session.read().await.clone() {
+                let app_clone = app.clone();
+                tokio::spawn(async move {
+                    crate::commands::auth::log_oauth_validation_diagnostic(&app_clone, &sess).await;
+                });
+            }
+        }
+    }
 
     let paused = state.paused.load(Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
@@ -195,6 +239,7 @@ pub async fn send_test_giveaway_notification(
         message: i18n::log_test_toast(lang, &clean_channel, &command, unique_users),
         giveaway_command: Some(command),
         giveaway_auto_sent: Some(auto_sent),
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -267,6 +312,7 @@ pub async fn simulate_giveaway_detection(
         ),
         giveaway_command: Some(trig.command.clone()),
         giveaway_auto_sent: Some(g_cfg.auto_send_global),
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -338,6 +384,7 @@ pub async fn import_config_json(
 
     let resolved = Lang::resolve(imported.system.language);
     state.set_resolved_lang(resolved);
+    state.set_debug_mode(imported.system.debug_mode);
 
     {
         let mut config = state.config.write().await;

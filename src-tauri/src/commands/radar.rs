@@ -72,6 +72,7 @@ pub async fn set_radar_enabled(
         message: i18n::log_radar_toggled(lang, enabled),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     state.radar_notify.notify_one();
@@ -183,6 +184,7 @@ pub async fn import_radar_channels(
         ),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     state.radar_notify.notify_one();
@@ -468,6 +470,7 @@ pub async fn ignore_radar_word(
         message: i18n::log_radar_word_ignored(lang, &clean),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
 

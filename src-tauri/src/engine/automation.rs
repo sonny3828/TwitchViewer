@@ -78,6 +78,7 @@ pub async fn claim_bonus_chest_if_enabled(
                 message: i18n::log_bonus_claimed(lang, &channel_login),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -102,6 +103,7 @@ pub async fn claim_bonus_chest_if_enabled(
                 message: i18n::log_bonus_failed(lang, &channel_login, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -185,6 +187,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                     message: msg.clone(),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -222,6 +225,7 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                     message: i18n::log_drop_claim_failed(lang, &drop.benefit_name, &err.to_string()),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -294,6 +298,7 @@ pub async fn handle_raid_if_enabled(
                 message: i18n::log_raid_joined(lang, &source_login, target_display),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -324,6 +329,7 @@ pub async fn handle_raid_if_enabled(
                 ),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -360,6 +366,7 @@ pub async fn handle_moment_if_enabled(
             message: i18n::log_moment_claimed(lang, &channel_login),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: false,
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });

@@ -51,6 +51,9 @@ pub struct SystemConfig {
     pub language: LanguageSetting,
     /// Last application version whose Patch Notes modal was acknowledged by the user.
     pub last_seen_version: Option<String>,
+    /// When enabled, emits detailed technical diagnostic logs (Spade, HLS, Hermes, Auth, IRC)
+    /// into the real-time Activity Log. Disabled by default.
+    pub debug_mode: bool,
 }
 
 impl Default for SystemConfig {
@@ -61,6 +64,7 @@ impl Default for SystemConfig {
             close_to_tray: true,
             language: LanguageSetting::Auto,
             last_seen_version: None,
+            debug_mode: false,
         }
     }
 }

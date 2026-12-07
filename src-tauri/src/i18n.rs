@@ -1000,6 +1000,15 @@ pub fn sim_triggered_ok(lang: Lang, cmd: &str, users: usize, channel: &str) -> S
     }
 }
 
+pub fn log_debug_mode_toggled(lang: Lang, enabled: bool) -> String {
+    match (lang, enabled) {
+        (Lang::En, true) => "[System] Debug Mode enabled — detailed technical logs (Spade, HLS, Hermes, Auth, IRC) are now active.".to_string(),
+        (Lang::En, false) => "[System] Debug Mode disabled — Activity Log returned to normal mode.".to_string(),
+        (Lang::Fr, true) => "[Système] Mode débogage activé — les logs techniques détaillés (Spade, HLS, Hermes, Auth, IRC) sont désormais actifs.".to_string(),
+        (Lang::Fr, false) => "[Système] Mode débogage désactivé — le journal d'activité est revenu en mode normal.".to_string(),
+    }
+}
+
 // ---------- IRC NOTICE descriptions ----------
 
 pub fn describe_irc_notice(lang: Lang, msg_id: Option<&str>, fallback_msg: &str) -> String {

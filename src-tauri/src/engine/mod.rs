@@ -196,6 +196,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                         message: i18n::log_gql_http200_error(lang, &op_name, &detail),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     };
                     if state.push_log(entry.clone()).await {
                         emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -280,6 +281,7 @@ async fn run_batched_gql_sync(
                             },
                             giveaway_command: None,
                             giveaway_auto_sent: None,
+                            is_debug: false,
                         });
                         let mut d_ev = DiscordDispatchEvent::new(
                             if snap.is_live {
@@ -347,6 +349,7 @@ async fn run_batched_gql_sync(
                                     message: i18n::log_points_gql_delta(lang, &snap.login, delta, bal),
                                     giveaway_command: None,
                                     giveaway_auto_sent: None,
+                                    is_debug: false,
                                 });
                             }
                         }
@@ -397,6 +400,7 @@ async fn run_batched_gql_sync(
                 message: i18n::log_gql_sync_error(lang, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -475,6 +479,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                 message: i18n::log_drops_gql_error(lang, "Inventory", &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             });
             Vec::new()
         }
@@ -497,6 +502,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                     ),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 });
                 (Vec::new(), Vec::new())
             }
@@ -551,6 +557,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                     ),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 });
                 (Vec::new(), Vec::new(), HashMap::new())
             }
@@ -637,6 +644,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                     message: i18n::log_drops_account_not_connected(lang, camp_name, link_url),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 });
             }
         }
@@ -753,28 +761,31 @@ async fn refresh_drops_and_autoclaim_with_force(
             dashboard_campaigns_count,
             &watched_summary,
         );
-        let should_log = {
-            let mut last_diag = state.last_drops_sync_diag.write().await;
-            let changed = last_diag.as_deref() != Some(diag_msg.as_str());
-            if force || changed {
-                *last_diag = Some(diag_msg.clone());
-                true
-            } else {
-                false
-            }
-        };
-        if should_log {
-            let entry = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::Drops,
-                channel_login: None,
-                message: diag_msg,
-                giveaway_command: None,
-                giveaway_auto_sent: None,
+        if state.is_debug_mode() {
+            let should_log = {
+                let mut last_diag = state.last_drops_sync_diag.write().await;
+                let changed = last_diag.as_deref() != Some(diag_msg.as_str());
+                if force || changed {
+                    *last_diag = Some(diag_msg.clone());
+                    true
+                } else {
+                    false
+                }
             };
-            if state.push_log(entry.clone()).await {
-                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            if should_log {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: None,
+                    message: diag_msg,
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: true,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
             }
         }
     }
@@ -821,6 +832,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                             ),
                             giveaway_command: None,
                             giveaway_auto_sent: None,
+                            is_debug: false,
                         });
                     }
                 }
@@ -898,6 +910,7 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
                                         message: i18n::log_points_gql_delta(lang, &login, delta, bal),
                                         giveaway_command: None,
                                         giveaway_auto_sent: None,
+                                        is_debug: false,
                                     });
                                 }
                             }
@@ -943,6 +956,7 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
                 message: i18n::log_bonus_poll_error(lang, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1069,6 +1083,7 @@ async fn ensure_hls_session_for_slot(
                     ),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 if state.push_log(warn_entry.clone()).await {
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: warn_entry });
@@ -1078,28 +1093,31 @@ async fn ensure_hls_session_for_slot(
             // Immediately validate the video edge with zero-bandwidth HEAD requests across all playlist chunks
             match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
                 Ok(report) => {
-                    hls_sess.confirmed_logged = true;
                     hls_sess.last_segment_head_at = Some(Instant::now());
-                    let entry = LogEntry {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp: Utc::now(),
-                        category: LogCategory::Drops,
-                        channel_login: Some(login.to_string()),
-                        message: i18n::log_hls_stream_validated(
-                            lang,
-                            login,
-                            &hls_sess.quality,
-                            &hls_sess.client_id_used,
-                            hls_sess.user_id_authenticated,
-                            report.chunks_checked,
-                            &hls_sess.play_session_id,
-                            report.status_code,
-                        ),
-                        giveaway_command: None,
-                        giveaway_auto_sent: None,
-                    };
-                    if state.push_log(entry.clone()).await {
-                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    if state.is_debug_mode() {
+                        hls_sess.confirmed_logged = true;
+                        let entry = LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: Some(login.to_string()),
+                            message: i18n::log_hls_stream_validated(
+                                lang,
+                                login,
+                                &hls_sess.quality,
+                                &hls_sess.client_id_used,
+                                hls_sess.user_id_authenticated,
+                                report.chunks_checked,
+                                &hls_sess.play_session_id,
+                                report.status_code,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: true,
+                        };
+                        if state.push_log(entry.clone()).await {
+                            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                        }
                     }
                 }
                 Err(err) => {
@@ -1111,6 +1129,7 @@ async fn ensure_hls_session_for_slot(
                         message: i18n::log_hls_error(lang, login, &err.to_string()),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     };
                     if state.push_log(entry.clone()).await {
                         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1135,6 +1154,7 @@ async fn ensure_hls_session_for_slot(
                 message: i18n::log_hls_error(lang, login, &err_str),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             if state.push_log(entry.clone()).await {
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1200,8 +1220,10 @@ pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
 
     match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
         Ok(report) => {
-            let first_confirm = !hls_sess.confirmed_logged;
-            hls_sess.confirmed_logged = true;
+            let first_confirm = !hls_sess.confirmed_logged && state.is_debug_mode();
+            if first_confirm {
+                hls_sess.confirmed_logged = true;
+            }
             hls_sess.last_segment_head_at = Some(Instant::now());
             state
                 .hls_sessions
@@ -1227,6 +1249,7 @@ pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
                     ),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: true,
                 };
                 if state.push_log(entry.clone()).await {
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1257,6 +1280,7 @@ pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
                 message: i18n::log_hls_error(lang, &login, &err.to_string()),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             if state.push_log(entry.clone()).await {
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1320,39 +1344,42 @@ pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: b
                 }
             }
 
-            let diag_key = format!(
-                "active::{}::{}/{}",
-                curr.drop_id, curr.current_minutes_watched, curr.required_minutes_watched
-            );
-            let should_log = {
-                let mut map = state.last_drops_session_diag.write().await;
-                let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
-                if force_log || changed {
-                    map.insert(channel_id.clone(), diag_key);
-                    true
-                } else {
-                    false
-                }
-            };
-            if should_log {
-                let entry = LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::Drops,
-                    channel_login: Some(login.clone()),
-                    message: i18n::log_drops_current_session_active(
-                        lang,
-                        &login,
-                        &curr.drop_id,
-                        curr.current_minutes_watched,
-                        curr.required_minutes_watched,
-                        curr.game_name.as_deref(),
-                    ),
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
+            if state.is_debug_mode() {
+                let diag_key = format!(
+                    "active::{}::{}/{}",
+                    curr.drop_id, curr.current_minutes_watched, curr.required_minutes_watched
+                );
+                let should_log = {
+                    let mut map = state.last_drops_session_diag.write().await;
+                    let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
+                    if force_log || changed {
+                        map.insert(channel_id.clone(), diag_key);
+                        true
+                    } else {
+                        false
+                    }
                 };
-                if state.push_log(entry.clone()).await {
-                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                if should_log {
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(login.clone()),
+                        message: i18n::log_drops_current_session_active(
+                            lang,
+                            &login,
+                            &curr.drop_id,
+                            curr.current_minutes_watched,
+                            curr.required_minutes_watched,
+                            curr.game_name.as_deref(),
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                        is_debug: true,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
                 }
             }
 
@@ -1362,33 +1389,36 @@ pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: b
             need_claim_refresh
         }
         Ok(None) => {
-            let camp_label = campaign_name.as_deref().unwrap_or("Twitch Drops");
-            let is_tv = session.client_id == CLIENT_ID_DEVICE_TV;
-            let diag_key = format!("null::{camp_label}::{is_tv}");
-            let should_log = {
-                let mut map = state.last_drops_session_diag.write().await;
-                let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
-                if force_log || changed {
-                    map.insert(channel_id.clone(), diag_key);
-                    true
-                } else {
-                    false
-                }
-            };
-            if should_log {
-                let entry = LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::Drops,
-                    channel_login: Some(login.clone()),
-                    message: i18n::log_drops_current_session_null(
-                        lang, &login, camp_label, is_tv,
-                    ),
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
+            if state.is_debug_mode() {
+                let camp_label = campaign_name.as_deref().unwrap_or("Twitch Drops");
+                let is_tv = session.client_id == CLIENT_ID_DEVICE_TV;
+                let diag_key = format!("null::{camp_label}::{is_tv}");
+                let should_log = {
+                    let mut map = state.last_drops_session_diag.write().await;
+                    let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
+                    if force_log || changed {
+                        map.insert(channel_id.clone(), diag_key);
+                        true
+                    } else {
+                        false
+                    }
                 };
-                if state.push_log(entry.clone()).await {
-                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                if should_log {
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(login.clone()),
+                        message: i18n::log_drops_current_session_null(
+                            lang, &login, camp_label, is_tv,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                        is_debug: true,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
                 }
             }
             false
@@ -1407,6 +1437,7 @@ pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: b
                 ),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             if state.push_log(entry.clone()).await {
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1668,55 +1699,61 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                     }
                     seen.insert(confirm_key)
                 };
-                let msg = if is_new_state {
-                    i18n::log_spade_detailed(
-                        lang,
-                        target.slot_num,
-                        &target.login,
-                        &target.broadcast_id,
-                        target.game_name.as_deref(),
-                        target.game_id.as_deref(),
-                        target.drops_focus,
-                        send_res.status_code,
-                    )
-                } else {
-                    i18n::log_spade_ok(lang, &target.login, send_res.status_code)
-                };
-                let entry = LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::System,
-                    channel_login: Some(target.login.clone()),
-                    message: msg,
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
-                };
-                state.push_log(entry.clone()).await;
-                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-
-                if is_new_state {
-                    let debug_entry = LogEntry {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp: Utc::now(),
-                        category: LogCategory::Drops,
-                        channel_login: Some(target.login.clone()),
-                        message: i18n::log_spade_debug(
+                if state.is_debug_mode() {
+                    let msg = if is_new_state {
+                        i18n::log_spade_detailed(
                             lang,
                             target.slot_num,
                             &target.login,
-                            send_res.content_type,
+                            &target.broadcast_id,
+                            target.game_name.as_deref(),
+                            target.game_id.as_deref(),
+                            target.drops_focus,
                             send_res.status_code,
-                            &send_res.decoded_json,
-                        ),
+                        )
+                    } else {
+                        i18n::log_spade_ok(lang, &target.login, send_res.status_code)
+                    };
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::System,
+                        channel_login: Some(target.login.clone()),
+                        message: msg,
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: true,
                     };
-                    state.push_log(debug_entry.clone()).await;
-                    emit_if_window_open(
-                        app,
-                        EVENT_LOG_ADDED,
-                        LogAddedPayload { entry: debug_entry },
-                    );
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+
+                    if is_new_state {
+                        let debug_entry = LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: Some(target.login.clone()),
+                            message: i18n::log_spade_debug(
+                                lang,
+                                target.slot_num,
+                                &target.login,
+                                send_res.content_type,
+                                send_res.status_code,
+                                &send_res.decoded_json,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: true,
+                        };
+                        if state.push_log(debug_entry.clone()).await {
+                            emit_if_window_open(
+                                app,
+                                EVENT_LOG_ADDED,
+                                LogAddedPayload { entry: debug_entry },
+                            );
+                        }
+                    }
                 }
 
                 succeeded_channels.push((target.channel_id, target.login));
@@ -1733,6 +1770,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
                     message: i18n::log_spade_error(lang, &target.login, &err.to_string()),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1816,6 +1854,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             message: i18n::log_watch_streak_completed(lang, WATCH_STREAK_LOAN_MINUTES, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: false,
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -1847,6 +1886,7 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             message: msg.clone(),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: false,
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2059,6 +2099,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                         message: i18n::log_slot_started(lang, &rt.login),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     });
                 } else if !now_watching && was_watching {
                     if let Some(since) = rt.watching_since.take() {
@@ -2072,6 +2113,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                         message: i18n::log_slot_stopped(lang, &rt.login),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     });
                 }
 
@@ -2097,54 +2139,58 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         }
     }
 
-    // Explicitly log every Slot 1 / Slot 2 transition in the Logs tab
-    if new_slot_1 != prev_slot_1 {
-        let (msg, ch_login) = match &new_slot_1 {
-            Some(login) => {
-                let bid = login_to_broadcast
-                    .get(login)
-                    .map(String::as_str)
-                    .unwrap_or("?");
-                (
-                    i18n::log_spade_slot_active(lang, 1, login, bid),
-                    Some(login.clone()),
-                )
-            }
-            None => (i18n::log_spade_slot_freed(lang, 1), None),
-        };
-        slot_transition_logs.push(LogEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            timestamp: now,
-            category: LogCategory::System,
-            channel_login: ch_login,
-            message: msg,
-            giveaway_command: None,
-            giveaway_auto_sent: None,
-        });
-    }
-    if new_slot_2 != prev_slot_2 {
-        let (msg, ch_login) = match &new_slot_2 {
-            Some(login) => {
-                let bid = login_to_broadcast
-                    .get(login)
-                    .map(String::as_str)
-                    .unwrap_or("?");
-                (
-                    i18n::log_spade_slot_active(lang, 2, login, bid),
-                    Some(login.clone()),
-                )
-            }
-            None => (i18n::log_spade_slot_freed(lang, 2), None),
-        };
-        slot_transition_logs.push(LogEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            timestamp: now,
-            category: LogCategory::System,
-            channel_login: ch_login,
-            message: msg,
-            giveaway_command: None,
-            giveaway_auto_sent: None,
-        });
+    // Log technical Slot 1 / Slot 2 Spade broadcast_id transitions only in Debug Mode
+    if state.is_debug_mode() {
+        if new_slot_1 != prev_slot_1 {
+            let (msg, ch_login) = match &new_slot_1 {
+                Some(login) => {
+                    let bid = login_to_broadcast
+                        .get(login)
+                        .map(String::as_str)
+                        .unwrap_or("?");
+                    (
+                        i18n::log_spade_slot_active(lang, 1, login, bid),
+                        Some(login.clone()),
+                    )
+                }
+                None => (i18n::log_spade_slot_freed(lang, 1), None),
+            };
+            slot_transition_logs.push(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: now,
+                category: LogCategory::System,
+                channel_login: ch_login,
+                message: msg,
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: true,
+            });
+        }
+        if new_slot_2 != prev_slot_2 {
+            let (msg, ch_login) = match &new_slot_2 {
+                Some(login) => {
+                    let bid = login_to_broadcast
+                        .get(login)
+                        .map(String::as_str)
+                        .unwrap_or("?");
+                    (
+                        i18n::log_spade_slot_active(lang, 2, login, bid),
+                        Some(login.clone()),
+                    )
+                }
+                None => (i18n::log_spade_slot_freed(lang, 2), None),
+            };
+            slot_transition_logs.push(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: now,
+                category: LogCategory::System,
+                channel_login: ch_login,
+                message: msg,
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: true,
+            });
+        }
     }
 
     if newly_detected_drops_conflict {
@@ -2157,6 +2203,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                 message: i18n::log_drops_conflict_detected(lang, &s1, &s2),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             });
         }
     }
@@ -2170,8 +2217,9 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     }
 
     for entry in slot_transition_logs {
-        state.push_log(entry.clone()).await;
-        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        if state.push_log(entry.clone()).await {
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
     }
 
     if let Some(login) = newly_loaned_login {
@@ -2183,6 +2231,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
             message: i18n::log_watch_streak_started(lang, WATCH_STREAK_LOAN_MINUTES, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: false,
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2382,50 +2431,56 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
                     let mut seen = state.spade_confirmed_broadcasts.write().await;
                     seen.insert(confirm_key);
                 }
-                let msg = i18n::log_spade_detailed(
-                    lang,
-                    t.slot_num,
-                    &t.login,
-                    &t.broadcast_id,
-                    t.game_name.as_deref(),
-                    t.game_id.as_deref(),
-                    t.drops_focus,
-                    send_res.status_code,
-                );
-                let entry = LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::System,
-                    channel_login: Some(t.login.clone()),
-                    message: msg,
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
-                };
-                state.push_log(entry.clone()).await;
-                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-
-                let debug_entry = LogEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    category: LogCategory::Drops,
-                    channel_login: Some(t.login.clone()),
-                    message: i18n::log_spade_debug(
+                if state.is_debug_mode() {
+                    let msg = i18n::log_spade_detailed(
                         lang,
                         t.slot_num,
                         &t.login,
-                        send_res.content_type,
+                        &t.broadcast_id,
+                        t.game_name.as_deref(),
+                        t.game_id.as_deref(),
+                        t.drops_focus,
                         send_res.status_code,
-                        &send_res.decoded_json,
-                    ),
-                    giveaway_command: None,
-                    giveaway_auto_sent: None,
-                };
-                state.push_log(debug_entry.clone()).await;
-                emit_if_window_open(
-                    app,
-                    EVENT_LOG_ADDED,
-                    LogAddedPayload { entry: debug_entry },
-                );
+                    );
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::System,
+                        channel_login: Some(t.login.clone()),
+                        message: msg,
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                        is_debug: true,
+                    };
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
+
+                    let debug_entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Drops,
+                        channel_login: Some(t.login.clone()),
+                        message: i18n::log_spade_debug(
+                            lang,
+                            t.slot_num,
+                            &t.login,
+                            send_res.content_type,
+                            send_res.status_code,
+                            &send_res.decoded_json,
+                        ),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                        is_debug: true,
+                    };
+                    if state.push_log(debug_entry.clone()).await {
+                        emit_if_window_open(
+                            app,
+                            EVENT_LOG_ADDED,
+                            LogAddedPayload { entry: debug_entry },
+                        );
+                    }
+                }
             }
             Err(err) => {
                 state.spade_last_sent_at.write().await.remove(&t.channel_id);
@@ -2437,6 +2492,7 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
                     message: i18n::log_spade_error(lang, &t.login, &err.to_string()),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2453,24 +2509,29 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
         RealtimeEvent::Connected => {
             state.hermes_connected.store(true, Ordering::Relaxed);
             let is_reconnect = state.hermes_ever_connected.swap(true, Ordering::Relaxed);
-            let lang = state.lang();
-            let entry = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::System,
-                channel_login: None,
-                message: i18n::log_hermes_connected(lang, is_reconnect),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-            };
-            if state.push_log(entry.clone()).await {
-                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            if state.is_debug_mode() {
+                let lang = state.lang();
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: None,
+                    message: i18n::log_hermes_connected(lang, is_reconnect),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: true,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
             }
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
         RealtimeEvent::Disconnected(reason) => {
             let was_connected = state.hermes_connected.swap(false, Ordering::Relaxed);
-            if was_connected || state.hermes_ever_connected.load(Ordering::Relaxed) {
+            if (was_connected || state.hermes_ever_connected.load(Ordering::Relaxed))
+                && state.is_debug_mode()
+            {
                 let lang = state.lang();
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -2480,6 +2541,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     message: i18n::log_hermes_disconnected(lang, &reason),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: true,
                 };
                 if state.push_log(entry.clone()).await {
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2533,6 +2595,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                 message: i18n::log_stream_online_realtime(lang, &snap.display_name),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
+                                is_debug: false,
                             };
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2593,6 +2656,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     message: i18n::log_stream_offline(lang, &login, true),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2653,6 +2717,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                     message: i18n::log_points_earned(lang, delta, &login, &reason_code, new_balance),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2684,22 +2749,26 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
             required_minutes,
         } => {
             let lang = state.lang();
-            let progress_log = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::Drops,
-                channel_login: None,
-                message: i18n::log_hermes_drop_progress(
-                    lang,
-                    &drop_id,
-                    current_minutes,
-                    required_minutes,
-                ),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-            };
-            state.push_log(progress_log.clone()).await;
-            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: progress_log });
+            if state.is_debug_mode() {
+                let progress_log = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: None,
+                    message: i18n::log_hermes_drop_progress(
+                        lang,
+                        &drop_id,
+                        current_minutes,
+                        required_minutes,
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: true,
+                };
+                if state.push_log(progress_log.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: progress_log });
+                }
+            }
 
             let (found, reached_full_without_instance) = {
                 let mut drops = state.drops.write().await;
@@ -2722,7 +2791,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
 
             if (!found || reached_full_without_instance) && session.is_some() {
                 let sess = session.unwrap();
-                if !found {
+                if !found && state.is_debug_mode() {
                     let entry = LogEntry {
                         id: uuid::Uuid::new_v4().to_string(),
                         timestamp: Utc::now(),
@@ -2736,9 +2805,11 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                         ),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: true,
                     };
-                    state.push_log(entry.clone()).await;
-                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    if state.push_log(entry.clone()).await {
+                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    }
                 }
                 refresh_drops_and_autoclaim(app, &sess).await;
             }
@@ -2748,17 +2819,21 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
             drop_instance_id,
         } => {
             let lang = state.lang();
-            let claim_log = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::Drops,
-                channel_login: None,
-                message: i18n::log_hermes_drop_claim_ready(lang, &drop_id, &drop_instance_id),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-            };
-            state.push_log(claim_log.clone()).await;
-            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: claim_log });
+            if state.is_debug_mode() {
+                let claim_log = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: None,
+                    message: i18n::log_hermes_drop_claim_ready(lang, &drop_id, &drop_instance_id),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: true,
+                };
+                if state.push_log(claim_log.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: claim_log });
+                }
+            }
 
             let found = {
                 let mut drops = state.drops.write().await;
@@ -2807,6 +2882,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                     message: msg,
                                     giveaway_command: None,
                                     giveaway_auto_sent: None,
+                                    is_debug: false,
                                 };
                                 state.push_log(entry.clone()).await;
                                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2826,6 +2902,7 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                     ),
                                     giveaway_command: None,
                                     giveaway_auto_sent: None,
+                                    is_debug: false,
                                 };
                                 state.push_log(entry.clone()).await;
                                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2880,6 +2957,7 @@ async fn handle_irc_event(
                 message: i18n::log_irc_authenticated(lang, &user_login),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2889,7 +2967,9 @@ async fn handle_irc_event(
             joined_count,
             rtt_ms,
         } => {
-            if !state.irc_keepalive_logged.swap(true, Ordering::Relaxed) {
+            if state.is_debug_mode()
+                && !state.irc_keepalive_logged.swap(true, Ordering::Relaxed)
+            {
                 let lang = state.lang();
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -2899,6 +2979,7 @@ async fn handle_irc_event(
                     message: i18n::log_irc_keepalive_ok(lang, joined_count, rtt_ms),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: true,
                 };
                 if state.push_log(entry.clone()).await {
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2926,6 +3007,7 @@ async fn handle_irc_event(
                 message: i18n::log_irc_auth_failed(lang, &reason),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2958,6 +3040,7 @@ async fn handle_irc_event(
                     message: i18n::log_irc_disconnected(lang, &reason),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -2998,6 +3081,7 @@ async fn handle_irc_event(
                     message: i18n::log_irc_joined_channel(lang, &ch),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3060,6 +3144,7 @@ async fn handle_irc_event(
                 message: i18n::log_irc_server_parted(lang, &ch),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             if state.push_log(entry.clone()).await {
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3094,6 +3179,7 @@ async fn handle_irc_event(
                         message: i18n::log_chat_mention(lang, &channel, &username, &text),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     };
                     state.push_log(entry.clone()).await;
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3189,6 +3275,7 @@ async fn handle_irc_event(
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(false),
+                    is_debug: false,
                 };
                 state.push_log(warn.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: warn });
@@ -3245,6 +3332,7 @@ async fn handle_irc_event(
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(true),
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3303,6 +3391,7 @@ async fn handle_irc_event(
                     ),
                     giveaway_command: Some(trig.command.clone()),
                     giveaway_auto_sent: Some(false),
+                    is_debug: false,
                 };
                 state.push_log(entry.clone()).await;
                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3329,6 +3418,7 @@ async fn handle_irc_event(
                 message: i18n::log_giveaway_privmsg_sent(lang, &message, &channel),
                 giveaway_command: Some(message),
                 giveaway_auto_sent: Some(true),
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3411,6 +3501,7 @@ async fn handle_irc_event(
                 },
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -3478,27 +3569,30 @@ async fn run_irc_chatters_presence_check(app: &AppHandle) {
         {
             Ok(check) => {
                 if check.user_present {
-                    let newly_verified = state
-                        .irc_chatters_verified_channels
-                        .write()
-                        .await
-                        .insert(ch_login.clone());
-                    if newly_verified {
-                        let entry = LogEntry {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            timestamp: Utc::now(),
-                            category: LogCategory::System,
-                            channel_login: Some(ch_login.clone()),
-                            message: i18n::log_irc_chatters_verified(
-                                lang,
-                                &ch_login,
-                                check.total_count,
-                            ),
-                            giveaway_command: None,
-                            giveaway_auto_sent: None,
-                        };
-                        if state.push_log(entry.clone()).await {
-                            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                    if state.is_debug_mode() {
+                        let newly_verified = state
+                            .irc_chatters_verified_channels
+                            .write()
+                            .await
+                            .insert(ch_login.clone());
+                        if newly_verified {
+                            let entry = LogEntry {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                timestamp: Utc::now(),
+                                category: LogCategory::System,
+                                channel_login: Some(ch_login.clone()),
+                                message: i18n::log_irc_chatters_verified(
+                                    lang,
+                                    &ch_login,
+                                    check.total_count,
+                                ),
+                                giveaway_command: None,
+                                giveaway_auto_sent: None,
+                                is_debug: true,
+                            };
+                            if state.push_log(entry.clone()).await {
+                                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                            }
                         }
                     }
                 } else if check.is_complete_list {
@@ -3520,6 +3614,7 @@ async fn run_irc_chatters_presence_check(app: &AppHandle) {
                         ),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     };
                     if state.push_log(entry.clone()).await {
                         emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });

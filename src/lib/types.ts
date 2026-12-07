@@ -17,6 +17,7 @@ export interface SystemConfig {
   close_to_tray: boolean;
   language: LanguageSetting;
   last_seen_version: string | null;
+  debug_mode: boolean;
 }
 
 export type InstallMode = "installed" | "portable";
@@ -419,6 +420,7 @@ export interface LogEntry {
   message: string;
   giveaway_command: string | null;
   giveaway_auto_sent: boolean | null;
+  is_debug?: boolean;
 }
 
 export interface MemoryMetrics {

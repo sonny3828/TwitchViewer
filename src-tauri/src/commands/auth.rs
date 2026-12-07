@@ -19,6 +19,9 @@ use tauri::Manager;
 /// `login`, and `scopes`.
 pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSession) {
     let state = app.state::<AppState>();
+    if !state.is_debug_mode() {
+        return;
+    }
     let lang = state.lang();
     let (via_validate, login, client_id, scopes) =
         match validate_token(&state.http, &session.access_token).await {
@@ -52,9 +55,11 @@ pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSe
         message: i18n::log_oauth_validated(lang, &login, &client_id, &scopes, via_validate),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: true,
     };
-    state.push_log(entry.clone()).await;
-    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    if state.push_log(entry.clone()).await {
+        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    }
 
     if client_id == crate::twitch::constants::CLIENT_ID_DEVICE_TV
         || (client_id != crate::twitch::constants::CLIENT_ID_WEB
@@ -72,15 +77,17 @@ pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSe
             ),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: true,
         };
-        state.push_log(override_entry.clone()).await;
-        emit_if_window_open(
-            app,
-            EVENT_LOG_ADDED,
-            LogAddedPayload {
-                entry: override_entry,
-            },
-        );
+        if state.push_log(override_entry.clone()).await {
+            emit_if_window_open(
+                app,
+                EVENT_LOG_ADDED,
+                LogAddedPayload {
+                    entry: override_entry,
+                },
+            );
+        }
     }
 }
 
@@ -120,6 +127,7 @@ pub async fn poll_twitch_device_flow(
                 ),
                 giveaway_command: None,
                 giveaway_auto_sent: None,
+                is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -157,6 +165,7 @@ pub async fn import_twitch_oauth_token(
         ),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -199,6 +208,7 @@ pub async fn logout_twitch(app: AppHandle, state: State<'_, AppState>) -> AppRes
         message: i18n::log_logged_out(lang),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });

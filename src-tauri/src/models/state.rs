@@ -127,6 +127,8 @@ pub struct LogEntry {
     pub message: String,
     pub giveaway_command: Option<String>,
     pub giveaway_auto_sent: Option<bool>,
+    #[serde(default)]
+    pub is_debug: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -348,6 +350,7 @@ pub struct AppState {
     pub pending_whats_new: RwLock<Option<PatchNotesPayload>>,
     pub paused: AtomicBool,
     pub is_quitting: AtomicBool,
+    pub debug_mode: AtomicBool,
     pub resolved_lang: AtomicU8,
     pub hermes_connected: AtomicBool,
     pub irc_connected: AtomicBool,
@@ -388,6 +391,7 @@ impl AppState {
         }
 
         let resolved_lang = Lang::resolve(config.system.language);
+        let initial_debug_mode = config.system.debug_mode;
         let spade = SpadeClient::new(http.clone());
         let gql = TwitchGqlClient::new(
             http.clone(),
@@ -441,6 +445,7 @@ impl AppState {
             pending_whats_new: RwLock::new(None),
             paused: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
+            debug_mode: AtomicBool::new(initial_debug_mode),
             resolved_lang: AtomicU8::new(resolved_lang.as_u8()),
             hermes_connected: AtomicBool::new(false),
             irc_connected: AtomicBool::new(false),
@@ -460,10 +465,22 @@ impl AppState {
         self.resolved_lang.store(lang.as_u8(), Ordering::Relaxed);
     }
 
+    pub fn is_debug_mode(&self) -> bool {
+        self.debug_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn set_debug_mode(&self, enabled: bool) {
+        self.debug_mode.store(enabled, Ordering::Relaxed);
+    }
+
     /// Pushes a log entry into the in-memory ring buffer.
+    /// Drops `is_debug` entries immediately when Debug Mode is disabled.
     /// Deduplicates strictly identical `LogCategory::Error` messages for 30 seconds so the
     /// Logs tab is never flooded by repeated transient errors. Returns `true` if pushed.
     pub async fn push_log(&self, entry: LogEntry) -> bool {
+        if entry.is_debug && !self.is_debug_mode() {
+            return false;
+        }
         if entry.category == LogCategory::Error {
             let mut recent = self.recent_error_logs.write().await;
             let now = Instant::now();
@@ -559,5 +576,71 @@ impl AppState {
         let day_entry = stats.daily.entry(today).or_default();
         updater(day_entry);
         let _ = self.storage.save_stats(&stats);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::config::SystemConfig;
+
+    #[test]
+    fn system_config_debug_mode_defaults_false_and_deserializes_legacy_json() {
+        assert!(!SystemConfig::default().debug_mode);
+
+        let legacy_json = r#"{"autostart":true,"close_to_tray":true}"#;
+        let parsed: SystemConfig = serde_json::from_str(legacy_json).expect("legacy json");
+        assert!(parsed.autostart);
+        assert!(!parsed.debug_mode);
+    }
+
+    #[tokio::test]
+    async fn push_log_filters_debug_entries_dynamically_at_runtime() {
+        let tmp = std::env::temp_dir().join(format!(
+            "twitchviewer_debug_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = JsonStorage::new(tmp.clone()).expect("temp storage");
+        let state = AppState::new(
+            storage,
+            Client::new(),
+            AppConfig::default(),
+            StateCache::default(),
+            StatsStore::default(),
+        );
+        assert!(!state.is_debug_mode());
+
+        let debug_entry = LogEntry {
+            id: "dbg-1".to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Drops,
+            channel_login: Some("channel".to_string()),
+            message: "[Spade Debug] payload".to_string(),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+            is_debug: true,
+        };
+        let normal_entry = LogEntry {
+            id: "usr-1".to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::Points,
+            channel_login: Some("channel".to_string()),
+            message: "+50 pts".to_string(),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+            is_debug: false,
+        };
+
+        assert!(!state.push_log(debug_entry.clone()).await);
+        assert!(state.push_log(normal_entry).await);
+        assert_eq!(state.logs.read().await.len(), 1);
+
+        // Hot-toggle Debug Mode ON without restarting
+        state.set_debug_mode(true);
+        assert!(state.push_log(debug_entry).await);
+        assert_eq!(state.logs.read().await.len(), 2);
+        assert!(state.logs.read().await.back().unwrap().is_debug);
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }

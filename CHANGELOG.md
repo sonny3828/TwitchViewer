@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Optional Debug Mode (`debug_mode`) for Live Activity Logs**:
+  - Added a persistent `debug_mode` setting in `SystemConfig` (disabled by default, hot-toggleable in **Settings** without restarting) backed by an atomic flag in `AppState` and an `is_debug` marker on `LogEntry`.
+  - When **Debug Mode** is disabled (default), the real-time Activity Log stays clean and displays only user-relevant events (points earned, claimed/unlocked Drops, actionable Drops warnings, giveaways & `@mentions`, live online/offline statuses, IRC connection/joins, and real errors).
+  - When **Debug Mode** is enabled, all detailed technical diagnostic logs (Spade JSON payloads & 60s `HTTP 204` heartbeats, Usher HLS validation, Hermes WebSocket/Drop progress ticks, `DropCurrentSessionContext` & Drops sync diagnostics, Auth `oauth2/validate` & TV/Console override details, IRC `PONG` keepalive & Twitch `chatters` confirmations) are emitted immediately on the next cycle and highlighted with a subtle `DEBUG` badge in the Activity Log.
+
 ### Fixed
 - **Authenticated IRC Persistence, `PING`/`PONG` Watchdog, Timer Preservation & Official Twitch `chatters` Self-Verification**:
   - Hardened the authenticated IRC WebSocket (`src-tauri/src/twitch/irc.rs`) with official Twitch Web upgrade headers (`Origin: https://www.twitch.tv`, `User-Agent`), complete `CAP REQ` + `PASS` + `NICK` + `USER` handshake, `ROOMSTATE` join confirmation (alongside `366` and `USERSTATE`), proper outer-loop reconnect on `PART` write failures (fixing a dead-socket hang bug), active **60-second `PING` / 20-second `PONG` timeout** watchdog (reducing half-open TCP recovery from 5 minutes to ~20s), and explicit logging on unexpected server-side `PART` or first keepalive `PONG` verification.

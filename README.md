@@ -66,6 +66,7 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 - **Native English & French interface**: automatic Windows locale detection (`Auto (System)`, `English`, `Français`) with an instant language switcher in Settings (no restart required), translating 100% of the UI, System Tray menu, native Windows Toast notifications, and activity logs.
 - Launch on Windows startup (`autostart`), start minimized directly in the System Tray (0 WebView2 processes at boot).
 - Dynamic System Tray context menu: *Open TwitchViewer*, *X active watching / Y monitored chats*, *Pause / Resume*, *Quit completely*.
+- Optional hot-toggleable **Debug Mode** in Settings (disabled by default) to keep the live Activity Log clean during everyday use and reveal detailed technical diagnostics (Spade, HLS, Hermes, Auth, IRC) with a `DEBUG` badge whenever troubleshooting.
 - Full JSON configuration Import / Export (OAuth credentials are never exported).
 
 ---

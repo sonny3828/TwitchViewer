@@ -131,6 +131,7 @@ pub async fn add_channel(
         message: i18n::log_channel_added(lang, &new_channel.display_name),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     state.engine_notify.notify_one();
@@ -198,6 +199,7 @@ pub async fn remove_channel(
             message: i18n::log_channel_removed(lang, &login),
             giveaway_command: None,
             giveaway_auto_sent: None,
+            is_debug: false,
         };
         state.push_log(entry.clone()).await;
         emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -480,6 +482,7 @@ pub async fn select_drops_focus_channel(
         message: i18n::log_drops_focus_selected(lang, &exact, other.as_deref()),
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });

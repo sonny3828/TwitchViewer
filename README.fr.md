@@ -66,6 +66,7 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 - **Interface native Anglais / Français** : détection automatique de la langue du système Windows (`Auto (Système)`, `English`, `Français`) avec sélecteur instantané dans les Paramètres (sans redémarrage), traduisant 100 % de l'interface, le menu du System Tray, les notifications Windows natives et les logs d'activité.
 - Lancement au démarrage de Windows (`autostart`), démarrage minimisé directement dans le System Tray (0 processus WebView2 au démarrage).
 - Menu clic droit System Tray dynamique : *Ouvrir TwitchViewer*, *X visionnages actifs / Y chats surveillés*, *Mettre en pause / Reprendre*, *Quitter complètement*.
+- **Mode débogage** optionnel activable à chaud dans les Paramètres (désactivé par défaut) afin de garder le journal d'activité propre au quotidien et d'afficher à la demande tous les diagnostics techniques détaillés (Spade, HLS, Hermes, Auth, IRC) identifiés par un badge `DEBUG`.
 - Import / Export complet de la configuration au format JSON (sans jamais exporter les identifiants OAuth).
 
 ---

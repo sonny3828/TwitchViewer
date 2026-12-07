@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Mode débogage (`debug_mode`) optionnel pour le journal d'activité** :
+  - Ajout d'un réglage persistant `debug_mode` dans `SystemConfig` (désactivé par défaut, activable/désactivable à chaud dans **Paramètres** sans redémarrage), appuyé sur un indicateur atomique dans `AppState` et un champ `is_debug` sur `LogEntry`.
+  - Lorsque le **Mode débogage** est désactivé (défaut), le journal d'activité en temps réel reste propre et n'affiche que les événements utiles à l'utilisateur (gains de points, Drops réclamés, alertes Drops utiles, giveaways et mentions `@pseudo`, statuts live en ligne/hors ligne, connexions/salons IRC et vraies erreurs).
+  - Lorsque le **Mode débogage** est activé, tous les diagnostics techniques détaillés (payloads JSON Spade et heartbeats `HTTP 204`, validation HLS Usher, ticks WebSocket/Drops Hermes, diagnostics `DropCurrentSessionContext` et synchro Drops, validation Auth `oauth2/validate` et surcharge TV/Console, keepalive `PONG` IRC et confirmations `chatters` Twitch) s'affichent immédiatement dès le cycle suivant avec un badge discret `DEBUG` dans le journal d'activité.
+
 ### Corrections
 - **Persistance IRC authentifiée, watchdog `PING`/`PONG`, préservation du timer & auto-vérification `chatters` Twitch officielle** :
   - Fiabilisation du client WebSocket IRC authentifié (`src-tauri/src/twitch/irc.rs`) : en-têtes Web Twitch (`Origin: https://www.twitch.tv`, `User-Agent`), handshake complet `CAP REQ` + `PASS` + `NICK` + `USER`, confirmation de présence via `ROOMSTATE` (en plus de `366` et `USERSTATE`), correction du `break` interne sur erreur d'écriture `PART` qui bloquait la socket jusqu'au timeout, watchdog actif **`PING` 60s / timeout `PONG` 20s** (réduisant la détection d'une socket morte de 5 min à ~20s), et logs explicites sur `PART` serveur inattendu ou confirmation du premier `PONG`.

@@ -126,6 +126,7 @@ pub fn run() {
                         message: i18n::log_engine_started(initial_lang),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
+                        is_debug: false,
                     })
                     .await;
             });
@@ -169,6 +170,7 @@ pub fn run() {
                                 message: msg.to_string(),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
+                                is_debug: false,
                             };
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
@@ -195,6 +197,7 @@ pub fn run() {
                                 message: i18n::log_session_restored(lang, &user),
                                 giveaway_command: None,
                                 giveaway_auto_sent: None,
+                                is_debug: false,
                             };
                             state.push_log(entry.clone()).await;
                             emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });

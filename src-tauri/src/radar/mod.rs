@@ -551,6 +551,7 @@ async fn handle_anon_irc_event(
                 ),
                 giveaway_command: Some(trig.command.clone()),
                 giveaway_auto_sent: Some(false),
+                is_debug: false,
             };
             state.push_log(log_entry.clone()).await;
 

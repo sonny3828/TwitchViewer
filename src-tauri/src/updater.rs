@@ -936,6 +936,7 @@ async fn push_updater_log(app: &AppHandle, category: LogCategory, message: Strin
         message,
         giveaway_command: None,
         giveaway_auto_sent: None,
+        is_debug: false,
     };
     state.push_log(entry.clone()).await;
     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });

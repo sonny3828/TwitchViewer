@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
 ### Added
 - **Independent Giveaway Radar (`justinfan` anonymous read-only IRC)**: dedicated **Giveaway Radar** tab powered by a pure-Rust sharded anonymous WebSocket pool (`PASS SCHMOOPIIE`, `NICK justinfanXXXXX`, ~85 live channels per socket, 16 `JOIN`s / 10s throttle, configurable global cap of 150–300 simultaneous live channels, 0 `PRIVMSG` ever sent, independent ON/OFF toggle, active even when WebView2 is closed in the System Tray).
 - **Radar Source A — Personal Lists, Bulk `.txt` Import & Tags**: separate `radar.channels` config with native `.txt` picker or paste modal, automatic cleanup (`@`, Twitch URLs, duplicates, invalid logins), smart filename auto-tag (e.g. `SOT.txt` -> `SOT`), tag filter bar, live-only toggle, paginated rendering for 300+ channels, bulk tag actions (enable/disable/rename/delete), and lightweight public GQL batch live checks (chunks of 30 every 2m30s, zero channel-points overhead).
@@ -55,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sonny3828/TwitchViewer/releases/tag/v1.0.0

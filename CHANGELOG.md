@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-07
+
 ### Added
 - **Automated VirusTotal API v3 binary scanning in GitHub Actions releases**: `.github/workflows/release.yml` automatically uploads each built Windows binary (`-portable.exe`, `-setup.exe`, `.msi`) to VirusTotal using `secrets.VT_API_KEY` (with automatic `upload_url` support for files > 32 MB, 3-second spacing between uploads, and non-blocking graceful fallback if the secret is missing or VirusTotal returns an error) and populates clickable `[View scan]` links alongside SHA-256 hashes in the `## Checksums (SHA-256) & VirusTotal` release notes table.
 
@@ -60,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sonny3828/TwitchViewer/releases/tag/v1.0.0

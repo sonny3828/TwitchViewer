@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-07
+
 ### Ajouts
 - **Webhooks Discord multi-salons avec pings de rôles & embeds riches** :
   - Configuration persistante `discord_webhooks` gérant un nombre illimité de webhooks Discord avec nom personnalisé du bot, interrupteur ON/OFF par webhook, validation stricte de l'URL Discord, filtre de source optionnel (`Toutes`, `Chaînes principales uniquement`, `Radar uniquement`) et routage par tags/catégories (ex. `SOT` pour séparer `#giveaways-sot` de `#giveaways-general`).
@@ -80,7 +82,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...v1.2.0

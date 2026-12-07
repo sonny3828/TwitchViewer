@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-07
+
 ### Added
 - **Multi-Channel Discord Webhooks with Role Pings & Rich Embeds**:
   - Persistent `discord_webhooks` configuration supporting unlimited Discord webhooks with custom bot display name, per-webhook ON/OFF toggle, strict Discord URL validation, optional source filter (`All`, `Main channels only`, `Radar only`), and optional tag/category routing filters (e.g. `SOT` to separate `#giveaways-sot` from `#giveaways-general`).
@@ -80,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...v1.2.0

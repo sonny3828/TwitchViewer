@@ -809,6 +809,33 @@ pub fn log_drops_gql_error(lang: Lang, source: &str, err: &str) -> String {
     }
 }
 
+pub fn log_drops_dashboard_debug(
+    lang: Lang,
+    source: &str,
+    active_count: usize,
+    trace: &str,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops Dashboard] {active_count} active campaign(s) fetched via {source} ({trace})"
+        ),
+        Lang::Fr => format!(
+            "[Drops Tableau] {active_count} campagne(s) active(s) récupérée(s) via {source} ({trace})"
+        ),
+    }
+}
+
+pub fn log_drops_dashboard_empty_diag(lang: Lang, client_id: &str, trace: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops Dashboard] Twitch returned 0 active campaigns (session Client-Id={client_id}). Only in-progress Inventory campaigns can be displayed — if this persists, signing in via Twitch Web auth-token cookie unlocks the full catalog. Details: {trace}"
+        ),
+        Lang::Fr => format!(
+            "[Drops Tableau] Twitch a renvoyé 0 campagne active (Client-Id session={client_id}). Seules les campagnes déjà commencées dans l'inventaire peuvent s'afficher — si cela persiste, une connexion via le cookie Web auth-token débloque tout le catalogue. Détails : {trace}"
+        ),
+    }
+}
+
 pub fn log_drop_progress_unknown_reload(lang: Lang, drop_id: &str, current: u32, required: u32) -> String {
     match lang {
         Lang::En => format!(

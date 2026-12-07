@@ -333,6 +333,8 @@ pub struct AppState {
     pub auto_farm_rotate_guard: Mutex<()>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
     pub warned_no_drops_channels: RwLock<HashSet<String>>,
+    /// Tracks whether an empty `ViewerDropsDashboard` diagnostic has already been emitted this session.
+    pub warned_empty_dashboard: AtomicBool,
     /// Tracks last Drops sync diagnostic signature so Logs stay clean (only logged on change or forced refresh).
     pub last_drops_sync_diag: RwLock<Option<String>>,
     /// Tracks last `DropCurrentSessionContext` diagnostic per channel so we log changes cleanly without spam.
@@ -442,6 +444,7 @@ impl AppState {
             auto_farm_rotate_guard: Mutex::new(()),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             warned_no_drops_channels: RwLock::new(HashSet::new()),
+            warned_empty_dashboard: AtomicBool::new(false),
             last_drops_sync_diag: RwLock::new(None),
             last_drops_session_diag: RwLock::new(HashMap::new()),
             spade_confirmed_broadcasts: RwLock::new(HashSet::new()),

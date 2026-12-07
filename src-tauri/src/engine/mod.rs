@@ -499,7 +499,58 @@ async fn refresh_drops_and_autoclaim_with_force(
 
     let (mut dashboard_campaigns, mut dashboard_drops) =
         match state.gql.fetch_active_drop_campaigns(session).await {
-            Ok(pair) => pair,
+            Ok(outcome) => {
+                if !outcome.campaigns.is_empty() {
+                    state.warned_empty_dashboard.store(false, Ordering::Relaxed);
+                    if state.is_debug_mode() {
+                        let source = outcome
+                            .winning_source
+                            .as_deref()
+                            .unwrap_or("ViewerDropsDashboard");
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: None,
+                            message: i18n::log_drops_dashboard_debug(
+                                lang,
+                                source,
+                                outcome.campaigns.len(),
+                                &outcome.diagnostic_trace,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: true,
+                        });
+                    }
+                } else {
+                    let already_warned = state
+                        .warned_empty_dashboard
+                        .swap(true, Ordering::Relaxed);
+                    if force || !already_warned || state.is_debug_mode() {
+                        tracing::warn!(
+                            "ViewerDropsDashboard returned 0 active campaigns (session client_id={}): {}",
+                            session.client_id,
+                            outcome.diagnostic_trace
+                        );
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: None,
+                            message: i18n::log_drops_dashboard_empty_diag(
+                                lang,
+                                &session.client_id,
+                                &outcome.diagnostic_trace,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: false,
+                        });
+                    }
+                }
+                (outcome.campaigns, outcome.drops)
+            }
             Err(err) => {
                 tracing::warn!("ViewerDropsDashboard GraphQL error: {err}");
                 error_logs.push(LogEntry {
@@ -636,7 +687,6 @@ async fn refresh_drops_and_autoclaim_with_force(
     }
 
     let inventory_count = inventory_drops.len();
-    let dashboard_campaigns_count = dashboard_campaigns.len();
 
     // Merge and deduplicate active campaigns for the scheduler & per-channel eligibility
     let mut merged_campaigns: HashMap<String, ActiveDropCampaign> = HashMap::new();
@@ -647,11 +697,23 @@ async fn refresh_drops_and_autoclaim_with_force(
         merged_campaigns
             .entry(camp.id.clone())
             .and_modify(|existing| {
+                if existing.name.is_empty() && !camp.name.is_empty() {
+                    existing.name = camp.name.clone();
+                }
                 if existing.game_id.is_none() {
                     existing.game_id = camp.game_id.clone();
                 }
                 if existing.game_name.is_none() {
                     existing.game_name = camp.game_name.clone();
+                }
+                if existing.image_url.is_none() {
+                    existing.image_url = camp.image_url.clone();
+                }
+                if existing.start_at.is_none() {
+                    existing.start_at = camp.start_at;
+                }
+                if existing.end_at.is_none() {
+                    existing.end_at = camp.end_at;
                 }
                 if existing.account_link_url.is_none() {
                     existing.account_link_url = camp.account_link_url.clone();
@@ -680,6 +742,7 @@ async fn refresh_drops_and_autoclaim_with_force(
             .or_insert(camp);
     }
     let merged_campaign_vec: Vec<ActiveDropCampaign> = merged_campaigns.into_values().collect();
+    let dashboard_campaigns_count = merged_campaign_vec.len();
     *state.active_campaigns.write().await = merged_campaign_vec;
 
     let merged_drops = merge_drop_progress_items(

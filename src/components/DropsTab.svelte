@@ -392,6 +392,7 @@
     refreshing = true;
     try {
       const n = await api.refreshDropsNow();
+      await appStore.refresh();
       appStore.notify(t("drops.toast.synced", { count: n }));
     } catch (e) {
       appStore.setError(e);

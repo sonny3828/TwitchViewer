@@ -12,10 +12,10 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Corrections
-- **Récupération complète de toutes les campagnes Drops actives via GraphQL inline (`ViewerDropsDashboard` & `DropCampaignDetails`)** :
-  - Suppression de la dépendance aux `sha256Hash` persistés obsolètes sur `ViewerDropsDashboard`, `DropCampaignDetails` et `Inventory` au profit de requêtes GraphQL inline vérifiées (incluant `game.boxArtURL`, `allow.channels`, `timeBasedDrops`, `isAccountConnected`, `accountLinkURL` et `gameEventDrops`), avec repli automatique en 2 étapes (inline complet -> résumé léger + `DropCampaignDetails` batché par paquets de 15) et cascade automatique `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Android` (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) -> `Session`.
-  - Fin de l'avalement silencieux des erreurs sur `DropCampaignDetails` (journalisation explicite en mode débogage) et interdiction de mettre en cache un résultat vide.
-  - Exposition de `active_campaigns` dans `AppSnapshot` et fusion avec `drops` dans `DropsTab.svelte` & `App.svelte` afin d'afficher **100 % des campagnes `ACTIVE` Twitch** avec le compteur exact (`Toutes (N)`).
+- **Fiabilisation complète du catalogue des campagnes Drops actives (`ViewerDropsDashboard`, `DropCampaignDetails` & parsing tolérant)** :
+  - Correction d'un retour prématuré dans `fetch_active_drop_campaigns` qui renvoyait `[]` avant même de tenter la requête persistée active `ViewerDropsDashboard` (`c16bb890...`, avec `fetchRewardCampaigns: false` puis `true`) sur l'ensemble des profils (`Android` -> `Session` -> `Web`), suivie des replis GraphQL inline léger et complet.
+  - Ajout des en-têtes GQL complets compatibles Twitch mobile/web (`Accept`, `Accept-Language`, `Origin`, `Referer`, `Client-Session-Id`) avec réessai automatique sur les réponses vides transitoires `{"data":{}}`, mise à jour de `HASH_CLAIM_DROP_REWARDS` vers le hash Twitch actif et enrichissement batch `DropCampaignDetails` (20 campagnes/requête) en persisté (`user_id` et `login`) puis inline.
+  - Parsing tolérant campagne par campagne dans `parse_drop_campaigns` (et tolérance aux éléments `null` dans les tableaux imbriqués) pour qu'une campagne malformée n'invalide plus tout le tableau, ajout de journaux de diagnostic EN/FR (`[Drops Tableau]`) en mode débogage et si le tableau revient vide, et rafraîchissement instantané du snapshot UI après une synchro Drops manuelle.
 
 ### Ajouts
 - **Catalogue complet des campagnes Drops actives, cartes repliées par défaut, recherche & Auto-Farm en 1 clic (`Farmer` / `Stop` + bascule automatique)** :

@@ -40,7 +40,7 @@ pub const GQL_MAX_BATCH_SIZE: usize = 25;
 pub const HASH_CLAIM_COMMUNITY_POINTS: &str =
     "46aaeebe02c99afdf4fc97c7c0cba964124bf6b0af229395f1f6d1feed05b3d0";
 pub const HASH_CLAIM_DROP_REWARDS: &str =
-    "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e872bb04019c5308b8a";
+    "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930";
 pub const HASH_JOIN_RAID: &str =
     "c6a332a86d1087fbbb1a8623aa01bd1313d2386e7c63be60fdb2d1901f01a4ae";
 pub const HASH_CLAIM_MOMENT: &str =
@@ -51,7 +51,6 @@ pub const HASH_DROPS_INVENTORY: &str =
     "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404";
 pub const HASH_DROPS_DASHBOARD: &str =
     "c16bb890cc8ce7647a96ee69cd313d423a378a3dedadf630a1017cde18975feb";
-#[allow(dead_code)]
 pub const HASH_DROPS_CAMPAIGN_DETAILS: &str =
     "039277bf98f3130929262cc7c6efd9c141ca3749cb6dca442fc8ead9a53f77c1";
 pub const HASH_DROPS_AVAILABLE: &str =

@@ -12,10 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Full Active Twitch Drops Catalog via Direct Inline GQL (`ViewerDropsDashboard` & `DropCampaignDetails`)**:
-  - Replaced stale persisted `sha256Hash` dependence on `ViewerDropsDashboard`, `DropCampaignDetails`, and `Inventory` with schema-verified inline GraphQL queries (including `game.boxArtURL`, `allow.channels`, `timeBasedDrops`, `isAccountConnected`, `accountLinkURL`, and `gameEventDrops`) using a 2-stage inline strategy (rich inline -> lightweight summary fallback + batched 15-op `DropCampaignDetails`) and automatic `Web` (`kimne78kx3ncx6brgo4mv6wki5h1ko`) -> `Android` (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) -> `Session` profile cascade.
-  - Stopped silently swallowing `DropCampaignDetails` batch errors (now explicitly logged in Debug Mode) and prevented caching empty detail responses.
-  - Exposed `active_campaigns` directly in `AppSnapshot` and merged them with `drops` in `DropsTab.svelte` & `App.svelte` so **100% of `ACTIVE` Twitch Drop campaigns** are always displayed with accurate campaign counts (`All (N)`).
+- **Full Active Twitch Drops Catalog Resilience (`ViewerDropsDashboard`, `DropCampaignDetails` & Tolerant Parsing)**:
+  - Fixed an early-exit bug in `fetch_active_drop_campaigns` that returned an empty `[]` before trying Twitch's active persisted `ViewerDropsDashboard` query (`c16bb890...`, both `fetchRewardCampaigns: false` and `true`) across all profiles (`Android` -> `Session` -> `Web`), alongside lightweight and rich inline GraphQL fallbacks.
+  - Added full Twitch mobile/web GQL headers (`Accept`, `Accept-Language`, `Origin`, `Referer`, `Client-Session-Id`) with automatic single retry on edge `{"data":{}}` empty-data glitches, updated `HASH_CLAIM_DROP_REWARDS` to Twitch's active hash, and upgraded `DropCampaignDetails` batching (20 campaigns/request) to try persisted queries (`user_id` & `login`) before inline fallback.
+  - Made `parse_drop_campaigns` parse each campaign entry individually (and ignore `null` nested array entries) so a single malformed campaign can never discard the entire dashboard list, added localized EN/FR diagnostic logs (`[Drops Dashboard]`) in Debug Mode and on empty dashboard responses, and ensured instant UI snapshot refresh after manual Drops sync.
 
 ### Added
 - **Full Active Twitch Drops Catalog, Collapsed-by-Default Campaign Cards, Search & 1-Click Auto-Farm (`Farm` / `Stop` + Auto-Switch)**:

@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-07
+
 ### Ajouts
 - **Webhooks Discord en Anglais par défaut & Éditeur visuel de Message / Embed avec aperçu en direct** :
   - **Sélecteur de langue par webhook (`language`)** : modèles par défaut en **Anglais (`en`)** naturel sur les 10 types d'événements (`Giveaway active on {channel}`, `Drop Claimed`, `Bonus Chest Claimed`, etc.), avec choix optionnel **Français (`fr`)** ou **Identique à l'application (`app`)**.
@@ -136,7 +138,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...v1.5.0

@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-07
+
 ### Ajouts
 - **Détection automatique du statut Abonné (Sub + Tier), estimation `~XXX pts/h` sur les slots actifs & Priorité Sub** :
   - **Détection Sub & Tier sans requête supplémentaire** : extrait automatiquement le statut d'abonné et le palier (`T1` `×1,2`, `T2` `×1,4`, `T3` `×2,0`) depuis les requêtes GraphQL existantes (`user.self.subscriptionBenefit { tier }` + `communityPoints.activeMultipliers`), complété en temps réel par l'événement IRCv3 `USERSTATE` (`subscriber=1`, badges `subscriber/` ou `founder/`). Le statut et le Tier sont persistés dans `state_cache.json` afin que le badge reste affiché même hors ligne et se mette à jour dès qu'un abonnement expire ou est renouvelé.
@@ -94,7 +96,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...v1.3.0

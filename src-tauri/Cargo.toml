@@ -1,6 +1,6 @@
 [package]
 name = "twitch-viewer"
-version = "1.4.1"
+version = "1.5.0"
 description = "Ultra-lightweight Twitch background viewer, points & drops harvester, and IRC giveaway detector"
 authors = ["sonny3828"]
 license-file = "../LICENSE"

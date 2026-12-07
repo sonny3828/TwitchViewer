@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-07
+
 ### Fixed
 - **Twitch Drops tracking, Badge Campaigns (`game: null`) & Auto-Claim pipeline**:
   - **Spade `minute-watched` hardening**: generates and persists stable 32-char `device_id` and `client_session_id` per session, sends full Twitch web headers (`Client-Id`, `X-Device-Id`, `Authorization`, `User-Agent`, `Origin`, `Referer`), refreshes live `broadcast_id` / `game` right before each heartbeat (catching stream restarts immediately), strictly omits `game` / `game_id` for no-game/badge streams instead of sending `"0"` or empty strings, strictly verifies HTTP `204 No Content`, and logs active Spade slots (`[Spade] Slot 1: <channel> (broadcast_id=...)`) and any non-204 errors in the Logs tab.
@@ -102,7 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...v1.4.0

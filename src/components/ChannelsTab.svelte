@@ -9,7 +9,7 @@
   let adding = $state(false);
   let refreshing = $state(false);
   let search = $state("");
-  let filter = $state<"all" | "online" | "watching" | "chat">("all");
+  let filter = $state<"all" | "online" | "sub" | "watching" | "chat">("all");
   let draggedIndex = $state<number | null>(null);
   let nowSec = $state(Math.floor(Date.now() / 1000));
   let clockTimer: number | null = null;
@@ -36,6 +36,7 @@
     return channels.filter((ch) => {
       const rt = runtimeMap[ch.channel_id];
       if (filter === "online" && !rt?.is_live) return false;
+      if (filter === "sub" && !rt?.is_subscribed) return false;
       if (filter === "watching" && !rt?.is_watching) return false;
       if (filter === "chat" && !rt?.irc_joined) return false;
       if (q) {
@@ -48,6 +49,9 @@
 
   const onlineCount = $derived(
     channels.filter((c) => runtimeMap[c.channel_id]?.is_live).length,
+  );
+  const subCount = $derived(
+    channels.filter((c) => runtimeMap[c.channel_id]?.is_subscribed).length,
   );
   const watchingCount = $derived(
     channels.filter((c) => runtimeMap[c.channel_id]?.is_watching).length,
@@ -147,6 +151,12 @@
         {t("channels.filter.online", { count: onlineCount })}
       </button>
       <button
+        class:active={filter === "sub"}
+        onclick={() => (filter = "sub")}
+      >
+        {t("channels.filter.sub", { count: subCount })}
+      </button>
+      <button
         class:active={filter === "watching"}
         onclick={() => (filter = "watching")}
       >
@@ -181,6 +191,7 @@
           channel={ch}
           runtime={runtimeMap[ch.channel_id]}
           globalAutoSend={snapshot.config.giveaways.auto_send_global}
+          autoClaimBonusChests={snapshot.config.watching.auto_claim_bonus_chests}
           {nowSec}
           index={realIdx}
           total={channels.length}

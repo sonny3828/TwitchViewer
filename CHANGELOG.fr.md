@@ -11,6 +11,13 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Détection automatique du statut Abonné (Sub + Tier), estimation `~XXX pts/h` sur les slots actifs & Priorité Sub** :
+  - **Détection Sub & Tier sans requête supplémentaire** : extrait automatiquement le statut d'abonné et le palier (`T1` `×1,2`, `T2` `×1,4`, `T3` `×2,0`) depuis les requêtes GraphQL existantes (`user.self.subscriptionBenefit { tier }` + `communityPoints.activeMultipliers`), complété en temps réel par l'événement IRCv3 `USERSTATE` (`subscriber=1`, badges `subscriber/` ou `founder/`). Le statut et le Tier sont persistés dans `state_cache.json` afin que le badge reste affiché même hors ligne et se mette à jour dès qu'un abonnement expire ou est renouvelé.
+  - **Badge sobre `SUB` / `SUB T1–T3` & filtre rapide `Sub`** : pastille compacte dorée discrète à côté du nom du streamer avec infobulle FR/EN détaillant le multiplicateur actif, ainsi qu'un bouton de filtre rapide `Sub (N)` dans l'onglet Chaînes.
+  - **Estimation du gain horaire (`~XXX pts/h`) uniquement sur les slots en visionnage actif** : pastille compacte émeraude affichée **exclusivement** sur les chaînes en Visionnage Actif Spade (jamais hors ligne ni IRC seul), ajustée dynamiquement selon le Tier d'abonnement et l'option `Auto-claim des coffres bonus` (`~320` / `~384` / `~448` / `~640 pts/h` avec coffres ; `~120` / `~144` / `~168` / `~240 pts/h` visionnage seul) avec infobulle de détail (hors Watch Streaks et Raids).
+  - **Option Prioriser les chaînes abonnées (`prioritize_subscribed`)** : paramètre optionnel dans les Paramètres (désactivé par défaut) priorisant les chaînes abonnées en ligne sur les 2 slots de visionnage actif par Tier décroissant (`T3 → T2 → T1`) puis priorité manuelle, tout en préservant la priorité Drops et le prêt temporaire Watch Streak de 7 min.
+
 ## [1.4.1] - 2026-12-07
 
 ### Corrections

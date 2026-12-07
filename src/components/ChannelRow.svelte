@@ -13,6 +13,7 @@
     channel: ChannelConfig;
     runtime: ChannelRuntimeState | undefined;
     globalAutoSend: boolean;
+    autoClaimBonusChests: boolean;
     nowSec: number;
     index: number;
     total: number;
@@ -26,6 +27,7 @@
     channel,
     runtime,
     globalAutoSend,
+    autoClaimBonusChests,
     nowSec,
     index,
     total,
@@ -41,6 +43,8 @@
 
   const isLive = $derived(runtime?.is_live ?? false);
   const isWatching = $derived(runtime?.is_watching ?? false);
+  const isSubscribed = $derived(runtime?.is_subscribed ?? false);
+  const subTier = $derived(runtime?.sub_tier ?? null);
   const points = $derived(runtime?.points_balance ?? null);
   const sessionGain = $derived(runtime?.points_session_gain ?? 0);
   const effectiveAutoSend = $derived(
@@ -48,6 +52,47 @@
       ? globalAutoSend
       : channel.giveaway_auto_send,
   );
+
+  const subBadgeLabel = $derived.by(() => {
+    if (subTier !== null) {
+      return t("channel.badge.sub_tier", { tier: subTier });
+    }
+    return t("channel.badge.sub");
+  });
+
+  const subTooltip = $derived.by(() => {
+    const rawMult =
+      subTier === 3 ? "2.0" : subTier === 2 ? "1.4" : "1.2";
+    const mult = i18n.lang === "fr" ? rawMult.replace(".", ",") : rawMult;
+    if (subTier !== null) {
+      return t("channel.badge.sub_tier_tip", { tier: subTier, mult });
+    }
+    return t("channel.badge.sub_tip", { mult });
+  });
+
+  const hourlyEstimate = $derived.by(() => {
+    const passive = !isSubscribed
+      ? 120
+      : subTier === 3
+        ? 240
+        : subTier === 2
+          ? 168
+          : 144;
+    const chests = !autoClaimBonusChests
+      ? 0
+      : !isSubscribed
+        ? 200
+        : subTier === 3
+          ? 400
+          : subTier === 2
+            ? 280
+            : 240;
+    const total = passive + chests;
+    const tooltip = autoClaimBonusChests
+      ? t("channel.rate.tooltip_full", { passive, chests })
+      : t("channel.rate.tooltip_watch_only", { passive });
+    return { total, passive, chests, tooltip };
+  });
 
   const activeWatchSecs = $derived.by(() => {
     if (!isLive || !runtime) return 0;
@@ -230,9 +275,17 @@
           {channel.display_name}
         </button>
 
+        {#if isSubscribed}
+          <span class="badge sub-badge" title={subTooltip}>
+            {subBadgeLabel}
+          </span>
+        {/if}
         {#if isLive && isWatching}
           <span class="badge watching-badge" title={t("channel.badge.watching_tip")}>
             {t("channel.badge.watching")}
+          </span>
+          <span class="badge rate-badge" title={hourlyEstimate.tooltip}>
+            {t("channel.rate.pill", { rate: hourlyEstimate.total })}
           </span>
         {/if}
         {#if isLive && runtime?.irc_joined}
@@ -497,10 +550,23 @@
     letter-spacing: 0.3px;
   }
 
+  .sub-badge {
+    background: rgba(217, 179, 98, 0.14);
+    color: #e2c885;
+    border: 1px solid rgba(217, 179, 98, 0.42);
+  }
+
   .watching-badge {
     background: rgba(145, 70, 255, 0.25);
     color: #d8b4fe;
     border: 1px solid var(--accent);
+  }
+
+  .rate-badge {
+    background: rgba(52, 211, 153, 0.12);
+    color: #6ee7b7;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    font-variant-numeric: tabular-nums;
   }
 
   .drops-badge {

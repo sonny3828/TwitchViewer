@@ -48,6 +48,10 @@ pub struct CachedChannelState {
     pub watch_goal_accumulated_minutes: u32,
     pub watch_goal_completed: bool,
     pub last_seen_online_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_subscribed: bool,
+    #[serde(default)]
+    pub sub_tier: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +154,10 @@ pub struct ChannelRuntimeState {
     pub watch_streak_loan_active: bool,
     pub watch_streak_watched_minutes: u32,
     pub watch_streak_completed_broadcast_id: Option<String>,
+    #[serde(default)]
+    pub is_subscribed: bool,
+    #[serde(default)]
+    pub sub_tier: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +325,8 @@ impl AppState {
                         .map(|c| c.watch_goal_accumulated_minutes)
                         .unwrap_or(0),
                     watch_goal_completed: cached.map(|c| c.watch_goal_completed).unwrap_or(false),
+                    is_subscribed: cached.map(|c| c.is_subscribed).unwrap_or(false),
+                    sub_tier: cached.and_then(|c| c.sub_tier),
                     ..Default::default()
                 },
             );

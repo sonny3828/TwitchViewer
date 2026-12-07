@@ -94,7 +94,19 @@ pub fn select_watching_slots(
         });
     }
 
-    eligible.sort_by_key(|e| e.priority);
+    if watching.prioritize_subscribed {
+        eligible.sort_by_key(|e| {
+            let sub_rank: u8 = if e.rt.is_subscribed { 0 } else { 1 };
+            let tier_desc: u8 = if e.rt.is_subscribed {
+                u8::MAX - e.rt.sub_tier.unwrap_or(1)
+            } else {
+                u8::MAX
+            };
+            (sub_rank, tier_desc, e.priority)
+        });
+    } else {
+        eligible.sort_by_key(|e| e.priority);
+    }
 
     // 1. Build normal slot assignment (ordered: optional protected Drops slot first, then regular priority)
     let mut protected_drop_id: Option<String> = None;
@@ -382,5 +394,45 @@ mod tests {
         assert!(!alloc.active_slots.contains("1"));
         assert!(alloc.active_slots.contains("2"));
         assert!(alloc.active_slots.contains("3"));
+    }
+
+    #[test]
+    fn prioritize_subscribed_ranks_subs_by_tier_then_manual_priority() {
+        let channels = vec![
+            make_channel("1", 0), // non-sub, highest manual priority
+            make_channel("2", 1), // Sub T1
+            make_channel("3", 2), // Sub T3
+            make_channel("4", 3), // Sub T2
+        ];
+
+        let mut rt = HashMap::new();
+        rt.insert("1".into(), make_live("1", false, None));
+
+        let mut r2 = make_live("2", false, None);
+        r2.is_subscribed = true;
+        r2.sub_tier = Some(1);
+        rt.insert("2".into(), r2);
+
+        let mut r3 = make_live("3", false, None);
+        r3.is_subscribed = true;
+        r3.sub_tier = Some(3);
+        rt.insert("3".into(), r3);
+
+        let mut r4 = make_live("4", false, None);
+        r4.is_subscribed = true;
+        r4.sub_tier = Some(2);
+        rt.insert("4".into(), r4);
+
+        let mut cfg = WatchingConfig::default();
+        cfg.prioritize_watch_streaks = false;
+        cfg.prioritize_subscribed = true;
+
+        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
+        assert_eq!(alloc.active_slots.len(), 2);
+        // Must pick T3 ("3") and T2 ("4") over T1 ("2") and non-sub ("1")
+        assert!(alloc.active_slots.contains("3"));
+        assert!(alloc.active_slots.contains("4"));
+        assert!(!alloc.active_slots.contains("1"));
+        assert!(!alloc.active_slots.contains("2"));
     }
 }

@@ -69,6 +69,18 @@ pub struct ChannelGqlSnapshot {
     pub has_drops_tag: bool,
     pub points_balance: Option<u64>,
     pub available_claim_id: Option<String>,
+    pub is_subscribed: bool,
+    pub sub_tier: Option<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveChannelPointsItem {
+    pub channel_id: String,
+    pub login: String,
+    pub balance: Option<u64>,
+    pub available_claim_id: Option<String>,
+    pub is_subscribed: bool,
+    pub sub_tier: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,12 +197,21 @@ impl TwitchGqlClient {
                         name
                     }
                 }
+                self {
+                    subscriptionBenefit {
+                        tier
+                    }
+                }
                 channel {
                     self {
                         communityPoints {
                             balance
                             availableClaim {
                                 id
+                            }
+                            activeMultipliers {
+                                factor
+                                reasonCode
                             }
                         }
                     }
@@ -268,6 +289,7 @@ impl TwitchGqlClient {
                 let available_claim_id = cp
                     .and_then(|c| c.get("availableClaim"))
                     .and_then(|a| str_field(a, "id"));
+                let (is_subscribed, sub_tier) = parse_subscription_from_user_gql(user);
 
                 results.push(ChannelGqlSnapshot {
                     channel_id: id,
@@ -283,6 +305,8 @@ impl TwitchGqlClient {
                     has_drops_tag,
                     points_balance,
                     available_claim_id,
+                    is_subscribed,
+                    sub_tier,
                 });
             }
         }
@@ -297,7 +321,7 @@ impl TwitchGqlClient {
         &self,
         session: &StoredSession,
         logins: &[String],
-    ) -> AppResult<Vec<(String, String, Option<u64>, Option<String>)>> {
+    ) -> AppResult<Vec<ActiveChannelPointsItem>> {
         if logins.is_empty() {
             return Ok(Vec::new());
         }
@@ -306,12 +330,21 @@ impl TwitchGqlClient {
             user(login: $login) {
                 id
                 login
+                self {
+                    subscriptionBenefit {
+                        tier
+                    }
+                }
                 channel {
                     self {
                         communityPoints {
                             balance
                             availableClaim {
                                 id
+                            }
+                            activeMultipliers {
+                                factor
+                                reasonCode
                             }
                         }
                     }
@@ -350,10 +383,18 @@ impl TwitchGqlClient {
                 .and_then(|c| c.get("self"))
                 .and_then(|s| s.get("communityPoints"));
             let balance = cp.and_then(|c| c.get("balance")).and_then(Value::as_u64);
-            let claim_id = cp
+            let available_claim_id = cp
                 .and_then(|c| c.get("availableClaim"))
                 .and_then(|a| str_field(a, "id"));
-            out.push((id, login, balance, claim_id));
+            let (is_subscribed, sub_tier) = parse_subscription_from_user_gql(user);
+            out.push(ActiveChannelPointsItem {
+                channel_id: id,
+                login,
+                balance,
+                available_claim_id,
+                is_subscribed,
+                sub_tier,
+            });
         }
 
         Ok(out)
@@ -1195,9 +1236,69 @@ fn str_field(obj: &Value, key: &str) -> Option<String> {
     obj.get(key).and_then(Value::as_str).map(String::from)
 }
 
+/// Extracts `(is_subscribed, sub_tier)` from a Twitch GraphQL `user` node.
+/// Checks `user.self.subscriptionBenefit.tier` ("1000" -> T1, "2000" -> T2, "3000" -> T3)
+/// and falls back / cross-checks `channel.self.communityPoints.activeMultipliers`.
+pub fn parse_subscription_from_user_gql(user: &Value) -> (bool, Option<u8>) {
+    if let Some(benefit) = user
+        .pointer("/self/subscriptionBenefit")
+        .filter(|v| !v.is_null())
+    {
+        let tier = benefit
+            .get("tier")
+            .and_then(Value::as_str)
+            .and_then(parse_sub_tier_code);
+        return (true, tier);
+    }
+
+    if let Some(multipliers) = user
+        .pointer("/channel/self/communityPoints/activeMultipliers")
+        .and_then(Value::as_array)
+    {
+        let mut best_tier: Option<u8> = None;
+        for m in multipliers {
+            let reason = m
+                .get("reasonCode")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_uppercase();
+            let factor = m.get("factor").and_then(Value::as_f64).unwrap_or(0.0);
+
+            let detected = if reason.contains("SUB_T3") || (reason.contains("SUB") && factor >= 0.95)
+            {
+                Some(3)
+            } else if reason.contains("SUB_T2") || (reason.contains("SUB") && factor >= 0.35) {
+                Some(2)
+            } else if reason.contains("SUB_T1") || (reason.contains("SUB") && factor >= 0.15) {
+                Some(1)
+            } else {
+                None
+            };
+
+            if let Some(t) = detected {
+                best_tier = Some(best_tier.map_or(t, |cur| cur.max(t)));
+            }
+        }
+        if best_tier.is_some() {
+            return (true, best_tier);
+        }
+    }
+
+    (false, None)
+}
+
+fn parse_sub_tier_code(code: &str) -> Option<u8> {
+    match code.trim() {
+        "1000" | "1" => Some(1),
+        "2000" | "2" => Some(2),
+        "3000" | "3" => Some(3),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::compute_backoff_ms;
+    use super::*;
 
     #[test]
     fn backoff_respects_retry_after_and_caps() {
@@ -1207,5 +1308,34 @@ mod tests {
         let d2 = compute_backoff_ms(2, None);
         assert!(d0 >= 750 && d0 <= 1150);
         assert!(d2 >= 3000 && d2 <= 3400);
+    }
+
+    #[test]
+    fn parses_subscription_tier_from_gql_benefit_and_multipliers() {
+        let u_t1 = json!({ "self": { "subscriptionBenefit": { "tier": "1000" } } });
+        assert_eq!(parse_subscription_from_user_gql(&u_t1), (true, Some(1)));
+
+        let u_t2 = json!({ "self": { "subscriptionBenefit": { "tier": "2000" } } });
+        assert_eq!(parse_subscription_from_user_gql(&u_t2), (true, Some(2)));
+
+        let u_t3 = json!({ "self": { "subscriptionBenefit": { "tier": "3000" } } });
+        assert_eq!(parse_subscription_from_user_gql(&u_t3), (true, Some(3)));
+
+        let u_mult = json!({
+            "self": { "subscriptionBenefit": null },
+            "channel": {
+                "self": {
+                    "communityPoints": {
+                        "activeMultipliers": [
+                            { "factor": 0.4, "reasonCode": "SUB_T2" }
+                        ]
+                    }
+                }
+            }
+        });
+        assert_eq!(parse_subscription_from_user_gql(&u_mult), (true, Some(2)));
+
+        let u_none = json!({ "self": { "subscriptionBenefit": null } });
+        assert_eq!(parse_subscription_from_user_gql(&u_none), (false, None));
     }
 }

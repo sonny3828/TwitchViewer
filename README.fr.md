@@ -42,11 +42,12 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 
 ### Monitoring en temps réel & points hors ligne
 - Pastille de statut **En ligne** (verte) / **Hors ligne** (rouge), catégorie, titre, nombre de viewers et **timers de visionnage en direct zéro-overhead** (`14m 20s` / `01:14:20`, distinguant Visionnage actif et Présence chat IRC, calculés côté UI uniquement à partir de timestamps Unix Rust).
-- **Compteur de points de chaîne affiché en permanence**, **y compris pour les chaînes hors ligne**, avec affichage du gain de session (`+450 pts`).
+- **Détection automatique du statut Abonné (`SUB` / `SUB T1–T3`) & filtre rapide `Sub`** : détecte votre abonnement et son palier (`×1,2` / `×1,4` / `×2,0`) sans appel API supplémentaire (GraphQL + IRCv3 `USERSTATE`), le mémorise hors ligne et affiche un badge sobre à côté du nom du streamer.
+- **Compteur de points de chaîne affiché en permanence**, **y compris pour les chaînes hors ligne**, avec affichage du gain de session (`+450 pts`) et du **gain estimé par heure (`~XXX pts/h`)** uniquement sur les 2 chaînes en visionnage actif (intégrant dynamiquement le multiplicateur Sub et l'auto-claim des coffres bonus).
 - Objectifs de temps de visionnage configurables par chaîne (notification ou notification + bascule automatique vers la chaîne suivante).
 
 ### Récolte automatique & maintien des Watch Streaks
-- **Points de chaîne** via les heartbeats `minute-watched`.
+- **Points de chaîne** via les heartbeats `minute-watched`, avec option **Prioriser les chaînes abonnées (Sub)** (`T3 → T2 → T1`, puis priorité manuelle) pour maximiser les multiplicateurs de points sur les 2 slots actifs Spade.
 - **Coffres bonus (+50 pts)** réclamés automatiquement via **Hermes WebSocket** et sécurisés par un **fallback GraphQL léger toutes les 2 min 30** sur les chaînes en Visionnage Actif (avec fallback en mutation inline si Twitch fait tourner les hashes persistés).
 - **Priorité Watch Streak** *(activée par défaut)* : lorsqu'une chaîne activée passe en ligne alors que les 2 slots Spade sont déjà occupés, l'ordonnanceur lui prête temporairement **1 slot non-Drops pendant 7 minutes** (une seule fois par session de live) afin de valider sa Watch Streak Twitch (+300 à +450 pts), puis rend automatiquement le slot à la chaîne prioritaire précédente sans jamais interrompre un Twitch Drop actif.
 - **Twitch Drops** : suivi de progression par campagne et **Auto-Claim** automatique à 100 % (avec historique des Drops réclamés).

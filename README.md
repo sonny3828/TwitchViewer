@@ -42,11 +42,12 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 
 ### Real-Time Monitoring & Offline Points
 - Live status indicator (**green** online / **red** offline), game/category, stream title, viewer count, and **zero-overhead live watch timers** (`14m 20s` / `01:14:20`, distinguishing Active Watching vs. IRC Chat Presence, computed purely in the UI from Rust Unix timestamps).
-- **Channel points balance displayed permanently, including for offline channels**, alongside session gains (`+450 pts`).
+- **Automatic Subscriber (`SUB` / `SUB T1–T3`) detection & `Sub` quick filter**: detects your subscription status and Tier (`×1.2` / `×1.4` / `×2.0`) with zero extra API calls (GraphQL + IRCv3 `USERSTATE`), persists it offline, and shows an understated badge next to the channel name.
+- **Channel points balance displayed permanently, including for offline channels**, alongside session gains (`+450 pts`) and an **estimated hourly rate (`~XXX pts/h`)** displayed exclusively on the 2 active watching slots (dynamically factoring in Sub multiplier and bonus chest auto-claim).
 - Optional per-channel watch-time goals (notify only, or notify and automatically switch to the next priority channel).
 
 ### Automated Harvesting & Watch Streak Preservation
-- **Channel points** via `minute-watched` heartbeats.
+- **Channel points** via `minute-watched` heartbeats, with an optional **Prioritize subscribed (Sub) channels** setting (`T3 → T2 → T1`, then manual priority) to maximize channel point multipliers on the 2 active Spade slots.
 - **Bonus chests (+50 pts)** auto-claimed via **Hermes WebSocket** push events plus a lightweight **GraphQL fallback every 2 min 30s** on active watching channels (with inline mutation fallback if persisted query hashes rotate).
 - **Watch Streak Priority** *(enabled by default)*: when all active Spade slots are occupied and another enabled channel goes live, the scheduler temporarily lends **1 non-Drops slot for 7 minutes** (once per live broadcast session) to validate its Twitch Watch Streak (+300 to +450 pts), then automatically restores the slot to the previous priority channel without ever interrupting an active Twitch Drop.
 - **Twitch Drops**: campaign progress tracking and automatic **Auto-Claim** at 100% (with claimed history).

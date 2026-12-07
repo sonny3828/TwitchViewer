@@ -425,6 +425,18 @@
         <label class="toggle">
           <input
             type="checkbox"
+            checked={snapshot.config.watching.prioritize_subscribed}
+            onchange={(e) =>
+              patchWatching({
+                prioritize_subscribed: e.currentTarget.checked,
+              })}
+          />
+          <span>{t("settings.watching.prio_sub")}</span>
+        </label>
+
+        <label class="toggle">
+          <input
+            type="checkbox"
             checked={snapshot.config.watching.auto_claim_bonus_chests}
             onchange={(e) =>
               patchWatching({

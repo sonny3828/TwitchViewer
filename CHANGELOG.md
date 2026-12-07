@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Automatic Subscriber (Sub + Tier) detection, Active-Slot `~XXX pts/h` Estimate & Sub Slot Priority**:
+  - **Zero-extra-request Sub & Tier detection**: automatically extracts subscription status and tier (`T1` `×1.2`, `T2` `×1.4`, `T3` `×2.0`) directly from existing GraphQL channel/points queries (`user.self.subscriptionBenefit { tier }` + `communityPoints.activeMultipliers`) and complements it in real time via IRCv3 `USERSTATE` (`subscriber=1`, `subscriber/` or `founder/` badges). Status and tier are persisted in `state_cache.json` so the badge remains visible even while channels are offline and updates automatically when a subscription renews or expires.
+  - **Understated `SUB` / `SUB T1–T3` badge & quick `Sub` filter**: compact muted-gold pill shown next to the streamer's name with an EN/FR tooltip indicating the active points multiplier, plus a `Sub (N)` quick filter button in the Channels tab.
+  - **Estimated hourly points (`~XXX pts/h`) strictly on active watching slots**: compact emerald pill displayed **only** on the active Tier 1 Spade watching channels (never on offline or IRC-only rows), dynamically accounting for Sub Tier multiplier and the `Auto-claim bonus chests` toggle (`~320` / `~384` / `~448` / `~640 pts/h` with chests; `~120` / `~144` / `~168` / `~240 pts/h` watching-only) with a full breakdown tooltip (excluding Watch Streaks & Raids).
+  - **Prioritize Subscribed Channels setting (`prioritize_subscribed`)**: optional toggle in Settings (off by default) that prioritizes online subscribed channels on the 2 active Spade slots ranked by Tier (`T3 → T2 → T1`) then manual priority, while keeping Drops priority and temporary 7-minute Watch Streak loans intact.
+
 ## [1.4.1] - 2026-12-07
 
 ### Fixed

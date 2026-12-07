@@ -83,6 +83,10 @@ pub struct WatchingConfig {
     /// to newly live enabled channels so their Twitch Watch Streak is preserved (+300 to +450 pts).
     #[serde(default = "default_true")]
     pub prioritize_watch_streaks: bool,
+    /// Prioritize subscribed (Sub) live channels on the 2 active Spade slots
+    /// (ordered by sub_tier descending, then manual priority) to maximize pts/h.
+    #[serde(default)]
+    pub prioritize_subscribed: bool,
     pub auto_claim_bonus_chests: bool,
     pub auto_claim_drops: bool,
     pub auto_join_raids: bool,
@@ -98,6 +102,7 @@ impl Default for WatchingConfig {
             irc_chat_presence_enabled: true,
             prioritize_active_drops: true,
             prioritize_watch_streaks: true,
+            prioritize_subscribed: false,
             auto_claim_bonus_chests: true,
             auto_claim_drops: true,
             auto_join_raids: false,

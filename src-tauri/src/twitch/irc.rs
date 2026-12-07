@@ -51,6 +51,10 @@ pub enum IrcEvent {
         channel: String,
         message: String,
     },
+    UserState {
+        channel: String,
+        is_subscribed: bool,
+    },
 }
 
 /// Spawns ONE single multiplexed IRC WebSocket client (`wss://irc-ws.chat.twitch.tv:443`).
@@ -399,6 +403,29 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
                 message: msg_part.to_string(),
             }))
         }
+        "USERSTATE" => {
+            let channel = params
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches('#')
+                .to_lowercase();
+            if channel.is_empty() {
+                return None;
+            }
+            let sub_tag = tags.get("subscriber").copied().unwrap_or_default() == "1";
+            let badges_sub = tags
+                .get("badges")
+                .copied()
+                .unwrap_or_default()
+                .split(',')
+                .any(|b| b.starts_with("subscriber/") || b.starts_with("founder/"));
+            Some(ParsedIrc::Event(IrcEvent::UserState {
+                channel,
+                is_subscribed: sub_tag || badges_sub,
+            }))
+        }
         _ => None,
     }
 }
@@ -475,5 +502,44 @@ mod tests {
             parse_irc_line(":tmi.twitch.tv RECONNECT"),
             Some(ParsedIrc::Reconnect)
         ));
+    }
+
+    #[test]
+    fn parses_twitch_userstate_subscriber_and_founder() {
+        let sub_raw = "@badge-info=subscriber/12;badges=subscriber/12;color=#00FF7F;display-name=Me;subscriber=1 :tmi.twitch.tv USERSTATE #streamer_one";
+        match parse_irc_line(sub_raw) {
+            Some(ParsedIrc::Event(IrcEvent::UserState {
+                channel,
+                is_subscribed,
+            })) => {
+                assert_eq!(channel, "streamer_one");
+                assert!(is_subscribed);
+            }
+            other => panic!("Unexpected parse result: {other:?}"),
+        }
+
+        let founder_raw = "@badges=founder/0;subscriber=0 :tmi.twitch.tv USERSTATE #streamer_two";
+        match parse_irc_line(founder_raw) {
+            Some(ParsedIrc::Event(IrcEvent::UserState {
+                channel,
+                is_subscribed,
+            })) => {
+                assert_eq!(channel, "streamer_two");
+                assert!(is_subscribed);
+            }
+            other => panic!("Unexpected parse result: {other:?}"),
+        }
+
+        let nonsub_raw = "@badges=;subscriber=0 :tmi.twitch.tv USERSTATE #streamer_three";
+        match parse_irc_line(nonsub_raw) {
+            Some(ParsedIrc::Event(IrcEvent::UserState {
+                channel,
+                is_subscribed,
+            })) => {
+                assert_eq!(channel, "streamer_three");
+                assert!(!is_subscribed);
+            }
+            other => panic!("Unexpected parse result: {other:?}"),
+        }
     }
 }

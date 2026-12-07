@@ -244,6 +244,8 @@ async fn run_batched_gql_sync(
                     entry.viewer_count = snap.viewer_count;
                     entry.has_active_drops = snap.has_drops_tag;
                     entry.available_claim_id = snap.available_claim_id.clone();
+                    entry.is_subscribed = snap.is_subscribed;
+                    entry.sub_tier = snap.sub_tier;
 
                     if let Some(claim_id) = snap.available_claim_id {
                         pending_claims.push((snap.channel_id.clone(), claim_id));
@@ -270,6 +272,8 @@ async fn run_batched_gql_sync(
                     }
 
                     let c = cache.channels.entry(snap.channel_id).or_default();
+                    c.is_subscribed = snap.is_subscribed;
+                    c.sub_tier = snap.sub_tier;
                     if snap.points_balance.is_some() {
                         c.points_balance = snap.points_balance;
                         c.points_updated_at = Some(now);
@@ -365,8 +369,14 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
             {
                 let mut rt_map = state.channels_runtime.write().await;
                 let mut cache = state.cache.write().await;
-                for (ch_id, login, balance, claim_id) in items {
+                for item in items {
+                    let ch_id = item.channel_id;
+                    let login = item.login;
+                    let balance = item.balance;
+                    let claim_id = item.available_claim_id;
                     if let Some(rt) = rt_map.get_mut(&ch_id) {
+                        rt.is_subscribed = item.is_subscribed;
+                        rt.sub_tier = item.sub_tier;
                         if let Some(bal) = balance {
                             if let Some(prev) = rt.points_balance {
                                 if bal > prev {
@@ -386,11 +396,15 @@ pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
                             }
                             rt.points_balance = Some(bal);
                             rt.points_updated_at = Some(now);
-                            let c = cache.channels.entry(ch_id.clone()).or_default();
-                            c.points_balance = Some(bal);
-                            c.points_updated_at = Some(now);
                         }
                         rt.available_claim_id = claim_id.clone();
+                    }
+                    let c = cache.channels.entry(ch_id.clone()).or_default();
+                    c.is_subscribed = item.is_subscribed;
+                    c.sub_tier = item.sub_tier;
+                    if let Some(bal) = balance {
+                        c.points_balance = Some(bal);
+                        c.points_updated_at = Some(now);
                     }
                     if let Some(cid) = claim_id {
                         claims.push((ch_id, cid));
@@ -1341,6 +1355,41 @@ async fn handle_irc_event(
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+        IrcEvent::UserState {
+            channel,
+            is_subscribed,
+        } => {
+            let mut changed = false;
+            {
+                let mut rt_map = state.channels_runtime.write().await;
+                let mut cache = state.cache.write().await;
+                for (ch_id, rt) in rt_map.iter_mut() {
+                    if rt.login.eq_ignore_ascii_case(&channel) {
+                        if rt.is_subscribed != is_subscribed {
+                            rt.is_subscribed = is_subscribed;
+                            if !is_subscribed {
+                                rt.sub_tier = None;
+                            }
+                            let c = cache.channels.entry(ch_id.clone()).or_default();
+                            c.is_subscribed = is_subscribed;
+                            c.sub_tier = rt.sub_tier;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let _ = state.storage.save_state_cache(&cache);
+                }
+            }
+            if changed {
+                let prio_sub = state.config.read().await.watching.prioritize_subscribed;
+                if prio_sub {
+                    sync_all_sockets_and_slots(app).await;
+                } else {
+                    emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+                }
+            }
         }
         IrcEvent::Notice {
             channel,

@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
 ### Ajouts
 - **Gestion des conflits Drops entre les 2 slots & Bannière de choix utilisateur** :
   - Détection vérifiée de l'éligibilité Drops par chaîne via `DropsHighlightService_AvailableDrops` (`allow.isEnabled`, `allow.channels`, `self.isAccountConnected` et campagnes de badges `game: null`) avec réévaluation immédiate à chaque changement de slot, de catégorie ou passage hors ligne.
@@ -149,7 +151,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...v1.5.1

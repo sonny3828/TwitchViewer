@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
 ### Added
 - **Dual-Slot Drops Conflict Resolution & User Choice Banner**:
   - Automatic per-channel Drops eligibility detection via `DropsHighlightService_AvailableDrops` (`allow.isEnabled`, `allow.channels`, `self.isAccountConnected`, and `game: null` global badge campaigns) with immediate re-evaluation on slot changes, category switches, or stream offline events.
@@ -149,7 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...v1.5.1

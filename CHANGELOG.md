@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-07
+
 ### Added
 - **In-App Updater with SHA-256 verification, 3-version mandatory policy & automatic Patch Notes**:
   - Dedicated Rust `updater` module checking official GitHub Releases 5 seconds after launch and every 6 hours in the background (with clickable Windows Toast notifications while minimized in the System Tray, plus manual **Check for updates** button in Settings).
@@ -70,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.0.0...v1.1.0

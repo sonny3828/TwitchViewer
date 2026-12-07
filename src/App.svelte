@@ -6,10 +6,11 @@
   import AuthModal from "./components/AuthModal.svelte";
   import ChannelsTab from "./components/ChannelsTab.svelte";
   import DropsTab from "./components/DropsTab.svelte";
+  import RadarTab from "./components/RadarTab.svelte";
   import LogsStatsTab from "./components/LogsStatsTab.svelte";
   import SettingsTab from "./components/SettingsTab.svelte";
 
-  type TabId = "channels" | "drops" | "stats" | "settings";
+  type TabId = "channels" | "drops" | "radar" | "stats" | "settings";
 
   let activeTab = $state<TabId>("channels");
   let showAuthModal = $state(false);
@@ -153,6 +154,14 @@
       {t("app.tab.drops", { count: snapshot?.drops.length ?? 0 })}
     </button>
     <button
+      class:active={activeTab === "radar"}
+      onclick={() => (activeTab = "radar")}
+    >
+      {t("app.tab.radar", {
+        count: snapshot?.radar_summary.alerts_count ?? 0,
+      })}
+    </button>
+    <button
       class:active={activeTab === "stats"}
       onclick={() => (activeTab = "stats")}
     >
@@ -173,6 +182,8 @@
       <ChannelsTab />
     {:else if activeTab === "drops"}
       <DropsTab />
+    {:else if activeTab === "radar"}
+      <RadarTab />
     {:else if activeTab === "stats"}
       <LogsStatsTab />
     {:else}

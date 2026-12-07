@@ -10,8 +10,13 @@ import type {
   LanguageSetting,
   LogEntry,
   MemoryMetrics,
+  RadarCategoryConfig,
+  RadarImportResult,
+  RadarSnapshot,
+  ReadTextFileResult,
   ResolvedLanguage,
   SystemConfig,
+  TwitchCategorySuggestion,
   WatchGoalConfig,
   WatchingConfig,
 } from "./types";
@@ -88,4 +93,53 @@ export const api = {
   refreshDropsNow: () => invoke<number>("refresh_drops_now"),
   claimDropNow: (dropInstanceId: string) =>
     invoke<boolean>("claim_drop_now", { dropInstanceId }),
+
+  // Giveaways Radar (Anonymous sharded IRC + Public GQL)
+  getRadarSnapshot: () => invoke<RadarSnapshot>("get_radar_snapshot"),
+  setRadarEnabled: (enabled: boolean) =>
+    invoke<boolean>("set_radar_enabled", { enabled }),
+  updateRadarSettings: (
+    maxOnlineChannels: number,
+    windowsNotifications: boolean,
+  ) =>
+    invoke<void>("update_radar_settings", {
+      maxOnlineChannels,
+      windowsNotifications,
+    }),
+  readRadarTextFile: (path: string) =>
+    invoke<ReadTextFileResult>("read_radar_text_file", { path }),
+  importRadarChannels: (rawText: string, tag?: string | null) =>
+    invoke<RadarImportResult>("import_radar_channels", {
+      rawText,
+      tag: tag ?? null,
+    }),
+  toggleRadarChannel: (login: string, enabled: boolean) =>
+    invoke<void>("toggle_radar_channel", { login, enabled }),
+  removeRadarChannel: (login: string) =>
+    invoke<void>("remove_radar_channel", { login }),
+  bulkRadarTagAction: (
+    tag: string,
+    action:
+      | "enable_all"
+      | "disable_all"
+      | "rename_tag"
+      | "delete_tag_only"
+      | "delete_channels",
+    newTag?: string | null,
+  ) =>
+    invoke<number>("bulk_radar_tag_action", {
+      tag,
+      action,
+      newTag: newTag ?? null,
+    }),
+  searchRadarCategories: (query: string) =>
+    invoke<TwitchCategorySuggestion[]>("search_radar_categories", { query }),
+  upsertRadarCategory: (category: RadarCategoryConfig) =>
+    invoke<RadarCategoryConfig>("upsert_radar_category", { category }),
+  removeRadarCategory: (categoryId: string) =>
+    invoke<void>("remove_radar_category", { categoryId }),
+  clearRadarAlerts: () => invoke<void>("clear_radar_alerts"),
+  ignoreRadarWord: (word: string) =>
+    invoke<string>("ignore_radar_word", { word }),
+  refreshRadarNow: () => invoke<void>("refresh_radar_now"),
 };

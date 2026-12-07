@@ -3,6 +3,7 @@ pub mod engine;
 pub mod error;
 pub mod i18n;
 pub mod models;
+pub mod radar;
 pub mod storage;
 pub mod system;
 pub mod twitch;
@@ -103,6 +104,9 @@ pub fn run() {
             // Launch background orchestrator (Hermes, multiplexed IRC, Spade, Scheduler, Giveaway detector)
             crate::engine::spawn_background_engine(app_handle_bg.clone());
 
+            // Launch independent anonymous Giveaways Radar engine (justinfan sharded IRC + public GQL)
+            crate::radar::spawn_radar_engine(app_handle_bg.clone());
+
             // Restore & validate saved Twitch session asynchronously without blocking UI startup
             let app_auth = app_handle_bg.clone();
             tauri::async_runtime::spawn(async move {
@@ -192,6 +196,20 @@ pub fn run() {
             commands::channels::refresh_all_channels_now,
             commands::channels::refresh_drops_now,
             commands::channels::claim_drop_now,
+            commands::radar::get_radar_snapshot,
+            commands::radar::set_radar_enabled,
+            commands::radar::update_radar_settings,
+            commands::radar::read_radar_text_file,
+            commands::radar::import_radar_channels,
+            commands::radar::toggle_radar_channel,
+            commands::radar::remove_radar_channel,
+            commands::radar::bulk_radar_tag_action,
+            commands::radar::search_radar_categories,
+            commands::radar::upsert_radar_category,
+            commands::radar::remove_radar_category,
+            commands::radar::clear_radar_alerts,
+            commands::radar::ignore_radar_word,
+            commands::radar::refresh_radar_now,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TwitchViewer Tauri application");

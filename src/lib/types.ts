@@ -29,18 +29,127 @@ export interface WatchingConfig {
   live_status_fallback_poll_secs: number;
 }
 
+export type GiveawayConfidence =
+  | "command"
+  | "mod_boost"
+  | "priority_keyword"
+  | "plain_word";
+
 export interface GiveawayConfig {
   enabled: boolean;
   auto_send_global: boolean;
   windows_notifications: boolean;
   command_prefix: string;
   detect_exact_short_keywords: boolean;
+  auto_send_plain_words: boolean;
   min_unique_users: number;
   window_seconds: number;
+  plain_min_unique_users: number;
+  plain_window_seconds: number;
+  mod_boost_min_unique_users: number;
   cooldown_minutes: number;
   jitter_min_ms: number;
   jitter_max_ms: number;
   blacklist: string[];
+  plain_stopwords: string[];
+  priority_keywords: string[];
+}
+
+export interface RadarChannelConfig {
+  login: string;
+  tags: string[];
+  enabled: boolean;
+}
+
+export interface RadarCategoryConfig {
+  id: string;
+  game_id: string | null;
+  name: string;
+  display_name: string;
+  enabled: boolean;
+  languages: string[];
+  min_viewers: number;
+  max_viewers: number;
+  title_keywords: string[];
+  max_channels: number;
+}
+
+export interface RadarConfig {
+  enabled: boolean;
+  max_online_channels: number;
+  windows_notifications: boolean;
+  channels: RadarChannelConfig[];
+  categories: RadarCategoryConfig[];
+}
+
+export interface RadarAlert {
+  id: string;
+  timestamp: string;
+  channel_login: string;
+  command: string;
+  unique_users: number;
+  confidence: GiveawayConfidence;
+  is_plain_word: boolean;
+  source_label: string;
+  stream_title: string | null;
+  viewer_count: number | null;
+}
+
+export interface RadarChannelLiveInfo {
+  login: string;
+  display_name: string;
+  is_live: boolean;
+  title: string | null;
+  game_name: string | null;
+  viewer_count: number | null;
+  language: string | null;
+  joined_irc: boolean;
+  source_labels: string[];
+}
+
+export interface RadarCategoryRuntime {
+  category_id: string;
+  matched_live_count: number;
+  joined_live_count: number;
+  last_scanned_at: string | null;
+  last_error: string | null;
+}
+
+export interface RadarSummary {
+  enabled: boolean;
+  active_sockets: number;
+  listening_count: number;
+  alerts_count: number;
+}
+
+export interface RadarSnapshot {
+  config: RadarConfig;
+  active_sockets: number;
+  listening_count: number;
+  live_channels: Record<string, RadarChannelLiveInfo>;
+  category_runtime: Record<string, RadarCategoryRuntime>;
+  alerts: RadarAlert[];
+  last_list_scan_at: string | null;
+  last_category_scan_at: string | null;
+}
+
+export interface RadarImportResult {
+  added: number;
+  tagged: number;
+  skipped: number;
+  total_channels: number;
+}
+
+export interface ReadTextFileResult {
+  content: string;
+  suggested_tag: string;
+}
+
+export interface TwitchCategorySuggestion {
+  id: string;
+  name: string;
+  display_name: string;
+  slug: string | null;
 }
 
 export interface WatchGoalConfig {
@@ -66,6 +175,7 @@ export interface AppConfig {
   watching: WatchingConfig;
   giveaways: GiveawayConfig;
   channels: ChannelConfig[];
+  radar: RadarConfig;
 }
 
 export interface AuthSummary {
@@ -201,4 +311,5 @@ export interface AppSnapshot {
   logs: LogEntry[];
   memory: MemoryMetrics;
   webview_reopen_count: number;
+  radar_summary: RadarSummary;
 }

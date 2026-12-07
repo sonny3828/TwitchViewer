@@ -9,10 +9,42 @@ use serde_json::{json, Value};
 use crate::error::{AppError, AppResult};
 use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
-    DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
+    CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE, GQL_URL, HASH_CLAIM_COMMUNITY_POINTS,
     HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT, HASH_DROPS_INVENTORY, HASH_JOIN_RAID,
     HASH_VIEWER_DROPS_DASHBOARD,
 };
+
+/// Batch size for lightweight Radar live-status queries (no points/drops payload).
+const GQL_RADAR_BATCH_SIZE: usize = 30;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarLiveBatchItem {
+    pub login: String,
+    pub display_name: String,
+    pub is_live: bool,
+    pub title: Option<String>,
+    pub game_name: Option<String>,
+    pub viewer_count: Option<u64>,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwitchCategorySuggestion {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub slug: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarCategoryStream {
+    pub login: String,
+    pub display_name: String,
+    pub title: String,
+    pub viewer_count: u64,
+    pub language: Option<String>,
+    pub game_name: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TwitchUserProfile {
@@ -720,6 +752,352 @@ impl TwitchGqlClient {
         });
         let _ = self.post_single(session, &payload).await?;
         Ok(())
+    }
+
+    /// Lightweight public batched live-status check for Radar personal lists (chunks of 30).
+    /// Uses zero OAuth credentials and fetches ZERO channel points data.
+    pub async fn fetch_radar_channels_live_batch(
+        &self,
+        logins: &[String],
+    ) -> AppResult<Vec<RadarLiveBatchItem>> {
+        if logins.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let query = r#"query($login: String!) {
+            user(login: $login) {
+                login
+                displayName
+                stream {
+                    id
+                    title
+                    viewersCount
+                    language
+                    game {
+                        name
+                    }
+                }
+            }
+        }"#;
+
+        let mut results = Vec::with_capacity(logins.len());
+
+        for chunk in logins.chunks(GQL_RADAR_BATCH_SIZE) {
+            let ops: Vec<Value> = chunk
+                .iter()
+                .map(|login| {
+                    json!({
+                        "query": query,
+                        "variables": { "login": login.to_lowercase() }
+                    })
+                })
+                .collect();
+
+            let body = Value::Array(ops);
+            let val = self.send_public_with_backoff(&body).await?;
+            let responses = match val {
+                Value::Array(arr) => arr,
+                other => vec![other],
+            };
+
+            for (idx, resp) in responses.into_iter().enumerate() {
+                let fallback_login = chunk
+                    .get(idx)
+                    .map(|s| s.to_lowercase())
+                    .unwrap_or_default();
+                let Some(user) = resp
+                    .get("data")
+                    .and_then(|d| d.get("user"))
+                    .filter(|u| !u.is_null())
+                else {
+                    if !fallback_login.is_empty() {
+                        results.push(RadarLiveBatchItem {
+                            display_name: fallback_login.clone(),
+                            login: fallback_login,
+                            is_live: false,
+                            title: None,
+                            game_name: None,
+                            viewer_count: None,
+                            language: None,
+                        });
+                    }
+                    continue;
+                };
+
+                let login = str_field(user, "login")
+                    .map(|s| s.to_lowercase())
+                    .unwrap_or(fallback_login);
+                let display_name = str_field(user, "displayName").unwrap_or_else(|| login.clone());
+                let stream = user.get("stream").filter(|s| !s.is_null());
+                let is_live = stream.is_some();
+
+                results.push(RadarLiveBatchItem {
+                    login,
+                    display_name,
+                    is_live,
+                    title: stream.and_then(|s| str_field(s, "title")),
+                    game_name: stream
+                        .and_then(|s| s.pointer("/game/name"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    viewer_count: stream
+                        .and_then(|s| s.get("viewersCount"))
+                        .and_then(Value::as_u64),
+                    language: stream.and_then(|s| str_field(s, "language")),
+                });
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Searches Twitch game/category names anonymously for the Radar category picker.
+    pub async fn search_twitch_categories(
+        &self,
+        query: &str,
+    ) -> AppResult<Vec<TwitchCategorySuggestion>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let gql = r#"query($q: String!) {
+            searchCategories(query: $q, first: 8) {
+                edges {
+                    node {
+                        id
+                        name
+                        displayName
+                        slug
+                    }
+                }
+            }
+        }"#;
+        let payload = json!({
+            "query": gql,
+            "variables": { "q": trimmed }
+        });
+
+        let data = self.send_public_with_backoff(&payload).await?;
+        let mut out = Vec::new();
+        if let Some(edges) = data
+            .pointer("/data/searchCategories/edges")
+            .and_then(Value::as_array)
+        {
+            for edge in edges {
+                let Some(node) = edge.get("node").filter(|n| !n.is_null()) else {
+                    continue;
+                };
+                let id = str_field(node, "id").unwrap_or_default();
+                let name = str_field(node, "name").unwrap_or_default();
+                let display_name = str_field(node, "displayName").unwrap_or_else(|| name.clone());
+                let slug = str_field(node, "slug");
+                if !name.is_empty() {
+                    out.push(TwitchCategorySuggestion {
+                        id,
+                        name,
+                        display_name,
+                        slug,
+                    });
+                }
+            }
+        }
+
+        // Exact fallback via `game(name:)` if search returned nothing
+        if out.is_empty() {
+            let exact_payload = json!({
+                "query": r#"query($name: String!) { game(name: $name) { id name displayName } }"#,
+                "variables": { "name": trimmed }
+            });
+            if let Ok(exact_data) = self.send_public_with_backoff(&exact_payload).await {
+                if let Some(game) = exact_data
+                    .pointer("/data/game")
+                    .filter(|g| !g.is_null())
+                {
+                    let name = str_field(game, "name").unwrap_or_else(|| trimmed.to_string());
+                    let display_name =
+                        str_field(game, "displayName").unwrap_or_else(|| name.clone());
+                    out.push(TwitchCategorySuggestion {
+                        id: str_field(game, "id").unwrap_or_default(),
+                        name,
+                        display_name,
+                        slug: None,
+                    });
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Fetches live streams in a Twitch game category sorted by viewer count (public GQL, cursor paginated).
+    pub async fn fetch_category_live_streams(
+        &self,
+        game_name: &str,
+        min_viewers: u64,
+        max_pages: usize,
+    ) -> AppResult<Vec<RadarCategoryStream>> {
+        let query = r#"query($name: String!, $first: Int!, $after: Cursor) {
+            game(name: $name) {
+                id
+                name
+                displayName
+                streams(first: $first, after: $after, options: { sort: VIEWER_COUNT }) {
+                    pageInfo {
+                        hasNextPage
+                    }
+                    edges {
+                        cursor
+                        node {
+                            id
+                            title
+                            viewersCount
+                            language
+                            broadcaster {
+                                login
+                                displayName
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let mut streams = Vec::new();
+        let mut cursor: Option<String> = None;
+        let pages = max_pages.clamp(1, 5);
+
+        for _ in 0..pages {
+            let payload = json!({
+                "query": query,
+                "variables": {
+                    "name": game_name,
+                    "first": 50,
+                    "after": cursor
+                }
+            });
+
+            let data = self.send_public_with_backoff(&payload).await?;
+            let Some(game) = data.pointer("/data/game").filter(|g| !g.is_null()) else {
+                if streams.is_empty() {
+                    return Err(AppError::Twitch(format!(
+                        "Category not found on Twitch: {game_name}"
+                    )));
+                }
+                break;
+            };
+
+            let canonical_name = str_field(game, "displayName")
+                .or_else(|| str_field(game, "name"))
+                .unwrap_or_else(|| game_name.to_string());
+
+            let edges = game
+                .pointer("/streams/edges")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            if edges.is_empty() {
+                break;
+            }
+
+            let mut lowest_viewers_on_page = u64::MAX;
+            for edge in &edges {
+                if let Some(c) = str_field(edge, "cursor") {
+                    cursor = Some(c);
+                }
+                let Some(node) = edge.get("node").filter(|n| !n.is_null()) else {
+                    continue;
+                };
+                let login = node
+                    .pointer("/broadcaster/login")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_lowercase())
+                    .unwrap_or_default();
+                if login.is_empty() {
+                    continue;
+                }
+                let display_name = node
+                    .pointer("/broadcaster/displayName")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| login.clone());
+                let title = str_field(node, "title").unwrap_or_default();
+                let viewer_count = node
+                    .get("viewersCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                lowest_viewers_on_page = lowest_viewers_on_page.min(viewer_count);
+                let language = str_field(node, "language");
+
+                streams.push(RadarCategoryStream {
+                    login,
+                    display_name,
+                    title,
+                    viewer_count,
+                    language,
+                    game_name: canonical_name.clone(),
+                });
+            }
+
+            let has_next = game
+                .pointer("/streams/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !has_next || cursor.is_none() || (min_viewers > 0 && lowest_viewers_on_page < min_viewers)
+            {
+                break;
+            }
+        }
+
+        Ok(streams)
+    }
+
+    /// Sends an anonymous public GraphQL request using Twitch's public Web Client-ID (no OAuth token).
+    async fn send_public_with_backoff(&self, body: &Value) -> AppResult<Value> {
+        let max_attempts = 3u32;
+        let mut last_err: Option<AppError> = None;
+
+        for attempt in 0..max_attempts {
+            let resp = self
+                .http
+                .post(GQL_URL)
+                .header("Client-Id", CLIENT_ID_WEB)
+                .json(body)
+                .send()
+                .await;
+
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    return Ok(r.json::<Value>().await?);
+                }
+                Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS || r.status().is_server_error() => {
+                    let status = r.status();
+                    let retry_after = r
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok());
+                    let delay = compute_backoff_ms(attempt, retry_after);
+                    last_err = Some(AppError::Twitch(format!("Twitch public GQL HTTP {status}")));
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let text = r.text().await.unwrap_or_default();
+                    return Err(AppError::Twitch(format!(
+                        "Twitch public GQL error ({status}): {text}"
+                    )));
+                }
+                Err(err) => {
+                    let delay = compute_backoff_ms(attempt, None);
+                    last_err = Some(AppError::Http(err));
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| AppError::Twitch("Public GQL request failed".to_string())))
     }
 
     async fn post_single(&self, session: &StoredSession, body: &Value) -> AppResult<Value> {

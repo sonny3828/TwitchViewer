@@ -13,6 +13,9 @@
   const snapshot = $derived(appStore.snapshot);
 
   let newBlacklistItem = $state("");
+  let newPriorityKw = $state("");
+  let newStopword = $state("");
+  let showStopwords = $state(false);
   let simChannel = $state("twitch");
   let simCommand = $state("!giveaway");
   let simulating = $state(false);
@@ -80,6 +83,52 @@
     if (!snapshot) return;
     await patchGiveaways({
       blacklist: snapshot.config.giveaways.blacklist.filter((c) => c !== cmd),
+    });
+  }
+
+  async function addPriorityKw() {
+    if (!snapshot) return;
+    const raw = newPriorityKw.trim().toLowerCase();
+    if (!raw) return;
+    if (snapshot.config.giveaways.priority_keywords.includes(raw)) {
+      newPriorityKw = "";
+      return;
+    }
+    await patchGiveaways({
+      priority_keywords: [...snapshot.config.giveaways.priority_keywords, raw],
+    });
+    newPriorityKw = "";
+  }
+
+  async function removePriorityKw(kw: string) {
+    if (!snapshot) return;
+    await patchGiveaways({
+      priority_keywords: snapshot.config.giveaways.priority_keywords.filter(
+        (w) => w !== kw,
+      ),
+    });
+  }
+
+  async function addStopword() {
+    if (!snapshot) return;
+    const raw = newStopword.trim().toLowerCase();
+    if (!raw) return;
+    if (snapshot.config.giveaways.plain_stopwords.includes(raw)) {
+      newStopword = "";
+      return;
+    }
+    await patchGiveaways({
+      plain_stopwords: [...snapshot.config.giveaways.plain_stopwords, raw],
+    });
+    newStopword = "";
+  }
+
+  async function removeStopword(word: string) {
+    if (!snapshot) return;
+    await patchGiveaways({
+      plain_stopwords: snapshot.config.giveaways.plain_stopwords.filter(
+        (w) => w !== word,
+      ),
     });
   }
 
@@ -363,6 +412,18 @@
           />
           <span>{t("settings.gw.exact_kw")}</span>
         </label>
+
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={snapshot.config.giveaways.auto_send_plain_words}
+            onchange={(e) =>
+              patchGiveaways({
+                auto_send_plain_words: e.currentTarget.checked,
+              })}
+          />
+          <span>{t("settings.gw.auto_send_plain")}</span>
+        </label>
       </div>
 
       <div class="field-row">
@@ -403,6 +464,57 @@
             onchange={(e) =>
               patchGiveaways({
                 window_seconds: Math.max(5, Number(e.currentTarget.value) || 45),
+              })}
+          />
+        </label>
+
+        <label>
+          <span>{t("settings.gw.plain_threshold")}</span>
+          <input
+            type="number"
+            min="2"
+            max="100"
+            value={snapshot.config.giveaways.plain_min_unique_users}
+            onchange={(e) =>
+              patchGiveaways({
+                plain_min_unique_users: Math.max(
+                  2,
+                  Number(e.currentTarget.value) || 12,
+                ),
+              })}
+          />
+        </label>
+
+        <label>
+          <span>{t("settings.gw.plain_window")}</span>
+          <input
+            type="number"
+            min="5"
+            max="300"
+            value={snapshot.config.giveaways.plain_window_seconds}
+            onchange={(e) =>
+              patchGiveaways({
+                plain_window_seconds: Math.max(
+                  5,
+                  Number(e.currentTarget.value) || 35,
+                ),
+              })}
+          />
+        </label>
+
+        <label>
+          <span>{t("settings.gw.mod_boost_threshold")}</span>
+          <input
+            type="number"
+            min="2"
+            max="100"
+            value={snapshot.config.giveaways.mod_boost_min_unique_users}
+            onchange={(e) =>
+              patchGiveaways({
+                mod_boost_min_unique_users: Math.max(
+                  2,
+                  Number(e.currentTarget.value) || 7,
+                ),
               })}
           />
         </label>
@@ -503,6 +615,65 @@
             </span>
           {/each}
         </div>
+      </div>
+
+      <div class="blacklist-block">
+        <span class="sub">
+          {t("settings.gw.priority_kw_title", {
+            count: snapshot.config.giveaways.priority_keywords.length,
+          })}
+        </span>
+        <div class="bl-add">
+          <input
+            type="text"
+            placeholder={t("settings.gw.priority_kw_placeholder")}
+            bind:value={newPriorityKw}
+            onkeydown={(e) => e.key === "Enter" && addPriorityKw()}
+          />
+          <button onclick={addPriorityKw}>{t("settings.gw.blacklist_add")}</button>
+        </div>
+        <div class="tag-list">
+          {#each snapshot.config.giveaways.priority_keywords as kw (kw)}
+            <span class="tag-chip">
+              {kw}
+              <button class="tag-x" onclick={() => removePriorityKw(kw)}>×</button>
+            </span>
+          {/each}
+        </div>
+      </div>
+
+      <div class="blacklist-block">
+        <div class="bl-add">
+          <span class="sub">
+            {t("settings.gw.stopwords_title", {
+              count: snapshot.config.giveaways.plain_stopwords.length,
+            })}
+          </span>
+          <button class="small" onclick={() => (showStopwords = !showStopwords)}>
+            {showStopwords
+              ? t("settings.gw.stopwords_toggle_hide")
+              : t("settings.gw.stopwords_toggle_show")}
+          </button>
+        </div>
+        {#if showStopwords}
+          <div class="bl-add">
+            <input
+              type="text"
+              placeholder={t("settings.gw.stopwords_placeholder")}
+              bind:value={newStopword}
+              onkeydown={(e) => e.key === "Enter" && addStopword()}
+            />
+            <button onclick={addStopword}>{t("settings.gw.blacklist_add")}</button>
+          </div>
+          <div class="tag-list">
+            {#each snapshot.config.giveaways.plain_stopwords as w (w)}
+              <span class="tag-chip">
+                {w}
+                <button class="tag-x" onclick={() => removeStopword(w)}>×</button>
+              </span>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
 

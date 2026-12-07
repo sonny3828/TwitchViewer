@@ -1026,6 +1026,8 @@ async fn handle_irc_event(
             user_id,
             username: _,
             text,
+            emotes,
+            is_privileged_announcer,
         } => {
             if state.paused.load(Ordering::Relaxed) {
                 return;
@@ -1047,7 +1049,15 @@ async fn handle_irc_event(
 
             let trigger = {
                 let mut det = detector.lock().await;
-                det.process_message(&channel, &user_id, &text, &g_cfg, Instant::now())
+                det.process_message_v2(
+                    &channel,
+                    &user_id,
+                    &text,
+                    &emotes,
+                    is_privileged_announcer,
+                    &g_cfg,
+                    Instant::now(),
+                )
             };
 
             let Some(trig) = trigger else {
@@ -1055,7 +1065,13 @@ async fn handle_irc_event(
             };
 
             let lang = state.lang();
-            let want_auto_send = ch_auto_override.unwrap_or(g_cfg.auto_send_global);
+            let base_auto_send = ch_auto_override.unwrap_or(g_cfg.auto_send_global);
+            // Safety: on main channels, plain words without `!` require explicit opt-in (`auto_send_plain_words`).
+            let want_auto_send = if trig.is_plain_word {
+                base_auto_send && g_cfg.auto_send_plain_words
+            } else {
+                base_auto_send
+            };
             let can_chat_edit = state.auth.read().await.has_chat_edit;
             let will_auto_send = want_auto_send && can_chat_edit;
 

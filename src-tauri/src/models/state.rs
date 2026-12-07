@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -7,7 +7,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify, RwLock};
 
-use super::config::{AppConfig, CURRENT_SCHEMA_VERSION};
+use super::config::{AppConfig, RadarConfig, CURRENT_SCHEMA_VERSION};
+use crate::engine::giveaway::GiveawayConfidence;
 use crate::i18n::Lang;
 use crate::storage::json_store::JsonStorage;
 use crate::storage::secrets::StoredSession;
@@ -18,6 +19,7 @@ use crate::twitch::spade::SpadeClient;
 
 pub const MAX_LOG_ENTRIES: usize = 500;
 pub const MAX_RECENT_GIVEAWAYS: usize = 200;
+pub const MAX_RADAR_ALERTS: usize = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -180,6 +182,62 @@ pub struct MemoryMetrics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarAlert {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub channel_login: String,
+    pub command: String,
+    pub unique_users: usize,
+    pub confidence: GiveawayConfidence,
+    pub is_plain_word: bool,
+    pub source_label: String,
+    pub stream_title: Option<String>,
+    pub viewer_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RadarChannelLiveInfo {
+    pub login: String,
+    pub display_name: String,
+    pub is_live: bool,
+    pub title: Option<String>,
+    pub game_name: Option<String>,
+    pub viewer_count: Option<u64>,
+    pub language: Option<String>,
+    pub joined_irc: bool,
+    pub source_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RadarCategoryRuntime {
+    pub category_id: String,
+    pub matched_live_count: usize,
+    pub joined_live_count: usize,
+    pub last_scanned_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RadarSummary {
+    pub enabled: bool,
+    pub active_sockets: usize,
+    pub listening_count: usize,
+    pub alerts_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarSnapshot {
+    pub config: RadarConfig,
+    pub active_sockets: usize,
+    pub listening_count: usize,
+    pub live_channels: HashMap<String, RadarChannelLiveInfo>,
+    pub category_runtime: HashMap<String, RadarCategoryRuntime>,
+    pub alerts: Vec<RadarAlert>,
+    pub last_list_scan_at: Option<DateTime<Utc>>,
+    pub last_category_scan_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub config: AppConfig,
     pub resolved_language: Lang,
@@ -194,6 +252,7 @@ pub struct AppSnapshot {
     pub logs: Vec<LogEntry>,
     pub memory: MemoryMetrics,
     pub webview_reopen_count: u64,
+    pub radar_summary: RadarSummary,
 }
 
 pub struct AppState {
@@ -211,6 +270,13 @@ pub struct AppState {
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
     pub logs: RwLock<VecDeque<LogEntry>>,
     pub joined_raid_ids: RwLock<VecDeque<String>>,
+    pub radar_alerts: RwLock<VecDeque<RadarAlert>>,
+    pub radar_live_channels: RwLock<HashMap<String, RadarChannelLiveInfo>>,
+    pub radar_category_runtime: RwLock<HashMap<String, RadarCategoryRuntime>>,
+    pub radar_active_sockets: AtomicUsize,
+    pub radar_last_list_scan_at: RwLock<Option<DateTime<Utc>>>,
+    pub radar_last_category_scan_at: RwLock<Option<DateTime<Utc>>>,
+    pub radar_notify: Arc<Notify>,
     pub paused: AtomicBool,
     pub is_quitting: AtomicBool,
     pub resolved_lang: AtomicU8,
@@ -268,6 +334,13 @@ impl AppState {
             active_campaigns: RwLock::new(Vec::new()),
             logs: RwLock::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
             joined_raid_ids: RwLock::new(VecDeque::with_capacity(64)),
+            radar_alerts: RwLock::new(VecDeque::with_capacity(MAX_RADAR_ALERTS)),
+            radar_live_channels: RwLock::new(HashMap::new()),
+            radar_category_runtime: RwLock::new(HashMap::new()),
+            radar_active_sockets: AtomicUsize::new(0),
+            radar_last_list_scan_at: RwLock::new(None),
+            radar_last_category_scan_at: RwLock::new(None),
+            radar_notify: Arc::new(Notify::new()),
             paused: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
             resolved_lang: AtomicU8::new(resolved_lang.as_u8()),
@@ -294,6 +367,33 @@ impl AppState {
             logs.pop_front();
         }
         logs.push_back(entry);
+    }
+
+    pub async fn push_radar_alert(&self, alert: RadarAlert) {
+        let mut alerts = self.radar_alerts.write().await;
+        if alerts.len() >= MAX_RADAR_ALERTS {
+            alerts.pop_back();
+        }
+        alerts.push_front(alert);
+    }
+
+    pub async fn radar_summary(&self) -> RadarSummary {
+        let enabled = self.config.read().await.radar.enabled;
+        let active_sockets = self.radar_active_sockets.load(Ordering::Relaxed);
+        let listening_count = self
+            .radar_live_channels
+            .read()
+            .await
+            .values()
+            .filter(|c| c.joined_irc)
+            .count();
+        let alerts_count = self.radar_alerts.read().await.len();
+        RadarSummary {
+            enabled,
+            active_sockets,
+            listening_count,
+            alerts_count,
+        }
     }
 
     pub async fn watching_count(&self) -> usize {

@@ -32,6 +32,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
     let irc_connected = state.irc_connected.load(Ordering::Relaxed);
     let webview_reopen_count = state.webview_reopen_count.load(Ordering::Relaxed);
     let memory = current_process_memory();
+    let radar_summary = state.radar_summary().await;
 
     Ok(AppSnapshot {
         config,
@@ -47,6 +48,7 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
         logs,
         memory,
         webview_reopen_count,
+        radar_summary,
     })
 }
 
@@ -332,6 +334,8 @@ pub async fn import_config_json(
     let chats = if paused { 0 } else { state.irc_joined_count().await };
     let _ = refresh_tray_state(&app, resolved, paused, watching, chats);
     state.engine_notify.notify_one();
+    state.radar_notify.notify_one();
+    emit_if_window_open(&app, crate::models::events::EVENT_RADAR_UPDATED, ());
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
     Ok(imported)
 }

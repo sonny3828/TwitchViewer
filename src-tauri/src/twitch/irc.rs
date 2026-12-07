@@ -39,6 +39,8 @@ pub enum IrcEvent {
         user_id: String,
         username: String,
         text: String,
+        emotes: String,
+        is_privileged_announcer: bool,
     },
     Notice {
         channel: Option<String>,
@@ -361,12 +363,20 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&username)
                 .to_string();
+            let emotes = tags.get("emotes").copied().unwrap_or_default().to_string();
+            let is_privileged_announcer = is_privileged_irc_sender(
+                &username,
+                tags.get("mod").copied().unwrap_or_default(),
+                tags.get("badges").copied().unwrap_or_default(),
+            );
 
             Some(ParsedIrc::Event(IrcEvent::PrivMsg {
                 channel,
                 user_id,
                 username,
                 text: msg_part.to_string(),
+                emotes,
+                is_privileged_announcer,
             }))
         }
         "NOTICE" => {
@@ -393,24 +403,50 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
     }
 }
 
+/// Checks whether a chat sender is the broadcaster, a channel moderator, or a known giveaway bot.
+pub fn is_privileged_irc_sender(username: &str, mod_tag: &str, badges_tag: &str) -> bool {
+    if mod_tag == "1" {
+        return true;
+    }
+    if badges_tag.split(',').any(|b| {
+        b.starts_with("broadcaster/") || b.starts_with("moderator/")
+    }) {
+        return true;
+    }
+    matches!(
+        username,
+        "streamelements"
+            | "nightbot"
+            | "wizebot"
+            | "streamlabs"
+            | "fossabot"
+            | "moobot"
+            | "botrix"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_twitch_privmsg_with_tags() {
-        let raw = "@badge-info=;badges=;color=#1E90FF;display-name=Alice;user-id=424242 :alice!alice@alice.tmi.twitch.tv PRIVMSG #streamer_one :!giveaway";
+        let raw = "@badge-info=;badges=moderator/1;color=#1E90FF;display-name=Alice;emotes=25:0-4;mod=1;user-id=424242 :alice!alice@alice.tmi.twitch.tv PRIVMSG #streamer_one :!giveaway";
         match parse_irc_line(raw) {
             Some(ParsedIrc::Event(IrcEvent::PrivMsg {
                 channel,
                 user_id,
                 username,
                 text,
+                emotes,
+                is_privileged_announcer,
             })) => {
                 assert_eq!(channel, "streamer_one");
                 assert_eq!(user_id, "424242");
                 assert_eq!(username, "alice");
                 assert_eq!(text, "!giveaway");
+                assert_eq!(emotes, "25:0-4");
+                assert!(is_privileged_announcer);
             }
             other => panic!("Unexpected parse result: {other:?}"),
         }

@@ -1,10 +1,17 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { i18n } from "../i18n/index.svelte";
-import type { AppSnapshot, LogEntry, MemoryMetrics } from "./types";
+import type {
+  AppSnapshot,
+  LogEntry,
+  MemoryMetrics,
+  RadarAlert,
+  RadarSnapshot,
+} from "./types";
 
 class AppStore {
   snapshot = $state<AppSnapshot | null>(null);
+  radar = $state<RadarSnapshot | null>(null);
   loading = $state(true);
   error = $state<string | null>(null);
   toast = $state<string | null>(null);
@@ -12,6 +19,7 @@ class AppStore {
   private ramTimer: number | null = null;
   private toastTimer: number | null = null;
   private refreshQueued = false;
+  private radarRefreshQueued = false;
 
   notify(message: string) {
     this.toast = message;
@@ -62,13 +70,53 @@ class AppStore {
     }
   }
 
+  async refreshRadar() {
+    try {
+      this.radar = await api.getRadarSnapshot();
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  private scheduleRadarRefresh() {
+    if (this.radarRefreshQueued) return;
+    this.radarRefreshQueued = true;
+    window.setTimeout(async () => {
+      this.radarRefreshQueued = false;
+      await this.refreshRadar();
+    }, 180);
+  }
+
   async init() {
     await this.refresh();
-    await this.refreshLogs();
+    await Promise.all([this.refreshLogs(), this.refreshRadar()]);
 
     this.unlisteners.push(
       await listen("tv://state-changed", () => {
         this.scheduleRefresh();
+      }),
+    );
+
+    this.unlisteners.push(
+      await listen("tv://radar-updated", () => {
+        this.scheduleRadarRefresh();
+      }),
+    );
+
+    this.unlisteners.push(
+      await listen<{ alert: RadarAlert }>("tv://radar-alert", (ev) => {
+        if (this.radar) {
+          this.radar.alerts = [
+            ev.payload.alert,
+            ...this.radar.alerts.slice(0, 99),
+          ];
+        }
+        if (this.snapshot) {
+          this.snapshot.radar_summary.alerts_count = Math.min(
+            100,
+            this.snapshot.radar_summary.alerts_count + 1,
+          );
+        }
       }),
     );
 

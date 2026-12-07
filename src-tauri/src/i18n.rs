@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::engine::giveaway::GiveawayConfidence;
 use crate::models::config::{LanguageSetting, WatchGoalAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +579,117 @@ pub fn err_token_invalid(lang: Lang) -> String {
     match lang {
         Lang::En => "Invalid or expired OAuth token / auth-token cookie.".to_string(),
         Lang::Fr => "Token ou cookie auth-token invalide ou expiré.".to_string(),
+    }
+}
+
+// ---------- Giveaways Radar (Toasts, Logs & Errors) ----------
+
+pub fn radar_confidence_label(lang: Lang, confidence: GiveawayConfidence) -> &'static str {
+    match (lang, confidence) {
+        (Lang::En, GiveawayConfidence::Command) => "!cmd",
+        (Lang::En, GiveawayConfidence::ModBoost) => "Mod/Bot Announcement",
+        (Lang::En, GiveawayConfidence::PriorityKeyword) => "Priority Keyword",
+        (Lang::En, GiveawayConfidence::PlainWord) => "Word",
+        (Lang::Fr, GiveawayConfidence::Command) => "!cmd",
+        (Lang::Fr, GiveawayConfidence::ModBoost) => "Annonce Mod/Bot",
+        (Lang::Fr, GiveawayConfidence::PriorityKeyword) => "Mot-clé",
+        (Lang::Fr, GiveawayConfidence::PlainWord) => "Mot",
+    }
+}
+
+pub fn toast_radar_title(lang: Lang, channel_login: &str, command: &str) -> String {
+    match lang {
+        Lang::En => format!("Radar Giveaway on {channel_login} — {command}"),
+        Lang::Fr => format!("Radar Giveaway sur {channel_login} — {command}"),
+    }
+}
+
+pub fn toast_radar_body(
+    lang: Lang,
+    unique_users: usize,
+    source_label: &str,
+    confidence: GiveawayConfidence,
+) -> String {
+    let badge = radar_confidence_label(lang, confidence);
+    match lang {
+        Lang::En => format!(
+            "Radar · {source_label} • {unique_users} unique users ({badge}) — Click to open channel"
+        ),
+        Lang::Fr => format!(
+            "Radar · {source_label} • {unique_users} utilisateurs uniques ({badge}) — Cliquer pour ouvrir la chaîne"
+        ),
+    }
+}
+
+pub fn log_radar_toggled(lang: Lang, enabled: bool) -> String {
+    match (lang, enabled) {
+        (Lang::En, true) => "[Radar] Giveaways Radar enabled (anonymous IRC pool starting).".to_string(),
+        (Lang::En, false) => "[Radar] Giveaways Radar paused (anonymous IRC sockets closed).".to_string(),
+        (Lang::Fr, true) => "[Radar] Radar Giveaways activé (démarrage du pool IRC anonyme).".to_string(),
+        (Lang::Fr, false) => "[Radar] Radar Giveaways mis en pause (sockets IRC anonymes fermés).".to_string(),
+    }
+}
+
+pub fn log_radar_imported(
+    lang: Lang,
+    added: usize,
+    tagged: usize,
+    skipped: usize,
+    tag: Option<&str>,
+) -> String {
+    match (lang, tag) {
+        (Lang::En, Some(t)) => format!(
+            "[Radar] Import [{t}]: {added} added, {tagged} tagged, {skipped} skipped."
+        ),
+        (Lang::En, None) => format!(
+            "[Radar] Import: {added} added, {tagged} updated, {skipped} skipped."
+        ),
+        (Lang::Fr, Some(t)) => format!(
+            "[Radar] Import [{t}] : {added} ajoutée(s), {tagged} taguée(s), {skipped} ignorée(s)."
+        ),
+        (Lang::Fr, None) => format!(
+            "[Radar] Import : {added} ajoutée(s), {tagged} mise(s) à jour, {skipped} ignorée(s)."
+        ),
+    }
+}
+
+pub fn log_radar_alert(
+    lang: Lang,
+    channel: &str,
+    command: &str,
+    unique_users: usize,
+    source_label: &str,
+    confidence: GiveawayConfidence,
+) -> String {
+    let badge = radar_confidence_label(lang, confidence);
+    match lang {
+        Lang::En => format!(
+            "[Radar · {source_label}] {command} detected on {channel} ({unique_users} unique users · {badge})."
+        ),
+        Lang::Fr => format!(
+            "[Radar · {source_label}] {command} détecté sur {channel} ({unique_users} utilisateurs uniques · {badge})."
+        ),
+    }
+}
+
+pub fn log_radar_word_ignored(lang: Lang, word: &str) -> String {
+    match lang {
+        Lang::En => format!("[Radar] Ignored word '{word}' (added to exclusions)."),
+        Lang::Fr => format!("[Radar] Mot '{word}' ignoré (ajouté aux exclusions)."),
+    }
+}
+
+pub fn err_radar_file_read(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Unable to read text file".to_string(),
+        Lang::Fr => "Impossible de lire le fichier texte".to_string(),
+    }
+}
+
+pub fn err_radar_empty_category(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Category name cannot be empty.".to_string(),
+        Lang::Fr => "Le nom de la catégorie ne peut pas être vide.".to_string(),
     }
 }
 

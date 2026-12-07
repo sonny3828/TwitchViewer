@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub watching: WatchingConfig,
     pub giveaways: GiveawayConfig,
     pub channels: Vec<ChannelConfig>,
+    pub radar: RadarConfig,
 }
 
 impl Default for AppConfig {
@@ -20,6 +21,7 @@ impl Default for AppConfig {
             watching: WatchingConfig::default(),
             giveaways: GiveawayConfig::default(),
             channels: Vec::new(),
+            radar: RadarConfig::default(),
         }
     }
 }
@@ -108,13 +110,28 @@ pub struct GiveawayConfig {
     pub auto_send_global: bool,
     pub windows_notifications: bool,
     pub command_prefix: String,
+    /// Level 2: detect isolated plain words without `!` (protected by 5 anti-false-positive safeguards).
+    #[serde(alias = "detect_plain_words")]
     pub detect_exact_short_keywords: bool,
+    /// Separate safety toggle: never auto-send plain words on main channels unless explicitly enabled.
+    pub auto_send_plain_words: bool,
     pub min_unique_users: usize,
     pub window_seconds: u64,
+    /// Independent stricter threshold for Level 2 plain words (default: 12 unique users).
+    pub plain_min_unique_users: usize,
+    /// Independent sliding window for Level 2 plain words (default: 35s).
+    pub plain_window_seconds: u64,
+    /// Reduced threshold for plain words when a Mod/Streamer/Bot announcement occurred within 3 min
+    /// OR when the word matches `priority_keywords` (default: 7 unique users).
+    pub mod_boost_min_unique_users: usize,
     pub cooldown_minutes: u64,
     pub jitter_min_ms: u64,
     pub jitter_max_ms: u64,
     pub blacklist: Vec<String>,
+    /// Editable EN/FR stopwords ignored by Level 2 plain-word detection.
+    pub plain_stopwords: Vec<String>,
+    /// Optional whitelist of priority words detected with reduced threshold even without mod cue.
+    pub priority_keywords: Vec<String>,
 }
 
 impl Default for GiveawayConfig {
@@ -125,14 +142,50 @@ impl Default for GiveawayConfig {
             windows_notifications: true,
             command_prefix: "!".to_string(),
             detect_exact_short_keywords: false,
+            auto_send_plain_words: false,
             min_unique_users: 8,
             window_seconds: 45,
+            plain_min_unique_users: 12,
+            plain_window_seconds: 35,
+            mod_boost_min_unique_users: 7,
             cooldown_minutes: 15,
             jitter_min_ms: 2000,
             jitter_max_ms: 7000,
             blacklist: default_giveaway_blacklist(),
+            plain_stopwords: default_plain_stopwords(),
+            priority_keywords: default_priority_keywords(),
         }
     }
+}
+
+pub fn default_plain_stopwords() -> Vec<String> {
+    [
+        "gg", "bg", "wp", "gl", "hf", "wtf", "lol", "mdr", "ptdr", "lmao", "lmfao", "kekw", "lul",
+        "omegalul", "pog", "poggers", "nice", "rip", "ripbozo", "f", "w", "l", "o7", "ez", "oof",
+        "bruh", "real", "true", "based", "clap", "hype", "raid", "sub", "oui", "non", "yes", "no",
+        "ok", "okay", "hi", "hey", "hello", "yo", "salut", "slt", "coucou", "cc", "bonjour", "bjr",
+        "bonsoir", "bsr", "merci", "ty", "thx", "bye", "ciao", "bonne", "nuit", "courage", "force",
+        "bravo", "bien", "joué", "cheh", "aie", "mdrr", "mdrrr", "ahah", "haha", "hahaha", "xd",
+        "sadge", "monkas", "pepeclap", "catjam",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn default_priority_keywords() -> Vec<String> {
+    [
+        "obsidian",
+        "obsidienne",
+        "sixpack",
+        "6pack",
+        "voiles",
+        "sails",
+        "giveaway",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 pub fn default_giveaway_blacklist() -> Vec<String> {
@@ -197,6 +250,76 @@ pub struct ChannelConfig {
     /// None = inherit global auto_send_global; Some(true/false) = per-channel override
     pub giveaway_auto_send: Option<bool>,
     pub watch_goal: Option<WatchGoalConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadarConfig {
+    /// Independent ON/OFF toggle for the anonymous Giveaways Radar.
+    pub enabled: bool,
+    /// Global maximum number of simultaneous live channels joined on the anonymous IRC pool (default 150, max 300).
+    pub max_online_channels: usize,
+    /// Native clickable Windows Toast notifications for Radar detections.
+    pub windows_notifications: bool,
+    /// Personal channel lists organized by tags (completely separate from main `channels`).
+    pub channels: Vec<RadarChannelConfig>,
+    /// Monitored Twitch game categories scanned automatically.
+    pub categories: Vec<RadarCategoryConfig>,
+}
+
+impl Default for RadarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_online_channels: 150,
+            windows_notifications: true,
+            channels: Vec::new(),
+            categories: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarChannelConfig {
+    pub login: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadarCategoryConfig {
+    pub id: String,
+    pub game_id: Option<String>,
+    /// Canonical Twitch category/game name (e.g. "Sea of Thieves").
+    pub name: String,
+    pub display_name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// ISO language codes (e.g. ["FR", "EN"]); empty = all languages.
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// Minimum viewer count (default: 5).
+    #[serde(default = "default_radar_min_viewers")]
+    pub min_viewers: u64,
+    /// Maximum viewer count (0 = unlimited).
+    #[serde(default)]
+    pub max_viewers: u64,
+    /// Optional title keyword filters (comma-separated in UI); empty = scan all matching streams.
+    #[serde(default)]
+    pub title_keywords: Vec<String>,
+    /// Per-category live stream limit (default: 50, max: 150).
+    #[serde(default = "default_radar_category_limit")]
+    pub max_channels: usize,
+}
+
+fn default_radar_min_viewers() -> u64 {
+    5
+}
+
+fn default_radar_category_limit() -> usize {
+    50
 }
 
 fn default_true() -> bool {

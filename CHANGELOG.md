@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Independent Giveaway Radar (`justinfan` anonymous read-only IRC)**: dedicated **Giveaway Radar** tab powered by a pure-Rust sharded anonymous WebSocket pool (`PASS SCHMOOPIIE`, `NICK justinfanXXXXX`, ~85 live channels per socket, 16 `JOIN`s / 10s throttle, configurable global cap of 150–300 simultaneous live channels, 0 `PRIVMSG` ever sent, independent ON/OFF toggle, active even when WebView2 is closed in the System Tray).
+- **Radar Source A — Personal Lists, Bulk `.txt` Import & Tags**: separate `radar.channels` config with native `.txt` picker or paste modal, automatic cleanup (`@`, Twitch URLs, duplicates, invalid logins), smart filename auto-tag (e.g. `SOT.txt` -> `SOT`), tag filter bar, live-only toggle, paginated rendering for 300+ channels, bulk tag actions (enable/disable/rename/delete), and lightweight public GQL batch live checks (chunks of 30 every 2m30s, zero channel-points overhead).
+- **Radar Source B — Automatic Twitch Category Scanner**: search & monitor Twitch game categories (e.g. *Sea of Thieves*) via public GQL every 4 minutes with configurable language filters (`All`, `FR`, `EN`, custom ISO codes), viewer range (`min_viewers` / `max_viewers`), optional title keywords, and per-category channel limit (default 50, max 150).
+- **Giveaway Detector v2 (Commands `!` + Plain Words without `!`)**: 5 anti-false-positive safeguards for plain isolated words — native IRCv3 `emotes=` filtering, strict single alphanumeric token (`2–24` chars), independent threshold/window (`12` unique users / `35s`), pre-populated editable EN/FR stopwords list, and 3-minute **Mod / Streamer / Bot announcement context boost** (lowering threshold to `7` unique users + high-confidence badge), plus editable **Priority Keywords** whitelist and separate `auto_send_plain_words` safety toggle (disabled by default on main channels).
+- **Persistent Radar Alerts Feed & 1-Click Ignore**: Rust 100-alert ring buffer preserved while in System Tray, confidence & source badges, clickable Windows Toast notifications (`Radar · <source>`), direct **Open on Twitch** button, and 1-click **Ignore this word** button adding false positives straight to exclusions.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

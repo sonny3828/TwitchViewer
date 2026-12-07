@@ -11,6 +11,13 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Radar Giveaways indépendant (IRC anonyme en lecture seule `justinfan`)** : onglet dédié **Radar Giveaways** propulsé par un pool WebSocket IRC anonyme shardé 100 % Rust (`PASS SCHMOOPIIE`, `NICK justinfanXXXXX`, ~85 chaînes live par socket, throttling 16 `JOIN` / 10s, plafond global configurable de 150 à 300 chaînes en ligne simultanées, lecture seule stricte sans aucun `PRIVMSG`, interrupteur ON/OFF indépendant, actif même fenêtre fermée dans le System Tray).
+- **Source Radar A — Listes perso, Import `.txt` en masse & Tags** : configuration dédiée `radar.channels` avec modale d'import `.txt` ou copier-coller, nettoyage automatique (`@`, URLs Twitch, doublons, formats invalides), auto-tag intelligent depuis le nom du fichier (ex. `SOT.txt` -> `SOT`), barre de tags, filtre en ligne uniquement, affichage fluide paginé pour 300+ chaînes, actions groupées sur le tag actif (activer/désactiver/renommer/supprimer) et vérification de statut live par lots GQL publics (chunks de 30 toutes les 2m30, zéro requête de points).
+- **Source Radar B — Scan automatique par Catégorie Twitch** : recherche et surveillance de catégories Twitch (ex. *Sea of Thieves*) via GQL public toutes les 4 minutes avec filtres par langues (`Toutes`, `FR`, `EN`, codes ISO libres), fourchette de viewers (`min_viewers` / `max_viewers`), mots-clés dans le titre optionnels et limite de chaînes par catégorie (50 par défaut, max 150).
+- **Moteur de détection Giveaways v2 (Commandes `!` + Mots sans `!`)** : 5 garde-fous anti-faux-positifs pour les mots simples — filtrage natif des emotes IRCv3 (`emotes=`), mot isolé strict (2–24 caractères alphanumériques), seuil/fenêtre renforcés indépendants (`12` utilisateurs uniques / `35s`), liste pré-remplie et éditable de stopwords EN/FR, et **boost de contexte Mod / Streamer / Bot** sur 3 minutes (seuil réduit à `7` utilisateurs uniques + badge haute confiance), plus liste blanche éditable de **Mots-clés prioritaires** et toggle séparé de sécurité `auto_send_plain_words` (désactivé par défaut sur les chaînes principales).
+- **Flux d'alertes persistantes & Exclusion en 1 clic** : ring buffer Rust de 100 alertes conservé dans le System Tray, badges de confiance et de source, notifications Windows natives cliquables (`Radar · <source>`), bouton **Ouvrir sur Twitch** et bouton rapide **Ignorer ce mot** en 1 clic.
+
 ## [1.1.0] - 2026-12-07
 
 ### Ajouts

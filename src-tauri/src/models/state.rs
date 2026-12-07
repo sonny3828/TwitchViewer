@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -255,6 +255,10 @@ pub struct AppSnapshot {
     pub auth: AuthSummary,
     pub hermes_connected: bool,
     pub irc_connected: bool,
+    /// Single source of truth from Rust scheduler: exact `channel_login` in Slot 1.
+    pub slot_1: Option<String>,
+    /// Single source of truth from Rust scheduler: exact `channel_login` in Slot 2.
+    pub slot_2: Option<String>,
     pub channels_runtime: HashMap<String, ChannelRuntimeState>,
     pub drops: Vec<DropProgressItem>,
     pub claimed_drops_history: Vec<ClaimedDropRecord>,
@@ -275,6 +279,9 @@ pub struct AppState {
     pub stats: RwLock<StatsStore>,
     pub session: RwLock<Option<StoredSession>>,
     pub auth: RwLock<AuthSummary>,
+    pub slot_1: RwLock<Option<String>>,
+    pub slot_2: RwLock<Option<String>>,
+    pub spade_confirmed_broadcasts: RwLock<HashSet<String>>,
     pub channels_runtime: RwLock<HashMap<String, ChannelRuntimeState>>,
     pub drops: RwLock<Vec<DropProgressItem>>,
     pub active_campaigns: RwLock<Vec<ActiveDropCampaign>>,
@@ -333,8 +340,8 @@ impl AppState {
         }
 
         let resolved_lang = Lang::resolve(config.system.language);
-        let gql = TwitchGqlClient::new(http.clone());
         let spade = SpadeClient::new(http.clone());
+        let gql = TwitchGqlClient::new(http.clone(), spade.device_id().to_string());
 
         Self {
             storage: Arc::new(storage),
@@ -346,6 +353,9 @@ impl AppState {
             stats: RwLock::new(stats),
             session: RwLock::new(None),
             auth: RwLock::new(AuthSummary::default()),
+            slot_1: RwLock::new(None),
+            slot_2: RwLock::new(None),
+            spade_confirmed_broadcasts: RwLock::new(HashSet::new()),
             channels_runtime: RwLock::new(channels_runtime),
             drops: RwLock::new(Vec::new()),
             active_campaigns: RwLock::new(Vec::new()),

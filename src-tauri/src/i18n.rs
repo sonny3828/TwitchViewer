@@ -339,8 +339,40 @@ pub fn log_slot_stopped(lang: Lang, login: &str) -> String {
 
 pub fn log_spade_slot_active(lang: Lang, slot_index: usize, login: &str, broadcast_id: &str) -> String {
     match lang {
-        Lang::En => format!("[Spade] Slot {slot_index}: {login} (broadcast_id={broadcast_id})"),
-        Lang::Fr => format!("[Spade] Slot {slot_index} : {login} (broadcast_id={broadcast_id})"),
+        Lang::En => format!("[Spade] Slot {slot_index} -> {login} (broadcast_id={broadcast_id})"),
+        Lang::Fr => format!("[Spade] Slot {slot_index} -> {login} (broadcast_id={broadcast_id})"),
+    }
+}
+
+pub fn log_spade_slot_freed(lang: Lang, slot_index: usize) -> String {
+    match lang {
+        Lang::En => format!("[Spade] Slot {slot_index} -> free"),
+        Lang::Fr => format!("[Spade] Slot {slot_index} -> libre"),
+    }
+}
+
+pub fn log_spade_first_204_confirmed(lang: Lang, login: &str, broadcast_id: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Spade] Confirmed HTTP 204 No Content on {login} (broadcast_id={broadcast_id})."
+        ),
+        Lang::Fr => format!(
+            "[Spade] Premier HTTP 204 No Content confirmé sur {login} (broadcast_id={broadcast_id})."
+        ),
+    }
+}
+
+pub fn log_gql_http200_error(lang: Lang, op_name: &str, detail: &str) -> String {
+    match lang {
+        Lang::En => format!("[GraphQL] {op_name} error (HTTP 200): {detail}"),
+        Lang::Fr => format!("[GraphQL] Erreur {op_name} (HTTP 200) : {detail}"),
+    }
+}
+
+pub fn err_invalid_slot(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Invalid watching slot (must be 1 or 2).".to_string(),
+        Lang::Fr => "Slot de visionnage invalide (doit être 1 ou 2).".to_string(),
     }
 }
 

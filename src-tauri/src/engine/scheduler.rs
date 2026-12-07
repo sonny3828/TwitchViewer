@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::models::config::{ChannelConfig, WatchGoalAction, WatchingConfig};
+use crate::models::config::{
+    ChannelConfig, ChannelMode, SlotSelectionMode, WatchGoalAction, WatchingConfig,
+};
 use crate::models::state::ChannelRuntimeState;
 use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem};
 
@@ -8,25 +10,34 @@ use crate::twitch::gql::{ActiveDropCampaign, DropProgressItem};
 /// Twitch Watch Streak validation (+300 to +450 pts) once per broadcast session.
 pub const WATCH_STREAK_LOAN_MINUTES: u32 = 7;
 
-#[derive(Debug, Clone, Default)]
+/// Single source of truth returned by the Rust watching scheduler.
+/// `slot_1` and `slot_2` hold the exact lowercase `channel_login` assigned to each slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WatchingSlotAllocation {
+    pub slot_1: Option<String>,
+    pub slot_2: Option<String>,
+    pub slot_1_channel_id: Option<String>,
+    pub slot_2_channel_id: Option<String>,
     pub active_slots: HashSet<String>,
     pub watch_streak_loan_channel_id: Option<String>,
 }
 
-/// **Couche 1 — Visionnage Actif (Spade `minute-watched`)**:
-/// Selects up to `max_active_watching_slots` (default: 2, Twitch channel points limit) live channels.
+/// **Tier 1 — Active Watching (Spade `minute-watched`)**:
+/// Selects up to `max_active_watching_slots` (default: 2, Twitch channel points limit) live channels
+/// and outputs explicit ordered `slot_1` and `slot_2` (`Option<String>` channel logins).
 ///
 /// Rules:
-/// - Only enabled, live channels with a known `broadcast_id` are eligible.
+/// - Only live channels with a valid `broadcast_id` in `ChannelMode::WatchAndChat` are eligible
+///   (`ChatOnly` and `Paused` channels NEVER occupy a watching slot).
 /// - Channels whose `watch_goal` has `NotifyAndSwitch` and is already completed are skipped.
-/// - When `prioritize_active_drops` is enabled, **at most 1** Drops-eligible channel is promoted
-///   into a **protected** slot (1 active Drops campaign at a time; never interrupted by Watch Streak loans).
-/// - Remaining slots are filled strictly by user priority.
-/// - When `prioritize_watch_streaks` is enabled and all slots are occupied with at least 1 non-Drops
-///   slot available, any enabled live channel outside the normal slots that has not yet validated
-///   its Watch Streak for its current `broadcast_id` borrows 1 non-Drops slot for 7 minutes (once
-///   per live session), then automatically returns the slot to the previous priority channel.
+/// - **`SlotSelectionMode::Manual`**: strictly preserves `manual_slot_1` in Slot 1 and
+///   `manual_slot_2` in Slot 2 as long as each assigned channel is live and eligible; if offline
+///   or unassigned, that slot stays free (`None`).
+/// - **`SlotSelectionMode::Auto`**: strictly picks the first 2 eligible channels in the exact
+///   saved list order (index 0 -> Slot 1, index 1 -> Slot 2), optionally ordering Sub channels
+///   first (`prioritize_subscribed`), promoting at most 1 channel matching a real active Drop
+///   campaign (`prioritize_active_drops`), or lending Slot 2 for 7 min when `prioritize_watch_streaks`
+///   is explicitly enabled.
 pub fn select_watching_slots(
     channels: &[ChannelConfig],
     runtime: &HashMap<String, ChannelRuntimeState>,
@@ -40,41 +51,50 @@ pub fn select_watching_slots(
     let mut active_drop_channels: HashSet<&str> = HashSet::new();
 
     for d in drops {
-        if !d.is_claimed && d.current_minutes < d.required_minutes {
+        if !d.is_claimed && (d.required_minutes == 0 || d.current_minutes < d.required_minutes) {
             if let Some(ref gid) = d.game_id {
-                active_drop_games.insert(gid.as_str());
+                if !gid.trim().is_empty() && gid != "0" {
+                    active_drop_games.insert(gid.as_str());
+                }
             }
             for ch_id in &d.allowed_channel_ids {
-                active_drop_channels.insert(ch_id.as_str());
+                if !ch_id.trim().is_empty() {
+                    active_drop_channels.insert(ch_id.as_str());
+                }
             }
         }
     }
     for c in active_campaigns {
         if let Some(ref gid) = c.game_id {
-            active_drop_games.insert(gid.as_str());
+            if !gid.trim().is_empty() && gid != "0" {
+                active_drop_games.insert(gid.as_str());
+            }
         }
         for ch_id in &c.allowed_channel_ids {
-            active_drop_channels.insert(ch_id.as_str());
+            if !ch_id.trim().is_empty() {
+                active_drop_channels.insert(ch_id.as_str());
+            }
         }
     }
 
     struct Eligible<'a> {
-        priority: usize,
+        list_index: usize,
         is_drop: bool,
         channel_id: String,
+        login: String,
         rt: &'a ChannelRuntimeState,
     }
 
     let mut eligible: Vec<Eligible<'_>> = Vec::new();
 
-    for ch in channels {
-        if !ch.enabled {
+    for (idx, ch) in channels.iter().enumerate() {
+        if ch.effective_mode() != ChannelMode::WatchAndChat {
             continue;
         }
         let Some(rt) = runtime.get(&ch.channel_id) else {
             continue;
         };
-        if !rt.is_live || rt.broadcast_id.is_none() {
+        if !rt.is_live || rt.broadcast_id.as_deref().map_or(true, |b| b.trim().is_empty()) {
             continue;
         }
         if let Some(ref goal) = ch.watch_goal {
@@ -87,13 +107,56 @@ pub fn select_watching_slots(
 
         let is_drop = is_channel_drop_eligible(rt, &active_drop_games, &active_drop_channels);
         eligible.push(Eligible {
-            priority: ch.priority,
+            list_index: idx,
             is_drop,
             channel_id: ch.channel_id.clone(),
+            login: ch.login.to_lowercase(),
             rt,
         });
     }
 
+    // Manual (Locked) mode: strictly honor manual_slot_1 and manual_slot_2 while live & eligible
+    if watching.slot_selection_mode == SlotSelectionMode::Manual {
+        let find_by_login = |target: &Option<String>| -> Option<&Eligible<'_>> {
+            let wanted = target.as_deref()?.trim();
+            if wanted.is_empty() {
+                return None;
+            }
+            eligible
+                .iter()
+                .find(|e| e.login.eq_ignore_ascii_case(wanted))
+        };
+
+        let s1 = find_by_login(&watching.manual_slot_1);
+        let s2 = if max_slots >= 2 {
+            find_by_login(&watching.manual_slot_2).filter(|e| {
+                s1.map(|first| first.channel_id != e.channel_id)
+                    .unwrap_or(true)
+            })
+        } else {
+            None
+        };
+
+        let mut active_slots = HashSet::with_capacity(max_slots);
+        if let Some(e) = s1 {
+            active_slots.insert(e.channel_id.clone());
+        }
+        if let Some(e) = s2 {
+            active_slots.insert(e.channel_id.clone());
+        }
+
+        return WatchingSlotAllocation {
+            slot_1: s1.map(|e| e.login.clone()),
+            slot_2: s2.map(|e| e.login.clone()),
+            slot_1_channel_id: s1.map(|e| e.channel_id.clone()),
+            slot_2_channel_id: s2.map(|e| e.channel_id.clone()),
+            active_slots,
+            watch_streak_loan_channel_id: None,
+        };
+    }
+
+    // Auto (Priorities) mode: preserve exact saved list order (index 0, 1, 2...)
+    // optionally ranking subscribed channels first by tier when `prioritize_subscribed` is enabled.
     if watching.prioritize_subscribed {
         eligible.sort_by_key(|e| {
             let sub_rank: u8 = if e.rt.is_subscribed { 0 } else { 1 };
@@ -102,55 +165,49 @@ pub fn select_watching_slots(
             } else {
                 u8::MAX
             };
-            (sub_rank, tier_desc, e.priority)
+            (sub_rank, tier_desc, e.list_index)
         });
     } else {
-        eligible.sort_by_key(|e| e.priority);
+        eligible.sort_by_key(|e| e.list_index);
     }
 
-    // 1. Build normal slot assignment (ordered: optional protected Drops slot first, then regular priority)
-    let mut protected_drop_id: Option<String> = None;
-    let mut normal_regular_ids: Vec<String> = Vec::new();
+    // 1. Build ordered slot selection:
+    //    - Strictly take the first 2 eligible channels (index 0 -> Slot 1, index 1 -> Slot 2).
+    //    - If `prioritize_active_drops` is enabled and a real active Drops campaign matches a channel,
+    //      promote at most 1 Drops-eligible channel into Slot 1 (protected from Watch Streak loans).
+    let mut protected_drop_idx: Option<usize> = None;
+    let mut ordered_picks: Vec<usize> = Vec::with_capacity(max_slots);
 
     if watching.prioritize_active_drops {
-        if let Some(drop_ch) = eligible.iter().find(|e| e.is_drop) {
-            protected_drop_id = Some(drop_ch.channel_id.clone());
+        if let Some(drop_pos) = eligible.iter().position(|e| e.is_drop) {
+            protected_drop_idx = Some(drop_pos);
+            ordered_picks.push(drop_pos);
         }
     }
 
-    for e in &eligible {
-        let total_selected =
-            usize::from(protected_drop_id.is_some()) + normal_regular_ids.len();
-        if total_selected >= max_slots {
+    for idx in 0..eligible.len() {
+        if ordered_picks.len() >= max_slots {
             break;
         }
-        if protected_drop_id.as_deref() == Some(e.channel_id.as_str()) {
+        if protected_drop_idx == Some(idx) {
             continue;
         }
-        normal_regular_ids.push(e.channel_id.clone());
+        ordered_picks.push(idx);
     }
 
-    let mut active_slots: HashSet<String> = HashSet::with_capacity(max_slots);
-    if let Some(ref did) = protected_drop_id {
-        active_slots.insert(did.clone());
-    }
-    for id in &normal_regular_ids {
-        active_slots.insert(id.clone());
-    }
-
-    // 2. Watch Streak 7-minute loan: only if enabled, slots are full, AND at least 1 non-Drops slot exists
+    // 2. Optional Watch Streak 7-minute loan: ONLY when explicitly enabled, all slots are occupied,
+    //    AND there is a non-Drops slot available to borrow temporarily.
     let mut watch_streak_loan_channel_id: Option<String> = None;
+    let has_non_drops_slot = ordered_picks
+        .iter()
+        .any(|&idx| protected_drop_idx != Some(idx));
 
-    if watching.prioritize_watch_streaks
-        && active_slots.len() >= max_slots
-        && !normal_regular_ids.is_empty()
-    {
-        // Candidates: eligible live channels NOT currently in normal slots that haven't completed
-        // their 7-minute Watch Streak for their current broadcast_id yet.
-        let needs_streak = |e: &Eligible<'_>| -> bool {
-            if active_slots.contains(&e.channel_id) {
+    if watching.prioritize_watch_streaks && ordered_picks.len() >= max_slots && has_non_drops_slot {
+        let needs_streak = |idx: usize| -> bool {
+            if ordered_picks.contains(&idx) {
                 return false;
             }
+            let e = &eligible[idx];
             let Some(ref bid) = e.rt.broadcast_id else {
                 return false;
             };
@@ -159,33 +216,47 @@ pub fn select_watching_slots(
             !already_done && e.rt.watch_streak_watched_minutes < WATCH_STREAK_LOAN_MINUTES
         };
 
-        // Stick with an already-active loan until its 7 minutes finish, otherwise pick highest priority waiting
-        let loan_candidate = eligible
-            .iter()
-            .find(|e| e.rt.watch_streak_loan_active && needs_streak(e))
-            .or_else(|| eligible.iter().find(|e| needs_streak(e)));
+        let loan_pos = (0..eligible.len())
+            .find(|&idx| eligible[idx].rt.watch_streak_loan_active && needs_streak(idx))
+            .or_else(|| (0..eligible.len()).find(|&idx| needs_streak(idx)));
 
-        if let Some(cand) = loan_candidate {
-            // Replace the lowest-priority non-Drops slot (last item of normal_regular_ids)
-            if let Some(displaced_id) = normal_regular_ids.last() {
-                active_slots.remove(displaced_id);
-                active_slots.insert(cand.channel_id.clone());
-                watch_streak_loan_channel_id = Some(cand.channel_id.clone());
+        if let Some(cand_pos) = loan_pos {
+            // Borrow the lowest-priority non-Drops slot (last non-protected entry in ordered_picks)
+            if let Some(slot_pos) = ordered_picks
+                .iter()
+                .rposition(|&idx| protected_drop_idx != Some(idx))
+            {
+                ordered_picks[slot_pos] = cand_pos;
+                watch_streak_loan_channel_id = Some(eligible[cand_pos].channel_id.clone());
             }
         }
     }
 
+    let s1 = ordered_picks.first().map(|&idx| &eligible[idx]);
+    let s2 = ordered_picks.get(1).map(|&idx| &eligible[idx]);
+
+    let mut active_slots = HashSet::with_capacity(ordered_picks.len());
+    if let Some(e) = s1 {
+        active_slots.insert(e.channel_id.clone());
+    }
+    if let Some(e) = s2 {
+        active_slots.insert(e.channel_id.clone());
+    }
+
     WatchingSlotAllocation {
+        slot_1: s1.map(|e| e.login.clone()),
+        slot_2: s2.map(|e| e.login.clone()),
+        slot_1_channel_id: s1.map(|e| e.channel_id.clone()),
+        slot_2_channel_id: s2.map(|e| e.channel_id.clone()),
         active_slots,
         watch_streak_loan_channel_id,
     }
 }
 
-/// **Couche 2 — Présence Chat IRC (`JOIN` multiplexé)**:
-/// Selects ALL enabled live channels (no 2-slot cap!) to `JOIN` on the single multiplexed
-/// IRC WebSocket so third-party bots (StreamElements, Wizebot, Streamlabs...) accumulate
-/// watchtime/uptime AND the giveaway detector monitors enabled chats.
-/// Channels are automatically excluded (`PART`) as soon as they go offline or are disabled.
+/// **Tier 2 — Multiplexed IRC Chat Presence (`JOIN`)**:
+/// Selects ALL live channels in `WatchAndChat` or `ChatOnly` mode (no 2-slot cap)
+/// to `JOIN` on the single multiplexed IRC WebSocket for 3rd-party bot watchtime and
+/// giveaway detection. `Paused` and offline channels are automatically excluded (`PART`).
 pub fn select_irc_presence_channels(
     channels: &[ChannelConfig],
     runtime: &HashMap<String, ChannelRuntimeState>,
@@ -194,7 +265,8 @@ pub fn select_irc_presence_channels(
 ) -> HashSet<String> {
     let mut logins = HashSet::new();
     for ch in channels {
-        if !ch.enabled {
+        let mode = ch.effective_mode();
+        if mode == ChannelMode::Paused {
             continue;
         }
         let is_live = runtime
@@ -204,7 +276,8 @@ pub fn select_irc_presence_channels(
         if !is_live {
             continue;
         }
-        let needs_presence = irc_chat_presence_enabled;
+        // `ChatOnly` explicitly requests IRC chat presence even if global Tier 2 toggle is off.
+        let needs_presence = irc_chat_presence_enabled || mode == ChannelMode::ChatOnly;
         let needs_giveaway = giveaways_enabled && ch.giveaway_monitor;
         if needs_presence || needs_giveaway {
             logins.insert(ch.login.to_lowercase());
@@ -213,6 +286,10 @@ pub fn select_irc_presence_channels(
     logins
 }
 
+/// Returns true ONLY when a channel matches a **real active Drop campaign**
+/// (explicitly listed in `allowed_channel_ids`, or streaming a game with an active Drop
+/// campaign while having Drops enabled). Never promotes a channel purely on an arbitrary
+/// `"Drops"` stream tag when no real Drop campaign is active.
 pub fn is_channel_drop_eligible(
     rt: &ChannelRuntimeState,
     active_drop_games: &HashSet<&str>,
@@ -222,11 +299,8 @@ pub fn is_channel_drop_eligible(
         return true;
     }
     if rt.has_active_drops {
-        if active_drop_games.is_empty() {
-            return true;
-        }
         if let Some(ref gid) = rt.game_id {
-            if active_drop_games.contains(gid.as_str()) {
+            if !gid.trim().is_empty() && active_drop_games.contains(gid.as_str()) {
                 return true;
             }
         }
@@ -247,6 +321,7 @@ mod tests {
             avatar_url: None,
             priority: prio,
             enabled: true,
+            mode: Some(ChannelMode::WatchAndChat),
             giveaway_monitor: true,
             giveaway_auto_send: None,
             watch_goal: None,
@@ -265,8 +340,99 @@ mod tests {
         }
     }
 
+    fn make_campaign(id: &str, game_id: Option<&str>, ch_ids: Vec<&str>) -> ActiveDropCampaign {
+        ActiveDropCampaign {
+            id: id.to_string(),
+            name: format!("Campaign {id}"),
+            game_id: game_id.map(String::from),
+            game_name: None,
+            image_url: None,
+            start_at: None,
+            end_at: None,
+            allowed_channel_ids: ch_ids.into_iter().map(String::from).collect(),
+            allow_is_enabled: false,
+        }
+    }
+
     #[test]
-    fn tier1_caps_at_two_and_promotes_only_one_drops_channel() {
+    fn auto_mode_strictly_selects_first_two_eligible_channels_never_1_and_3() {
+        let channels = vec![
+            make_channel("1", 0),
+            make_channel("2", 1),
+            make_channel("3", 2),
+        ];
+        let mut rt = HashMap::new();
+        rt.insert("1".into(), make_live("1", false, None));
+        rt.insert("2".into(), make_live("2", false, None));
+        // Even if ch #3 has a random "Drops" tag, with NO real active Drop campaign it MUST NOT jump ahead of #2!
+        rt.insert("3".into(), make_live("3", true, Some("g_random")));
+
+        let cfg = WatchingConfig::default();
+        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_1"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_2"));
+        assert_eq!(alloc.active_slots.len(), 2);
+        assert!(alloc.active_slots.contains("1"));
+        assert!(alloc.active_slots.contains("2"));
+        assert!(!alloc.active_slots.contains("3"));
+    }
+
+    #[test]
+    fn chat_only_and_paused_channels_never_occupy_watching_slots() {
+        let mut c2 = make_channel("2", 1);
+        c2.set_mode(ChannelMode::ChatOnly);
+        let mut c3 = make_channel("3", 2);
+        c3.set_mode(ChannelMode::Paused);
+
+        let channels = vec![make_channel("1", 0), c2, c3, make_channel("4", 3)];
+        let mut rt = HashMap::new();
+        rt.insert("1".into(), make_live("1", false, None));
+        rt.insert("2".into(), make_live("2", false, None));
+        rt.insert("3".into(), make_live("3", false, None));
+        rt.insert("4".into(), make_live("4", false, None));
+
+        let cfg = WatchingConfig::default();
+        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_1"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_4"));
+
+        let irc = select_irc_presence_channels(&channels, &rt, true, true);
+        assert!(irc.contains("ch_1"));
+        assert!(irc.contains("ch_2")); // ChatOnly joins IRC!
+        assert!(!irc.contains("ch_3")); // Paused does NOT join IRC!
+        assert!(irc.contains("ch_4"));
+    }
+
+    #[test]
+    fn manual_mode_locks_assigned_slots_strictly_while_online() {
+        let channels = vec![
+            make_channel("1", 0),
+            make_channel("2", 1),
+            make_channel("3", 2),
+        ];
+        let mut rt = HashMap::new();
+        rt.insert("1".into(), make_live("1", false, None));
+        rt.insert("2".into(), make_live("2", false, None));
+        rt.insert("3".into(), make_live("3", false, None));
+
+        let mut cfg = WatchingConfig::default();
+        cfg.slot_selection_mode = SlotSelectionMode::Manual;
+        cfg.manual_slot_1 = Some("ch_3".into());
+        cfg.manual_slot_2 = Some("ch_1".into());
+
+        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_3"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_1"));
+
+        // If ch_3 goes offline, Slot 1 becomes None (free) instead of auto-switching
+        rt.get_mut("3").unwrap().is_live = false;
+        let alloc2 = select_watching_slots(&channels, &rt, &[], &[], &cfg);
+        assert_eq!(alloc2.slot_1, None);
+        assert_eq!(alloc2.slot_2.as_deref(), Some("ch_1"));
+    }
+
+    #[test]
+    fn tier1_caps_at_two_and_promotes_only_one_real_drops_channel() {
         let channels = vec![
             make_channel("1", 0),
             make_channel("2", 1),
@@ -279,13 +445,17 @@ mod tests {
         rt.insert("3".into(), make_live("3", true, Some("g1")));
         rt.insert("4".into(), make_live("4", true, Some("g2")));
 
+        let campaigns = vec![
+            make_campaign("c1", Some("g1"), vec![]),
+            make_campaign("c2", Some("g2"), vec![]),
+        ];
+
         let mut cfg = WatchingConfig::default();
         cfg.prioritize_watch_streaks = false;
 
-        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc.active_slots.len(), 2);
-        assert!(alloc.active_slots.contains("3"));
-        assert!(alloc.active_slots.contains("1"));
+        let alloc = select_watching_slots(&channels, &rt, &[], &campaigns, &cfg);
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_3"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_1"));
         assert!(!alloc.active_slots.contains("4"));
         assert!(alloc.watch_streak_loan_channel_id.is_none());
     }
@@ -301,26 +471,22 @@ mod tests {
         rt.insert("1".into(), make_live("1", true, Some("g1")));
         rt.insert("2".into(), make_live("2", false, None));
         rt.insert("3".into(), make_live("3", false, None));
+        let campaigns = vec![make_campaign("c1", Some("g1"), vec![])];
 
-        let cfg = WatchingConfig::default(); // prioritize_active_drops=true, prioritize_watch_streaks=true
+        let mut cfg = WatchingConfig::default();
+        cfg.prioritize_watch_streaks = true;
 
-        // Before 7 min: ch 3 borrows ch 2's non-Drops slot; ch 1 (Drops) stays protected!
-        let alloc1 = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc1.active_slots.len(), 2);
-        assert!(alloc1.active_slots.contains("1"));
-        assert!(alloc1.active_slots.contains("3"));
-        assert!(!alloc1.active_slots.contains("2"));
+        let alloc1 = select_watching_slots(&channels, &rt, &[], &campaigns, &cfg);
+        assert_eq!(alloc1.slot_1.as_deref(), Some("ch_1"));
+        assert_eq!(alloc1.slot_2.as_deref(), Some("ch_3"));
         assert_eq!(alloc1.watch_streak_loan_channel_id.as_deref(), Some("3"));
 
-        // After ch 3 completes 7 min on broadcast b_3: slot returns to ch 2 automatically!
         rt.get_mut("3").unwrap().watch_streak_completed_broadcast_id = Some("b_3".into());
         rt.get_mut("3").unwrap().watch_streak_watched_minutes = WATCH_STREAK_LOAN_MINUTES;
 
-        let alloc2 = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc2.active_slots.len(), 2);
-        assert!(alloc2.active_slots.contains("1"));
-        assert!(alloc2.active_slots.contains("2"));
-        assert!(!alloc2.active_slots.contains("3"));
+        let alloc2 = select_watching_slots(&channels, &rt, &[], &campaigns, &cfg);
+        assert_eq!(alloc2.slot_1.as_deref(), Some("ch_1"));
+        assert_eq!(alloc2.slot_2.as_deref(), Some("ch_2"));
         assert!(alloc2.watch_streak_loan_channel_id.is_none());
     }
 
@@ -330,15 +496,16 @@ mod tests {
         let mut rt = HashMap::new();
         rt.insert("1".into(), make_live("1", true, Some("g1")));
         rt.insert("2".into(), make_live("2", false, None));
+        let campaigns = vec![make_campaign("c1", Some("g1"), vec![])];
 
         let mut cfg = WatchingConfig::default();
         cfg.max_active_watching_slots = 1;
         cfg.prioritize_active_drops = true;
         cfg.prioritize_watch_streaks = true;
 
-        let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc.active_slots.len(), 1);
-        assert!(alloc.active_slots.contains("1"));
+        let alloc = select_watching_slots(&channels, &rt, &[], &campaigns, &cfg);
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_1"));
+        assert_eq!(alloc.slot_2, None);
         assert!(alloc.watch_streak_loan_channel_id.is_none());
     }
 
@@ -347,7 +514,7 @@ mod tests {
         let mut c4 = make_channel("4", 3);
         c4.giveaway_monitor = false;
         let mut c5 = make_channel("5", 4);
-        c5.enabled = false;
+        c5.set_mode(ChannelMode::Paused);
 
         let channels = vec![
             make_channel("1", 0),
@@ -390,10 +557,8 @@ mod tests {
 
         let cfg = WatchingConfig::default();
         let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc.active_slots.len(), 2);
-        assert!(!alloc.active_slots.contains("1"));
-        assert!(alloc.active_slots.contains("2"));
-        assert!(alloc.active_slots.contains("3"));
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_2"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_3"));
     }
 
     #[test]
@@ -428,11 +593,7 @@ mod tests {
         cfg.prioritize_subscribed = true;
 
         let alloc = select_watching_slots(&channels, &rt, &[], &[], &cfg);
-        assert_eq!(alloc.active_slots.len(), 2);
-        // Must pick T3 ("3") and T2 ("4") over T1 ("2") and non-sub ("1")
-        assert!(alloc.active_slots.contains("3"));
-        assert!(alloc.active_slots.contains("4"));
-        assert!(!alloc.active_slots.contains("1"));
-        assert!(!alloc.active_slots.contains("2"));
+        assert_eq!(alloc.slot_1.as_deref(), Some("ch_3"));
+        assert_eq!(alloc.slot_2.as_deref(), Some("ch_4"));
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -6,6 +7,7 @@ use rand::Rng;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::{mpsc, RwLock};
 
 use crate::error::{AppError, AppResult};
 use crate::storage::secrets::StoredSession;
@@ -226,11 +228,37 @@ struct GqlDropCampaign {
 #[derive(Clone)]
 pub struct TwitchGqlClient {
     http: Client,
+    device_id: String,
+    error_sink: Arc<RwLock<Option<mpsc::UnboundedSender<(String, String)>>>>,
 }
 
 impl TwitchGqlClient {
-    pub fn new(http: Client) -> Self {
-        Self { http }
+    pub fn new(http: Client, device_id: String) -> Self {
+        Self {
+            http,
+            device_id,
+            error_sink: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Registers a global sink invoked whenever Twitch GraphQL returns HTTP 200 OK
+    /// with a non-empty JSON `"errors"` array (`(operation_name, error_summary)`).
+    pub async fn set_error_sink(&self, tx: mpsc::UnboundedSender<(String, String)>) {
+        *self.error_sink.write().await = Some(tx);
+    }
+
+    async fn report_http200_errors(&self, req_body: &Value, resp_val: &Value) {
+        let found = extract_http200_gql_errors(req_body, resp_val);
+        if found.is_empty() {
+            return;
+        }
+        let sink = self.error_sink.read().await.clone();
+        for (op_name, detail) in found {
+            tracing::warn!("[GraphQL] HTTP 200 error in {op_name}: {detail}");
+            if let Some(ref tx) = sink {
+                let _ = tx.send((op_name, detail));
+            }
+        }
     }
 
     pub fn build_http_client() -> AppResult<Client> {
@@ -838,6 +866,86 @@ impl TwitchGqlClient {
         parse_drop_campaigns(campaigns_val, None, true, "ViewerDropsDashboard")
     }
 
+    /// Fetches detailed campaign metadata (`timeBasedDrops`, `allow.channels`, `game`) for a single
+    /// active campaign ID via `DropCampaignDetails` when `ViewerDropsDashboard` omits drop tiers.
+    pub async fn fetch_drop_campaign_details(
+        &self,
+        session: &StoredSession,
+        campaign_id: &str,
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        let cid = campaign_id.trim();
+        if cid.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let payload = json!({
+            "operationName": "DropCampaignDetails",
+            "query": r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
+                user(login: $channelLogin) {
+                    dropCampaign(id: $dropID) {
+                        id
+                        name
+                        status
+                        startAt
+                        endAt
+                        accountLinkURL
+                        imageURL
+                        game {
+                            id
+                            name
+                            displayName
+                        }
+                        allow {
+                            isEnabled
+                            channels {
+                                id
+                                name
+                                displayName
+                            }
+                        }
+                        timeBasedDrops {
+                            id
+                            name
+                            startAt
+                            endAt
+                            requiredMinutesWatched
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                            self {
+                                currentMinutesWatched
+                                dropInstanceID
+                                isClaimed
+                                hasPreconditionsMet
+                            }
+                        }
+                    }
+                }
+            }"#,
+            "variables": {
+                "dropID": cid,
+                "channelLogin": session.login.to_lowercase()
+            }
+        });
+
+        let data = self.post_single(session, &payload).await?;
+        check_gql_errors(&data, "DropCampaignDetails")?;
+
+        let Some(camp_val) = data
+            .pointer("/data/user/dropCampaign")
+            .filter(|v| !v.is_null())
+        else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+
+        let wrapped = Value::Array(vec![camp_val.clone()]);
+        parse_drop_campaigns(&wrapped, None, false, "DropCampaignDetails")
+    }
+
     /// Queries `user.channel.viewerDropCampaigns` in a single batched POST for live monitored
     /// channels — crucial for discovering channel-specific or `game: null` Twitch badge campaigns
     /// immediately when watching starts, even before `dropCampaignsInProgress` lists them.
@@ -1440,13 +1548,16 @@ impl TwitchGqlClient {
                 .http
                 .post(GQL_URL)
                 .header("Client-Id", CLIENT_ID_WEB)
+                .header("X-Device-Id", &self.device_id)
                 .json(body)
                 .send()
                 .await;
 
             match resp {
                 Ok(r) if r.status().is_success() => {
-                    return Ok(r.json::<Value>().await?);
+                    let val = r.json::<Value>().await?;
+                    self.report_http200_errors(body, &val).await;
+                    return Ok(val);
                 }
                 Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS || r.status().is_server_error() => {
                     let status = r.status();
@@ -1502,13 +1613,16 @@ impl TwitchGqlClient {
                 .post(GQL_URL)
                 .header("Client-Id", &session.client_id)
                 .header("Authorization", format!("OAuth {}", session.access_token))
+                .header("X-Device-Id", &self.device_id)
                 .json(body)
                 .send()
                 .await;
 
             match resp {
                 Ok(r) if r.status().is_success() => {
-                    return Ok(r.json::<Value>().await?);
+                    let val = r.json::<Value>().await?;
+                    self.report_http200_errors(body, &val).await;
+                    return Ok(val);
                 }
                 Ok(r) if r.status() == StatusCode::UNAUTHORIZED => {
                     return Err(AppError::Auth(
@@ -1566,6 +1680,59 @@ fn compute_backoff_ms(attempt: u32, retry_after_secs: Option<u64>) -> u64 {
     let base = 750u64.saturating_mul(1u64 << attempt.min(5));
     let jitter: u64 = rand::thread_rng().gen_range(0..=400);
     (base + jitter).min(30_000)
+}
+
+/// Global HTTP 200 GraphQL error inspector supporting both single and batched payloads.
+/// Returns `(operation_name, error_summary)` pairs for every response item containing `"errors"`.
+pub fn extract_http200_gql_errors(req_body: &Value, resp_val: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+
+    let inspect_one = |req_item: Option<&Value>, resp_item: &Value, out: &mut Vec<(String, String)>| {
+        let Some(errors) = resp_item.get("errors").and_then(Value::as_array) else {
+            return;
+        };
+        if errors.is_empty() {
+            return;
+        }
+        let op_name = resp_item
+            .pointer("/extensions/operationName")
+            .and_then(Value::as_str)
+            .or_else(|| req_item.and_then(|r| r.get("operationName")).and_then(Value::as_str))
+            .unwrap_or("GraphQL")
+            .to_string();
+
+        let messages: Vec<String> = errors
+            .iter()
+            .map(|e| {
+                let msg = e
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown GraphQL error");
+                if let Some(code) = e.pointer("/extensions/code").and_then(Value::as_str) {
+                    format!("{msg} ({code})")
+                } else {
+                    msg.to_string()
+                }
+            })
+            .collect();
+
+        out.push((op_name, messages.join("; ")));
+    };
+
+    match resp_val {
+        Value::Array(resp_arr) => {
+            let req_arr = req_body.as_array();
+            for (idx, resp_item) in resp_arr.iter().enumerate() {
+                let req_item = req_arr.and_then(|a| a.get(idx));
+                inspect_one(req_item, resp_item, &mut out);
+            }
+        }
+        single => {
+            inspect_one(Some(req_body), single, &mut out);
+        }
+    }
+
+    out
 }
 
 fn check_gql_errors(data: &Value, op_name: &str) -> AppResult<()> {
@@ -2098,5 +2265,35 @@ mod tests {
         assert_eq!(merged[0].drop_instance_id.as_deref(), Some("inst-1"));
         assert_eq!(merged[0].image_url.as_deref(), Some("https://img/badge.png"));
         assert_eq!(merged[0].allowed_channel_ids, vec!["ch-1".to_string()]);
+    }
+
+    #[test]
+    fn extracts_graphql_errors_from_http_200_single_and_batch_responses() {
+        let req_single = json!({ "operationName": "Inventory" });
+        let resp_single = json!({
+            "errors": [
+                {
+                    "message": "PersistedQueryNotFound",
+                    "extensions": { "code": "PERSISTED_QUERY_NOT_FOUND" }
+                }
+            ]
+        });
+        let errs = extract_http200_gql_errors(&req_single, &resp_single);
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].0, "Inventory");
+        assert!(errs[0].1.contains("PersistedQueryNotFound"));
+
+        let req_batch = json!([
+            { "operationName": "ChannelPointsContext" },
+            { "operationName": "ChannelDropCampaigns" }
+        ]);
+        let resp_batch = json!([
+            { "data": { "user": { "id": "1" } } },
+            { "errors": [{ "message": "service error" }] }
+        ]);
+        let batch_errs = extract_http200_gql_errors(&req_batch, &resp_batch);
+        assert_eq!(batch_errs.len(), 1);
+        assert_eq!(batch_errs[0].0, "ChannelDropCampaigns");
+        assert_eq!(batch_errs[0].1, "service error");
     }
 }

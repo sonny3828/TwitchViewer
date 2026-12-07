@@ -65,23 +65,64 @@ impl Default for SystemConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotSelectionMode {
+    /// Automatically fills Slot 1 & Slot 2 with the first 2 eligible live channels in saved priority order.
+    Auto,
+    /// Keeps manually assigned channels locked to Slot 1 & Slot 2 as long as they remain live.
+    Manual,
+}
+
+impl Default for SlotSelectionMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMode {
+    /// Eligible for the 2 active Spade watching slots + IRC chat presence (default).
+    WatchAndChat,
+    /// Joins IRC chat only (giveaways / 3rd-party bot watchtime), never occupies a watching slot.
+    ChatOnly,
+    /// Completely paused (neither Spade watching nor IRC chat).
+    Paused,
+}
+
+impl Default for ChannelMode {
+    fn default() -> Self {
+        Self::WatchAndChat
+    }
+}
+
 /// 2-tier multi-channel architecture:
 /// - Tier 1 (Active Watching / Spade `minute-watched`): capped at 2 concurrent streams by default
 ///   (Twitch channel points limit; 1 active Drops campaign slot prioritized at a time).
-/// - Tier 2 (IRC Chat Presence / multiplexed `JOIN`): joins ALL enabled live channels with no 2-slot cap
-///   to accumulate third-party bot watchtime (StreamElements, Wizebot, Streamlabs...) and monitor giveaways.
+/// - Tier 2 (IRC Chat Presence / multiplexed `JOIN`): joins ALL live channels in `WatchAndChat` or
+///   `ChatOnly` mode with no 2-slot cap to accumulate third-party bot watchtime and monitor giveaways.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatchingConfig {
     /// Tier 1 max simultaneous active watching slots (default: 2, Twitch channel points limit).
     #[serde(alias = "max_concurrent_streams")]
     pub max_active_watching_slots: usize,
-    /// Tier 2 multiplexed IRC chat presence across ALL enabled live channels.
+    /// Slot assignment strategy: Auto (priorities) vs. Manual (locked Slot 1 / Slot 2).
+    #[serde(default)]
+    pub slot_selection_mode: SlotSelectionMode,
+    /// Manually assigned channel login for Slot 1 (used when `slot_selection_mode == Manual`).
+    #[serde(default)]
+    pub manual_slot_1: Option<String>,
+    /// Manually assigned channel login for Slot 2 (used when `slot_selection_mode == Manual`).
+    #[serde(default)]
+    pub manual_slot_2: Option<String>,
+    /// Tier 2 multiplexed IRC chat presence across ALL live non-paused channels.
     pub irc_chat_presence_enabled: bool,
     pub prioritize_active_drops: bool,
     /// Temporarily lends 1 non-Drops Spade slot for 7 minutes (once per live broadcast)
-    /// to newly live enabled channels so their Twitch Watch Streak is preserved (+300 to +450 pts).
-    #[serde(default = "default_true")]
+    /// to newly live eligible channels so their Twitch Watch Streak is preserved (+300 to +450 pts).
+    #[serde(default)]
     pub prioritize_watch_streaks: bool,
     /// Prioritize subscribed (Sub) live channels on the 2 active Spade slots
     /// (ordered by sub_tier descending, then manual priority) to maximize pts/h.
@@ -99,9 +140,12 @@ impl Default for WatchingConfig {
     fn default() -> Self {
         Self {
             max_active_watching_slots: 2,
+            slot_selection_mode: SlotSelectionMode::Auto,
+            manual_slot_1: None,
+            manual_slot_2: None,
             irc_chat_presence_enabled: true,
             prioritize_active_drops: true,
-            prioritize_watch_streaks: true,
+            prioritize_watch_streaks: false,
             prioritize_subscribed: false,
             auto_claim_bonus_chests: true,
             auto_claim_drops: true,
@@ -255,11 +299,35 @@ pub struct ChannelConfig {
     pub priority: usize,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Explicit 3-state behavior (`watch_and_chat`, `chat_only`, `paused`).
+    /// When absent in legacy configs, transparently derived from `enabled`.
+    #[serde(default)]
+    pub mode: Option<ChannelMode>,
     #[serde(default = "default_true")]
     pub giveaway_monitor: bool,
     /// None = inherit global auto_send_global; Some(true/false) = per-channel override
     pub giveaway_auto_send: Option<bool>,
     pub watch_goal: Option<WatchGoalConfig>,
+}
+
+impl ChannelConfig {
+    pub fn effective_mode(&self) -> ChannelMode {
+        match self.mode {
+            Some(m) => m,
+            None => {
+                if self.enabled {
+                    ChannelMode::WatchAndChat
+                } else {
+                    ChannelMode::Paused
+                }
+            }
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: ChannelMode) {
+        self.mode = Some(mode);
+        self.enabled = mode != ChannelMode::Paused;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

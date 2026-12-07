@@ -22,6 +22,8 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
     let config = state.config.read().await.clone();
     let resolved_language = state.lang();
     let auth = state.auth.read().await.clone();
+    let slot_1 = state.slot_1.read().await.clone();
+    let slot_2 = state.slot_2.read().await.clone();
     let channels_runtime = state.channels_runtime.read().await.clone();
     let drops = state.drops.read().await.clone();
     let claimed_drops_history = state.cache.read().await.claimed_drops_history.clone();
@@ -41,6 +43,8 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
         auth,
         hermes_connected,
         irc_connected,
+        slot_1,
+        slot_2,
         channels_runtime,
         drops,
         claimed_drops_history,

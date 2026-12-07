@@ -22,7 +22,7 @@ use crate::engine::scheduler::{
     WATCH_STREAK_LOAN_MINUTES,
 };
 use crate::i18n;
-use crate::models::config::{WatchGoalAction, WebhookEventType};
+use crate::models::config::{ChannelMode, WatchGoalAction, WebhookEventType};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
     AppState, ChannelRuntimeState, GiveawayRecord, LogCategory, LogEntry, MAX_RECENT_GIVEAWAYS,
@@ -46,16 +46,18 @@ pub fn spawn_background_engine(app: AppHandle) {
     let (hermes_ev_tx, mut hermes_ev_rx) = mpsc::channel::<RealtimeEvent>(128);
     let (irc_cmd_tx, irc_cmd_rx) = mpsc::channel::<IrcCommand>(128);
     let (irc_ev_tx, mut irc_ev_rx) = mpsc::channel::<IrcEvent>(512);
+    let (gql_err_tx, mut gql_err_rx) = mpsc::unbounded_channel::<(String, String)>();
 
     spawn_hermes_client(hermes_cmd_rx, hermes_ev_tx);
     spawn_irc_client(irc_cmd_rx, irc_ev_tx);
 
-    // Register socket command channels synchronously so startup session restore cannot race.
+    // Register socket command channels & global GQL error interceptor synchronously so startup cannot race.
     {
         let state = app.state::<AppState>();
         tauri::async_runtime::block_on(async {
             *state.hermes_cmd_tx.write().await = Some(hermes_cmd_tx.clone());
             *state.irc_cmd_tx.write().await = Some(irc_cmd_tx.clone());
+            state.gql.set_error_sink(gql_err_tx).await;
         });
     }
 
@@ -64,7 +66,7 @@ pub fn spawn_background_engine(app: AppHandle) {
         let mut spade_tick = tokio::time::interval(Duration::from_secs(60));
         let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
-        let mut drops_tick = tokio::time::interval(Duration::from_secs(240));
+        let mut drops_tick = tokio::time::interval(Duration::from_secs(180));
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
 
         // Skip immediate bursts on startup
@@ -147,6 +149,22 @@ pub fn spawn_background_engine(app: AppHandle) {
 
                 Some(irc_ev) = irc_ev_rx.recv() => {
                     handle_irc_event(&app, &detector, &irc_cmd_tx, irc_ev).await;
+                }
+
+                Some((op_name, detail)) = gql_err_rx.recv() => {
+                    let state = app.state::<AppState>();
+                    let lang = state.lang();
+                    let entry = LogEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        category: LogCategory::Error,
+                        channel_login: None,
+                        message: i18n::log_gql_http200_error(lang, &op_name, &detail),
+                        giveaway_command: None,
+                        giveaway_auto_sent: None,
+                    };
+                    state.push_log(entry.clone()).await;
+                    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
                 }
             }
         }
@@ -334,7 +352,7 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
         let mut game_ids = HashSet::new();
         let mut logins = Vec::new();
         for ch in &cfg.channels {
-            if !ch.enabled {
+            if ch.effective_mode() == ChannelMode::Paused {
                 continue;
             }
             ch_ids.insert(ch.channel_id.clone());
@@ -371,7 +389,7 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
         }
     };
 
-    let (dashboard_campaigns, dashboard_drops) =
+    let (mut dashboard_campaigns, mut dashboard_drops) =
         match state.gql.fetch_active_drop_campaigns(session).await {
             Ok(pair) => pair,
             Err(err) => {
@@ -392,6 +410,34 @@ pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSessio
                 (Vec::new(), Vec::new())
             }
         };
+
+    // Fallback: if ViewerDropsDashboard returned active campaigns matching our games or with
+    // `game: null` (Twitch badge campaigns) without `timeBasedDrops`, fetch their details via `DropCampaignDetails`.
+    let camps_with_drops: HashSet<String> = dashboard_drops
+        .iter()
+        .map(|d| d.campaign_id.clone())
+        .collect();
+    let detail_candidates: Vec<String> = dashboard_campaigns
+        .iter()
+        .filter(|c| !c.id.is_empty() && !camps_with_drops.contains(&c.id))
+        .filter(|c| {
+            c.game_id.is_none()
+                || c.game_id
+                    .as_ref()
+                    .map(|g| monitored_game_ids.contains(g))
+                    .unwrap_or(false)
+        })
+        .take(10)
+        .map(|c| c.id.clone())
+        .collect();
+    for camp_id in detail_candidates {
+        if let Ok((extra_camps, extra_drops)) =
+            state.gql.fetch_drop_campaign_details(session, &camp_id).await
+        {
+            dashboard_campaigns.extend(extra_camps);
+            dashboard_drops.extend(extra_drops);
+        }
+    }
 
     let (channel_campaigns, channel_drops) = if !live_logins.is_empty() {
         match state
@@ -733,12 +779,25 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             .await
         {
             Ok(status_code) => {
+                let confirm_key = format!("{}::{}", target.login, target.broadcast_id);
+                let is_first_204 = {
+                    let mut seen = state.spade_confirmed_broadcasts.write().await;
+                    if seen.len() > 256 {
+                        seen.clear();
+                    }
+                    seen.insert(confirm_key)
+                };
+                let msg = if is_first_204 && status_code == 204 {
+                    i18n::log_spade_first_204_confirmed(lang, &target.login, &target.broadcast_id)
+                } else {
+                    i18n::log_spade_ok(lang, &target.login, status_code)
+                };
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
                     category: LogCategory::System,
                     channel_login: Some(target.login.clone()),
-                    message: i18n::log_spade_ok(lang, &target.login, status_code),
+                    message: msg,
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
@@ -917,7 +976,19 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         select_watching_slots(&channels, &rt, &drops, &campaigns, &watching_cfg)
     };
     let selected_slots = allocation.active_slots;
+    let new_slot_1 = allocation.slot_1;
+    let new_slot_2 = allocation.slot_2;
     let loan_ch_id = allocation.watch_streak_loan_channel_id;
+
+    let (prev_slot_1, prev_slot_2) = {
+        let mut s1 = state.slot_1.write().await;
+        let mut s2 = state.slot_2.write().await;
+        let prev1 = s1.clone();
+        let prev2 = s2.clone();
+        *s1 = new_slot_1.clone();
+        *s2 = new_slot_2.clone();
+        (prev1, prev2)
+    };
 
     let watching_count = selected_slots.len();
     let irc_desired: HashSet<String> = if paused || !has_session {
@@ -939,33 +1010,30 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     let now = Utc::now();
     let now_ts = now.timestamp();
 
-    let mut active_slot_diagnostics: Vec<(String, String)> = Vec::new();
-    let mut any_slot_started = false;
+    let mut login_to_broadcast: HashMap<String, String> = HashMap::new();
+    let mut newly_assigned_spade_logins: Vec<String> = Vec::new();
 
     {
         let mut rt_map = state.channels_runtime.write().await;
         for ch in &channels {
-            if ch.enabled {
+            let mode = ch.effective_mode();
+            if mode != ChannelMode::Paused {
                 hermes_enabled.insert(ch.channel_id.clone());
             }
             if let Some(rt) = rt_map.get_mut(&ch.channel_id) {
-                if !paused && has_session && ch.enabled && rt.is_live {
+                if !paused && has_session && mode != ChannelMode::Paused && rt.is_live {
                     hermes_live.insert(ch.channel_id.clone());
+                }
+                if let Some(ref bid) = rt.broadcast_id {
+                    login_to_broadcast.insert(rt.login.to_lowercase(), bid.clone());
                 }
                 let was_watching = rt.is_watching;
                 let now_watching = selected_slots.contains(&ch.channel_id);
                 rt.is_watching = now_watching;
 
-                if now_watching {
-                    active_slot_diagnostics.push((
-                        rt.login.clone(),
-                        rt.broadcast_id.clone().unwrap_or_else(|| "?".to_string()),
-                    ));
-                }
-
                 if now_watching && !was_watching {
-                    any_slot_started = true;
                     rt.watching_since = Some(now_ts);
+                    newly_assigned_spade_logins.push(rt.login.clone());
                     slot_transition_logs.push(LogEntry {
                         id: uuid::Uuid::new_v4().to_string(),
                         timestamp: now,
@@ -1008,18 +1076,62 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
         }
     }
 
-    if any_slot_started {
-        for (idx, (login, bid)) in active_slot_diagnostics.iter().enumerate() {
-            slot_transition_logs.push(LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: now,
-                category: LogCategory::System,
-                channel_login: Some(login.clone()),
-                message: i18n::log_spade_slot_active(lang, idx + 1, login, bid),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-            });
-        }
+    // Explicitly log every Slot 1 / Slot 2 transition in the Logs tab
+    if new_slot_1 != prev_slot_1 {
+        let (msg, ch_login) = match &new_slot_1 {
+            Some(login) => {
+                let bid = login_to_broadcast
+                    .get(login)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                (
+                    i18n::log_spade_slot_active(lang, 1, login, bid),
+                    Some(login.clone()),
+                )
+            }
+            None => (i18n::log_spade_slot_freed(lang, 1), None),
+        };
+        slot_transition_logs.push(LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: now,
+            category: LogCategory::System,
+            channel_login: ch_login,
+            message: msg,
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        });
+    }
+    if new_slot_2 != prev_slot_2 {
+        let (msg, ch_login) = match &new_slot_2 {
+            Some(login) => {
+                let bid = login_to_broadcast
+                    .get(login)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                (
+                    i18n::log_spade_slot_active(lang, 2, login, bid),
+                    Some(login.clone()),
+                )
+            }
+            None => (i18n::log_spade_slot_freed(lang, 2), None),
+        };
+        slot_transition_logs.push(LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: now,
+            category: LogCategory::System,
+            channel_login: ch_login,
+            message: msg,
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+        });
+    }
+
+    // Fire an immediate Spade heartbeat for any newly assigned slot without waiting 60s
+    if !paused && !newly_assigned_spade_logins.is_empty() {
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            send_immediate_spade_for_logins(&app_clone, newly_assigned_spade_logins).await;
+        });
     }
 
     for entry in slot_transition_logs {
@@ -1061,6 +1173,110 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     };
     let _ = refresh_tray_state(app, lang, paused, watching_count, chats_count);
     emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+}
+
+/// Immediately sends a Spade `minute-watched` beacon for newly assigned watching slots
+/// (refreshing fresh `broadcast_id` first) so switching slots begins crediting Drops & points
+/// right away instead of waiting for the next 60s timer tick.
+async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec<String>) {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) || logins.is_empty() {
+        return;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return;
+    };
+
+    if let Ok(fresh_streams) = state.gql.fetch_active_stream_metadata(&session, &logins).await {
+        let mut rt_map = state.channels_runtime.write().await;
+        for snap in fresh_streams {
+            if let Some(entry) = rt_map.get_mut(&snap.channel_id) {
+                if snap.is_live && snap.broadcast_id.is_some() {
+                    entry.is_live = true;
+                    entry.broadcast_id = snap.broadcast_id;
+                    entry.game_id = snap.game_id;
+                    entry.game_name = snap.game_name;
+                }
+            }
+        }
+    }
+
+    let targets: Vec<(String, String, String, Option<String>, Option<String>)> = {
+        let rt_map = state.channels_runtime.read().await;
+        rt_map
+            .values()
+            .filter(|rt| {
+                rt.is_watching
+                    && rt.is_live
+                    && rt.broadcast_id.is_some()
+                    && logins.iter().any(|l| l.eq_ignore_ascii_case(&rt.login))
+            })
+            .map(|rt| {
+                (
+                    rt.channel_id.clone(),
+                    rt.broadcast_id.clone().unwrap_or_default(),
+                    rt.login.clone(),
+                    rt.game_id.clone(),
+                    rt.game_name.clone(),
+                )
+            })
+            .collect()
+    };
+
+    let lang = state.lang();
+    for (channel_id, broadcast_id, login, game_id, game_name) in targets {
+        match state
+            .spade
+            .send_minute_watched(SpadeMinuteWatchedParams {
+                channel_id: &channel_id,
+                broadcast_id: &broadcast_id,
+                channel_login: &login,
+                user_id: &session.user_id,
+                client_id: &session.client_id,
+                access_token: Some(&session.access_token),
+                game_id: game_id.as_deref(),
+                game_name: game_name.as_deref(),
+            })
+            .await
+        {
+            Ok(status_code) => {
+                let confirm_key = format!("{login}::{broadcast_id}");
+                let is_first_204 = {
+                    let mut seen = state.spade_confirmed_broadcasts.write().await;
+                    seen.insert(confirm_key)
+                };
+                let msg = if is_first_204 && status_code == 204 {
+                    i18n::log_spade_first_204_confirmed(lang, &login, &broadcast_id)
+                } else {
+                    i18n::log_spade_ok(lang, &login, status_code)
+                };
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: Some(login),
+                    message: msg,
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            Err(err) => {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_spade_error(lang, &login, &err.to_string()),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+        }
+    }
 }
 
 async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
@@ -1510,7 +1726,7 @@ async fn handle_irc_event(
                     .iter()
                     .find(|c| c.login.eq_ignore_ascii_case(&channel));
                 match ch {
-                    Some(c) if c.enabled && c.giveaway_monitor => {
+                    Some(c) if c.effective_mode() != ChannelMode::Paused && c.giveaway_monitor => {
                         (cfg.giveaways.clone(), c.giveaway_auto_send)
                     }
                     _ => return,

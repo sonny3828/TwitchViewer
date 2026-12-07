@@ -3,7 +3,9 @@ use tauri::{AppHandle, State};
 
 use crate::error::{AppError, AppResult};
 use crate::i18n;
-use crate::models::config::{ChannelConfig, GiveawayConfig, WatchGoalConfig, WatchingConfig};
+use crate::models::config::{
+    ChannelConfig, ChannelMode, GiveawayConfig, SlotSelectionMode, WatchGoalConfig, WatchingConfig,
+};
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
     AppState, CachedChannelState, ChannelRuntimeState, LogCategory, LogEntry,
@@ -58,6 +60,7 @@ pub async fn add_channel(
             avatar_url: profile.avatar_url.clone(),
             priority,
             enabled: true,
+            mode: Some(ChannelMode::WatchAndChat),
             giveaway_monitor: true,
             giveaway_auto_send: None,
             watch_goal: None,
@@ -149,6 +152,26 @@ pub async fn remove_channel(
             .iter()
             .find(|c| c.channel_id == channel_id)
             .map(|c| c.login.clone());
+        if let Some(ref removed) = login {
+            if cfg
+                .watching
+                .manual_slot_1
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(removed))
+                .unwrap_or(false)
+            {
+                cfg.watching.manual_slot_1 = None;
+            }
+            if cfg
+                .watching
+                .manual_slot_2
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(removed))
+                .unwrap_or(false)
+            {
+                cfg.watching.manual_slot_2 = None;
+            }
+        }
         cfg.channels.retain(|c| c.channel_id != channel_id);
         for (idx, ch) in cfg.channels.iter_mut().enumerate() {
             ch.priority = idx;
@@ -179,8 +202,7 @@ pub async fn remove_channel(
         emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
-    state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    crate::engine::sync_all_sockets_and_slots(&app).await;
     Ok(())
 }
 
@@ -208,8 +230,7 @@ pub async fn reorder_channels(
         reordered
     };
 
-    state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    crate::engine::sync_all_sockets_and_slots(&app).await;
     Ok(updated)
 }
 
@@ -219,6 +240,7 @@ pub async fn update_channel_settings(
     state: State<'_, AppState>,
     channel_id: String,
     enabled: Option<bool>,
+    mode: Option<ChannelMode>,
     giveaway_monitor: Option<bool>,
     giveaway_auto_send: Option<Option<bool>>,
     watch_goal: Option<Option<WatchGoalConfig>>,
@@ -227,25 +249,53 @@ pub async fn update_channel_settings(
     let lang = state.lang();
     let updated = {
         let mut cfg = state.config.write().await;
-        let ch = cfg
-            .channels
-            .iter_mut()
-            .find(|c| c.channel_id == channel_id)
-            .ok_or_else(|| AppError::InvalidConfig(i18n::err_channel_not_found(lang)))?;
+        let Some(pos) = cfg.channels.iter().position(|c| c.channel_id == channel_id) else {
+            return Err(AppError::InvalidConfig(i18n::err_channel_not_found(lang)));
+        };
 
-        if let Some(v) = enabled {
-            ch.enabled = v;
+        if let Some(m) = mode {
+            cfg.channels[pos].set_mode(m);
+        } else if let Some(v) = enabled {
+            cfg.channels[pos].set_mode(if v {
+                ChannelMode::WatchAndChat
+            } else {
+                ChannelMode::Paused
+            });
         }
         if let Some(v) = giveaway_monitor {
-            ch.giveaway_monitor = v;
+            cfg.channels[pos].giveaway_monitor = v;
         }
         if let Some(v) = giveaway_auto_send {
-            ch.giveaway_auto_send = v;
+            cfg.channels[pos].giveaway_auto_send = v;
         }
         if let Some(v) = watch_goal {
-            ch.watch_goal = v;
+            cfg.channels[pos].watch_goal = v;
         }
-        let cloned = ch.clone();
+
+        let login = cfg.channels[pos].login.clone();
+        let eff_mode = cfg.channels[pos].effective_mode();
+        if eff_mode != ChannelMode::WatchAndChat {
+            if cfg
+                .watching
+                .manual_slot_1
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(&login))
+                .unwrap_or(false)
+            {
+                cfg.watching.manual_slot_1 = None;
+            }
+            if cfg
+                .watching
+                .manual_slot_2
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(&login))
+                .unwrap_or(false)
+            {
+                cfg.watching.manual_slot_2 = None;
+            }
+        }
+
+        let cloned = cfg.channels[pos].clone();
         state.storage.save_config(&cfg)?;
         cloned
     };
@@ -263,8 +313,140 @@ pub async fn update_channel_settings(
         let _ = state.storage.save_state_cache(&cache);
     }
 
-    state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    crate::engine::sync_all_sockets_and_slots(&app).await;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn set_channel_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel_id: String,
+    mode: ChannelMode,
+) -> AppResult<ChannelConfig> {
+    update_channel_settings(
+        app,
+        state,
+        channel_id,
+        None,
+        Some(mode),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_slot_selection_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: SlotSelectionMode,
+) -> AppResult<WatchingConfig> {
+    let cur_s1 = state.slot_1.read().await.clone();
+    let cur_s2 = state.slot_2.read().await.clone();
+
+    let updated = {
+        let mut cfg = state.config.write().await;
+        if mode == SlotSelectionMode::Manual
+            && cfg.watching.slot_selection_mode != SlotSelectionMode::Manual
+        {
+            // Snapshot current active slots into manual slots so locking doesn't abruptly drop them
+            if cfg.watching.manual_slot_1.is_none() {
+                cfg.watching.manual_slot_1 = cur_s1;
+            }
+            if cfg.watching.manual_slot_2.is_none() {
+                cfg.watching.manual_slot_2 = cur_s2;
+            }
+        }
+        cfg.watching.slot_selection_mode = mode;
+        state.storage.save_config(&cfg)?;
+        cfg.watching.clone()
+    };
+
+    crate::engine::sync_all_sockets_and_slots(&app).await;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn assign_watching_slot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    slot: u8,
+    channel_login: Option<String>,
+) -> AppResult<WatchingConfig> {
+    let lang = state.lang();
+    if slot != 1 && slot != 2 {
+        return Err(AppError::InvalidConfig(i18n::err_invalid_slot(lang)));
+    }
+
+    let normalized = channel_login
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let cur_s1 = state.slot_1.read().await.clone();
+    let cur_s2 = state.slot_2.read().await.clone();
+
+    let updated = {
+        let mut cfg = state.config.write().await;
+
+        // If switching from Auto into an explicit slot action, preserve the other active slot
+        if cfg.watching.slot_selection_mode == SlotSelectionMode::Auto {
+            cfg.watching.slot_selection_mode = SlotSelectionMode::Manual;
+            cfg.watching.manual_slot_1 = cur_s1;
+            cfg.watching.manual_slot_2 = cur_s2;
+        }
+
+        if let Some(ref target_login) = normalized {
+            let Some(ch) = cfg
+                .channels
+                .iter_mut()
+                .find(|c| c.login.eq_ignore_ascii_case(target_login))
+            else {
+                return Err(AppError::InvalidConfig(i18n::err_channel_not_found(lang)));
+            };
+            // Ensure the chosen channel is eligible for active watching
+            if ch.effective_mode() != ChannelMode::WatchAndChat {
+                ch.set_mode(ChannelMode::WatchAndChat);
+            }
+            let exact = ch.login.to_lowercase();
+
+            // Prevent the same channel from occupying both slots simultaneously
+            if slot == 1 {
+                if cfg
+                    .watching
+                    .manual_slot_2
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case(&exact))
+                    .unwrap_or(false)
+                {
+                    cfg.watching.manual_slot_2 = None;
+                }
+                cfg.watching.manual_slot_1 = Some(exact);
+            } else {
+                if cfg
+                    .watching
+                    .manual_slot_1
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case(&exact))
+                    .unwrap_or(false)
+                {
+                    cfg.watching.manual_slot_1 = None;
+                }
+                cfg.watching.manual_slot_2 = Some(exact);
+            }
+        } else if slot == 1 {
+            cfg.watching.manual_slot_1 = None;
+        } else {
+            cfg.watching.manual_slot_2 = None;
+        }
+
+        state.storage.save_config(&cfg)?;
+        cfg.watching.clone()
+    };
+
+    crate::engine::sync_all_sockets_and_slots(&app).await;
     Ok(updated)
 }
 
@@ -279,8 +461,7 @@ pub async fn update_watching_config(
     state.storage.save_config(&cfg)?;
     drop(cfg);
 
-    state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    crate::engine::sync_all_sockets_and_slots(&app).await;
     Ok(watching)
 }
 

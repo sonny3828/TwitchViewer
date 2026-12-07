@@ -372,7 +372,7 @@ pub fn evaluate_channel_drop_eligibility(
 
     // 1. Check active campaigns (from DropsHighlightService_AvailableDrops + ViewerDropsDashboard)
     for camp in active_campaigns {
-        if !camp.is_farmable || !is_campaign_incomplete(&camp.id) {
+        if !camp.is_farmable || camp.is_completed || !is_campaign_incomplete(&camp.id) {
             continue;
         }
         let explicitly_allowed = camp
@@ -669,6 +669,7 @@ mod tests {
             details_url: None,
             campaign_type: crate::twitch::gql::DropCampaignType::Watch,
             is_farmable: true,
+            is_completed: false,
             required_subs: None,
             start_at: None,
             end_at: None,

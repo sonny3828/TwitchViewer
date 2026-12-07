@@ -251,7 +251,8 @@
           i.current_minutes >= i.required_minutes,
       ).length;
       const totalCount = items.length;
-      const isCompleted = totalCount > 0 && claimedCount === totalCount;
+      const isCompleted =
+        Boolean(meta?.is_completed) || (totalCount > 0 && claimedCount === totalCount);
       const hasProgress =
         claimedCount > 0 || items.some((i) => i.current_minutes > 0);
       const activeTier = items.find((i) => !i.is_claimed) ?? null;
@@ -386,22 +387,24 @@
     let linked = 0;
     let completed = 0;
     for (const c of campaigns) {
-      if (c.isFarmable) {
-        farmable++;
-      }
       if (c.isCompleted) {
         completed++;
-      } else if (
-        c.isFarmable &&
-        (c.isAutoFarmTarget ||
-          c.isFarming ||
-          c.hasProgress ||
-          c.readyToClaimCount > 0)
-      ) {
-        inProgress++;
-      }
-      if (c.isFarmable && !c.requiresAccountLink) {
-        linked++;
+      } else {
+        if (c.isFarmable) {
+          farmable++;
+        }
+        if (
+          c.isFarmable &&
+          (c.isAutoFarmTarget ||
+            c.isFarming ||
+            c.hasProgress ||
+            c.readyToClaimCount > 0)
+        ) {
+          inProgress++;
+        }
+        if (c.isFarmable && !c.requiresAccountLink) {
+          linked++;
+        }
       }
     }
     return {
@@ -417,7 +420,7 @@
     const q = searchQuery.trim().toLowerCase();
     return campaigns.filter((c) => {
       if (filter === "farmable") {
-        if (!c.isFarmable) return false;
+        if (!c.isFarmable || c.isCompleted) return false;
       } else if (filter === "in_progress") {
         if (
           !c.isFarmable ||
@@ -432,7 +435,7 @@
           return false;
         }
       } else if (filter === "linked") {
-        if (!c.isFarmable || c.requiresAccountLink) return false;
+        if (!c.isFarmable || c.isCompleted || c.requiresAccountLink) return false;
       } else if (filter === "completed") {
         if (!c.isCompleted) return false;
       }
@@ -890,7 +893,9 @@
               </div>
 
               <div class="campaign-action-col">
-                {#if !campaign.isFarmable}
+                {#if campaign.isCompleted}
+                  <!-- Completed (100% claimed) campaigns never show Farm/Stop -->
+                {:else if !campaign.isFarmable}
                   {#if campaign.campaignType === "sub_gift"}
                     <span
                       class="badge badge-sub-gift"

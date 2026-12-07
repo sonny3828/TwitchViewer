@@ -362,6 +362,7 @@ export type DropCampaignType = "watch" | "sub_gift" | "other";
 export interface DropProgressItem {
   drop_id: string;
   drop_instance_id: string | null;
+  benefit_ids?: string[];
   campaign_id: string;
   campaign_name: string;
   game_id: string | null;
@@ -398,6 +399,7 @@ export interface ActiveDropCampaign {
   details_url?: string | null;
   campaign_type?: DropCampaignType;
   is_farmable?: boolean;
+  is_completed?: boolean;
   required_subs?: number | null;
   start_at: string | null;
   end_at: string | null;

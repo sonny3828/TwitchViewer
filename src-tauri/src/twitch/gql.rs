@@ -165,10 +165,29 @@ impl Default for DropCampaignType {
     }
 }
 
+/// A claimed Drop reward record from Twitch's `currentUser.inventory.gameEventDrops`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimedBenefitRecord {
+    pub benefit_id: String,
+    pub name: Option<String>,
+    pub total_count: u32,
+    pub last_awarded_at: Option<DateTime<Utc>>,
+}
+
+/// Full result of Twitch's `Inventory` GraphQL query (`dropCampaignsInProgress` + `gameEventDrops`).
+#[derive(Debug, Clone, Default)]
+pub struct DropsInventoryResult {
+    pub in_progress_drops: Vec<DropProgressItem>,
+    pub claimed_benefits: HashMap<String, ClaimedBenefitRecord>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DropProgressItem {
     pub drop_id: String,
     pub drop_instance_id: Option<String>,
+    /// Benefit IDs from `benefitEdges[].benefit.id` used to cross-match against `inventory.gameEventDrops`.
+    #[serde(default)]
+    pub benefit_ids: Vec<String>,
     pub campaign_id: String,
     pub campaign_name: String,
     #[serde(default)]
@@ -235,6 +254,10 @@ pub struct ActiveDropCampaign {
     pub campaign_type: DropCampaignType,
     #[serde(default = "default_true")]
     pub is_farmable: bool,
+    /// True when 100% of this campaign's drops are claimed (either via `dropCampaignsInProgress`
+    /// or cross-matched against `inventory.gameEventDrops`).
+    #[serde(default)]
+    pub is_completed: bool,
     #[serde(default)]
     pub required_subs: Option<u32>,
     #[serde(default)]
@@ -308,7 +331,6 @@ struct GqlDropAllow {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct GqlDropBenefit {
-    #[allow(dead_code)]
     id: Option<String>,
     name: Option<String>,
     #[serde(rename = "imageAssetURL")]
@@ -873,13 +895,13 @@ impl TwitchGqlClient {
         Ok(out)
     }
 
-    /// Fetches the user's current Twitch Drops inventory (`dropCampaignsInProgress` and
+    /// Fetches the user's current Twitch Drops inventory (`dropCampaignsInProgress` AND
     /// `gameEventDrops`) using a direct inline GraphQL query with automatic `Web` / `Android` /
-    /// `Session` profile fallback (zero reliance on stale persisted query hashes).
+    /// `Session` profile fallback (falling back to persisted `HASH_DROPS_INVENTORY` if needed).
     pub async fn fetch_drops_inventory(
         &self,
         session: &StoredSession,
-    ) -> AppResult<Vec<DropProgressItem>> {
+    ) -> AppResult<DropsInventoryResult> {
         let inline_payload = json!({
             "operationName": "Inventory",
             "query": r#"query Inventory {
@@ -979,15 +1001,25 @@ impl TwitchGqlClient {
             ));
         }
 
-        let Some(campaigns_val) = data
+        let in_progress_drops = if let Some(campaigns_val) = data
             .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
-            .filter(|v| !v.is_null())
-        else {
-            return Ok(Vec::new());
+            .filter(|v| v.is_array())
+        {
+            let (_, items) = parse_drop_campaigns(campaigns_val, None, false, "Inventory")?;
+            items
+        } else {
+            Vec::new()
         };
 
-        let (_, items) = parse_drop_campaigns(campaigns_val, None, false, "Inventory")?;
-        Ok(items)
+        let claimed_benefits = data
+            .pointer("/data/currentUser/inventory/gameEventDrops")
+            .map(parse_game_event_drops)
+            .unwrap_or_default();
+
+        Ok(DropsInventoryResult {
+            in_progress_drops,
+            claimed_benefits,
+        })
     }
 
     /// Queries Twitch's `DropCurrentSessionContext` for an actively watched channel ID.
@@ -1444,6 +1476,11 @@ impl TwitchGqlClient {
                                 name
                                 imageAssetURL
                             }
+                        }
+                        self {
+                            currentMinutesWatched
+                            dropInstanceID
+                            isClaimed
                         }
                     }
                     eventBasedDrops {
@@ -4107,6 +4144,7 @@ fn parse_drop_campaigns_with_stats(
             details_url: details_url.clone(),
             campaign_type,
             is_farmable,
+            is_completed: false,
             required_subs: campaign_required_subs,
             start_at,
             end_at,
@@ -4130,9 +4168,29 @@ fn parse_drop_campaigns_with_stats(
                 campaign_type
             };
             let self_edge = drop.self_edge.unwrap_or_default();
-            let current_minutes = self_edge.current_minutes_watched.unwrap_or(0);
             let is_claimed = self_edge.is_claimed.unwrap_or(false);
+            let raw_current_minutes = self_edge.current_minutes_watched.unwrap_or(0);
+            let current_minutes = if is_claimed {
+                raw_current_minutes.max(required_minutes)
+            } else {
+                raw_current_minutes
+            };
             let drop_instance_id = non_empty(self_edge.drop_instance_id);
+
+            let mut benefit_ids: Vec<String> = Vec::new();
+            if let Some(edges) = drop.benefit_edges.as_ref() {
+                for edge in edges.iter().flatten() {
+                    if let Some(bid) = edge
+                        .benefit
+                        .as_ref()
+                        .and_then(|b| non_empty(b.id.clone()))
+                    {
+                        if !benefit_ids.contains(&bid) {
+                            benefit_ids.push(bid);
+                        }
+                    }
+                }
+            }
 
             let first_benefit = drop
                 .benefit_edges
@@ -4166,6 +4224,7 @@ fn parse_drop_campaigns_with_stats(
             items.push(DropProgressItem {
                 drop_id,
                 drop_instance_id,
+                benefit_ids,
                 campaign_id: campaign_id.clone(),
                 campaign_name: campaign_name.clone(),
                 game_id: game_id.clone(),
@@ -4200,6 +4259,20 @@ fn parse_drop_campaigns_with_stats(
         // so expanded campaign cards show the actual rewards and their unlock condition.
         for ev_drop in raw_event_drops {
             let drop_id = non_empty(ev_drop.id).unwrap_or_default();
+            let mut benefit_ids: Vec<String> = Vec::new();
+            if let Some(edges) = ev_drop.benefit_edges.as_ref() {
+                for edge in edges.iter().flatten() {
+                    if let Some(bid) = edge
+                        .benefit
+                        .as_ref()
+                        .and_then(|b| non_empty(b.id.clone()))
+                    {
+                        if !benefit_ids.contains(&bid) {
+                            benefit_ids.push(bid);
+                        }
+                    }
+                }
+            }
             let first_benefit = ev_drop.benefit_edges.as_ref().and_then(|edges| {
                 edges
                     .iter()
@@ -4235,6 +4308,7 @@ fn parse_drop_campaigns_with_stats(
             items.push(DropProgressItem {
                 drop_id,
                 drop_instance_id: None,
+                benefit_ids,
                 campaign_id: campaign_id.clone(),
                 campaign_name: campaign_name.clone(),
                 game_id: game_id.clone(),
@@ -4282,6 +4356,160 @@ fn parse_drop_campaigns_with_stats(
     ))
 }
 
+/// Parses `currentUser.inventory.gameEventDrops` into a `benefit_id -> ClaimedBenefitRecord` map.
+pub fn parse_game_event_drops(val: &Value) -> HashMap<String, ClaimedBenefitRecord> {
+    let mut out: HashMap<String, ClaimedBenefitRecord> = HashMap::new();
+    let Some(arr) = val.as_array() else {
+        return out;
+    };
+    for elem in arr {
+        let Some(obj) = elem.as_object() else {
+            continue;
+        };
+        let Some(benefit_id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            continue;
+        };
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let total_count = obj
+            .get("totalCount")
+            .and_then(Value::as_u64)
+            .map(|v| v.min(u32::MAX as u64) as u32)
+            .unwrap_or(0);
+        let last_awarded_at =
+            parse_rfc3339_opt(obj.get("lastAwardedAt").and_then(Value::as_str));
+
+        out.entry(benefit_id.clone())
+            .and_modify(|existing| {
+                existing.total_count = existing.total_count.max(total_count);
+                if let Some(ts) = last_awarded_at {
+                    if existing.last_awarded_at.map_or(true, |cur| ts > cur) {
+                        existing.last_awarded_at = Some(ts);
+                    }
+                }
+                if existing.name.is_none() {
+                    existing.name = name.clone();
+                }
+            })
+            .or_insert(ClaimedBenefitRecord {
+                benefit_id,
+                name,
+                total_count,
+                last_awarded_at,
+            });
+    }
+    out
+}
+
+/// Cross-matches merged `DropProgressItem`s and `ActiveDropCampaign`s against Twitch's global
+/// `currentUser.inventory.gameEventDrops` history so rewards already claimed outside the app
+/// (browser/mobile) are accurately marked `is_claimed = true`, clamped to `current_minutes = required_minutes`,
+/// and completed campaigns are flagged `is_completed = true`.
+pub fn apply_claimed_benefits_to_drops(
+    drops: &mut [DropProgressItem],
+    campaigns: &mut [ActiveDropCampaign],
+    claimed_benefits: &HashMap<String, ClaimedBenefitRecord>,
+) {
+    let tolerance = chrono::Duration::hours(24);
+    let camp_dates: HashMap<String, (Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = campaigns
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .map(|c| (c.id.clone(), (c.start_at, c.end_at)))
+        .collect();
+
+    for d in drops.iter_mut() {
+        if !d.is_claimed && !claimed_benefits.is_empty() && !d.benefit_ids.is_empty() {
+            let (camp_start, camp_end) = camp_dates
+                .get(&d.campaign_id)
+                .copied()
+                .unwrap_or((None, None));
+            let effective_start = d.start_at.or(camp_start);
+            let effective_end = d.end_at.or(camp_end);
+
+            let matched = d.benefit_ids.iter().any(|bid| {
+                let Some(rec) = claimed_benefits.get(bid) else {
+                    return false;
+                };
+                match (rec.last_awarded_at, effective_start) {
+                    (Some(awarded_at), Some(start_at)) => {
+                        let after_start = awarded_at >= start_at - tolerance;
+                        let before_end = effective_end
+                            .map(|end_at| awarded_at <= end_at + tolerance)
+                            .unwrap_or(true);
+                        after_start && before_end
+                    }
+                    // When dates are absent/unambiguous, trust positive totalCount or presence in gameEventDrops
+                    _ => rec.total_count > 0 || rec.last_awarded_at.is_some(),
+                }
+            });
+
+            if matched {
+                d.is_claimed = true;
+            }
+        }
+
+        if d.is_claimed {
+            d.current_minutes = d.current_minutes.max(d.required_minutes);
+            d.requires_account_link = false;
+        }
+    }
+
+    // Recompute campaign-level completion & account-link status from all merged drops
+    let mut totals_by_campaign: HashMap<&str, (usize, usize, bool)> = HashMap::new();
+    for d in drops.iter() {
+        if d.campaign_id.is_empty() {
+            continue;
+        }
+        let entry = totals_by_campaign
+            .entry(d.campaign_id.as_str())
+            .or_insert((0, 0, false));
+        entry.0 += 1;
+        if d.is_claimed {
+            entry.1 += 1;
+            entry.2 = true;
+        } else if d.current_minutes > 0 || d.is_account_connected {
+            entry.2 = true;
+        }
+    }
+
+    for camp in campaigns.iter_mut() {
+        if let Some(&(total, claimed, any_progressed_or_claimed)) =
+            totals_by_campaign.get(camp.id.as_str())
+        {
+            camp.is_completed = total > 0 && claimed == total;
+            if any_progressed_or_claimed {
+                camp.requires_account_link = false;
+                if claimed > 0 {
+                    camp.is_account_connected = true;
+                }
+            }
+        }
+    }
+
+    // Also clear `requires_account_link` on every drop of a campaign with any claimed drop
+    let claimed_campaigns: HashSet<String> = totals_by_campaign
+        .iter()
+        .filter(|(_, &(_, claimed, _))| claimed > 0)
+        .map(|(cid, _)| (*cid).to_string())
+        .collect();
+    for d in drops.iter_mut() {
+        if claimed_campaigns.contains(&d.campaign_id) {
+            d.requires_account_link = false;
+            d.is_account_connected = true;
+        }
+    }
+}
+
 /// Merges and deduplicates active Twitch Drop items across:
 /// 1. `inventory` (`currentUser.inventory.dropCampaignsInProgress` — always shown),
 /// 2. `channel_drops` (`channel.viewerDropCampaigns` on live watched/monitored channels — always shown),
@@ -4308,6 +4536,14 @@ pub fn merge_drop_progress_items(
             existing.is_claimed = existing.is_claimed || item.is_claimed;
             if existing.drop_instance_id.is_none() {
                 existing.drop_instance_id = item.drop_instance_id;
+            }
+            for bid in item.benefit_ids {
+                if !existing.benefit_ids.contains(&bid) {
+                    existing.benefit_ids.push(bid);
+                }
+            }
+            if existing.is_claimed {
+                existing.current_minutes = existing.current_minutes.max(existing.required_minutes);
             }
             if existing.image_url.is_none() {
                 existing.image_url = item.image_url;
@@ -4853,10 +5089,108 @@ mod tests {
     }
 
     #[test]
+    fn detects_externally_claimed_campaigns_from_game_event_drops() {
+        let raw_dashboard = json!([
+            {
+                "id": "camp-done-outside",
+                "name": "Rust Round 54",
+                "status": "ACTIVE",
+                "startAt": "2026-12-01T00:00:00Z",
+                "endAt": "2026-12-10T23:59:59Z",
+                "accountLinkURL": "https://twitch.facepunch.com/",
+                "game": { "id": "263490", "displayName": "Rust" },
+                "self": { "isAccountConnected": false },
+                "timeBasedDrops": [
+                    {
+                        "id": "drop-1",
+                        "name": "Door Skin",
+                        "requiredMinutesWatched": 60,
+                        "benefitEdges": [{ "benefit": { "id": "ben-door-1", "name": "Rust Door" } }]
+                    },
+                    {
+                        "id": "drop-2",
+                        "name": "AK Skin",
+                        "requiredMinutesWatched": 120,
+                        "benefitEdges": [{ "benefit": { "id": "ben-ak-2", "name": "Rust AK" } }]
+                    }
+                ]
+            },
+            {
+                "id": "camp-old-award-ignored",
+                "name": "Recurring Crate",
+                "status": "ACTIVE",
+                "startAt": "2026-12-05T00:00:00Z",
+                "endAt": "2026-12-15T23:59:59Z",
+                "game": { "id": "123", "displayName": "Some Game" },
+                "timeBasedDrops": [
+                    {
+                        "id": "drop-rec-1",
+                        "name": "Loot Box",
+                        "requiredMinutesWatched": 60,
+                        "benefitEdges": [{ "benefit": { "id": "ben-old-crate", "name": "Loot Box" } }]
+                    }
+                ]
+            }
+        ]);
+
+        let (mut campaigns, mut drops) =
+            parse_drop_campaigns(&raw_dashboard, None, true, "Test").unwrap();
+
+        let game_event_drops = json!([
+            {
+                "id": "ben-door-1",
+                "name": "Rust Door",
+                "totalCount": 1,
+                "lastAwardedAt": "2026-12-02T14:30:00Z"
+            },
+            {
+                "id": "ben-ak-2",
+                "name": "Rust AK",
+                "totalCount": 1,
+                "lastAwardedAt": "2026-12-02T16:30:00Z"
+            },
+            {
+                "id": "ben-old-crate",
+                "name": "Loot Box",
+                "totalCount": 2,
+                "lastAwardedAt": "2026-10-01T12:00:00Z"
+            }
+        ]);
+
+        let claimed_map = parse_game_event_drops(&game_event_drops);
+        apply_claimed_benefits_to_drops(&mut drops, &mut campaigns, &claimed_map);
+
+        let done_camp = campaigns
+            .iter()
+            .find(|c| c.id == "camp-done-outside")
+            .unwrap();
+        assert!(done_camp.is_completed);
+        assert!(!done_camp.requires_account_link);
+
+        let d1 = drops.iter().find(|d| d.drop_id == "drop-1").unwrap();
+        assert!(d1.is_claimed);
+        assert_eq!(d1.current_minutes, 60);
+        let d2 = drops.iter().find(|d| d.drop_id == "drop-2").unwrap();
+        assert!(d2.is_claimed);
+        assert_eq!(d2.current_minutes, 120);
+
+        // Old award from October must NOT mark a December campaign as claimed
+        let rec_camp = campaigns
+            .iter()
+            .find(|c| c.id == "camp-old-award-ignored")
+            .unwrap();
+        assert!(!rec_camp.is_completed);
+        let d_rec = drops.iter().find(|d| d.drop_id == "drop-rec-1").unwrap();
+        assert!(!d_rec.is_claimed);
+        assert_eq!(d_rec.current_minutes, 0);
+    }
+
+    #[test]
     fn merges_and_deduplicates_inventory_channel_and_dashboard_drops() {
         let base_inv = DropProgressItem {
             drop_id: "d1".into(),
             drop_instance_id: None,
+            benefit_ids: vec!["ben-1".into()],
             campaign_id: "c1".into(),
             campaign_name: "Badge Campaign".into(),
             game_id: None,
@@ -4884,6 +5218,7 @@ mod tests {
         let from_chan = DropProgressItem {
             drop_id: "d1".into(),
             drop_instance_id: Some("inst-1".into()),
+            benefit_ids: vec![],
             campaign_id: "c1".into(),
             campaign_name: "Badge Campaign".into(),
             game_id: None,
@@ -4911,6 +5246,7 @@ mod tests {
         let unrelated_game = DropProgressItem {
             drop_id: "d-other".into(),
             drop_instance_id: None,
+            benefit_ids: vec![],
             campaign_id: "c-other".into(),
             campaign_name: "Unrelated Game".into(),
             game_id: Some("99999".into()),

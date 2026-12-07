@@ -1150,6 +1150,13 @@ pub fn err_campaign_not_farmable(
     }
 }
 
+pub fn err_campaign_already_completed(lang: Lang) -> String {
+    match lang {
+        Lang::En => "This Drop campaign is already 100% claimed on your Twitch account.".to_string(),
+        Lang::Fr => "Cette campagne de Drops est déjà réclamée à 100 % sur ton compte Twitch.".to_string(),
+    }
+}
+
 // ---------- IRC NOTICE descriptions ----------
 
 pub fn describe_irc_notice(lang: Lang, msg_id: Option<&str>, fallback_msg: &str) -> String {

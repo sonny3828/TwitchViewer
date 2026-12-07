@@ -12,6 +12,10 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Corrections
+- **Détection des Twitch Drops déjà réclamés hors application via `Inventory.gameEventDrops`** :
+  - Exploitation des deux sections de la requête GraphQL `Inventory` : `dropCampaignsInProgress` et l'historique global `gameEventDrops` (`id`, `name`, `totalCount`, `lastAwardedAt`), avec extraction de tous les identifiants `benefit.id` dans `benefitEdges` (ainsi que `self { isClaimed }` dans `DropCampaignDetails`).
+  - Croisement de chaque palier des campagnes actives avec `gameEventDrops` (`lastAwardedAt >= startAt - 24 h`, ou `totalCount > 0` si les dates ne sont pas renseignées) afin de marquer les items déjà réclamés sur navigateur/mobile en `is_claimed = true` avec `current_minutes = required_minutes` (fin de l'affichage incohérent `0/60 min`).
+  - Marquage automatique des campagnes réclamées à 100 % en `is_completed = true`, refus backend de l'Auto-Farm sur une campagne déjà terminée (et arrêt automatique si elle était en cours), exclusion de la priorisation Drops et du filtre par défaut **Farmables**, et bascule directe dans **Terminées** avec le badge `Terminée` et sans bouton **Farmer**.
 - **Fiabilisation complète du catalogue des campagnes Drops actives (`ViewerDropsDashboard`, `DropCampaignDetails` & parsing tolérant)** :
   - Correction d'un retour prématuré dans `fetch_active_drop_campaigns` qui renvoyait `[]` avant même de tenter la requête persistée active `ViewerDropsDashboard` (`c16bb890...`, avec `fetchRewardCampaigns: false` puis `true`) sur l'ensemble des profils (`Android` -> `Session` -> `Web`), suivie des replis GraphQL inline léger et complet.
   - Ajout des en-têtes GQL complets compatibles Twitch mobile/web (`Accept`, `Accept-Language`, `Origin`, `Referer`, `Client-Session-Id`) avec réessai automatique sur les réponses vides transitoires `{"data":{}}`, mise à jour de `HASH_CLAIM_DROP_REWARDS` vers le hash Twitch actif et enrichissement batch `DropCampaignDetails` (20 campagnes/requête) en persisté (`user_id` et `login`) puis inline.

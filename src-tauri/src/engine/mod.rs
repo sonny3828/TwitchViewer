@@ -479,8 +479,8 @@ async fn refresh_drops_and_autoclaim_with_force(
 
     let mut error_logs: Vec<LogEntry> = Vec::new();
 
-    let inventory_drops = match state.gql.fetch_drops_inventory(session).await {
-        Ok(items) => items,
+    let (inventory_drops, claimed_benefits) = match state.gql.fetch_drops_inventory(session).await {
+        Ok(inv) => (inv.in_progress_drops, inv.claimed_benefits),
         Err(err) => {
             tracing::warn!("Drops Inventory GraphQL error: {err}");
             error_logs.push(LogEntry {
@@ -493,7 +493,7 @@ async fn refresh_drops_and_autoclaim_with_force(
                 giveaway_auto_sent: None,
                 is_debug: false,
             });
-            Vec::new()
+            (Vec::new(), HashMap::new())
         }
     };
 
@@ -847,17 +847,27 @@ async fn refresh_drops_and_autoclaim_with_force(
             })
             .or_insert(camp);
     }
-    let merged_campaign_vec: Vec<ActiveDropCampaign> = merged_campaigns.into_values().collect();
+    let mut merged_campaign_vec: Vec<ActiveDropCampaign> = merged_campaigns.into_values().collect();
     let dashboard_campaigns_count = merged_campaign_vec.len();
-    *state.active_campaigns.write().await = merged_campaign_vec;
 
-    let merged_drops = merge_drop_progress_items(
+    let mut merged_drops = merge_drop_progress_items(
         inventory_drops,
         channel_drops,
         dashboard_drops,
         &monitored_channel_ids,
         &monitored_game_ids,
     );
+
+    // Cross-match all merged drops & active campaigns against Twitch's global `gameEventDrops`
+    // history so items already claimed outside TwitchViewer (browser/mobile) are marked claimed
+    // (current_minutes = required_minutes) and 100%-claimed campaigns are marked `is_completed = true`.
+    crate::twitch::gql::apply_claimed_benefits_to_drops(
+        &mut merged_drops,
+        &mut merged_campaign_vec,
+        &claimed_benefits,
+    );
+
+    *state.active_campaigns.write().await = merged_campaign_vec;
 
     // Warn once per session in Logs ONLY for unlinked campaigns relevant to the user's monitored
     // channels/games or currently targeted by Auto-Farm (never spamming all ~50 global campaigns).
@@ -925,8 +935,9 @@ async fn refresh_drops_and_autoclaim_with_force(
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let st = app_clone.state::<AppState>();
-            if let Ok(items) = st.gql.fetch_drops_inventory(&sess_clone).await {
+            if let Ok(inv) = st.gql.fetch_drops_inventory(&sess_clone).await {
                 let existing = st.drops.read().await.clone();
+                let mut camps = st.active_campaigns.read().await.clone();
                 let (ch_ids, game_ids) = {
                     let cfg = st.config.read().await;
                     let rt = st.channels_runtime.read().await;
@@ -943,8 +954,19 @@ async fn refresh_drops_and_autoclaim_with_force(
                         .collect();
                     (c, g)
                 };
-                let updated =
-                    merge_drop_progress_items(items, Vec::new(), existing, &ch_ids, &game_ids);
+                let mut updated = merge_drop_progress_items(
+                    inv.in_progress_drops,
+                    Vec::new(),
+                    existing,
+                    &ch_ids,
+                    &game_ids,
+                );
+                crate::twitch::gql::apply_claimed_benefits_to_drops(
+                    &mut updated,
+                    &mut camps,
+                    &inv.claimed_benefits,
+                );
+                *st.active_campaigns.write().await = camps;
                 *st.drops.write().await = updated;
                 emit_if_window_open(&app_clone, EVENT_STATE_CHANGED, ());
             }
@@ -4030,6 +4052,13 @@ async fn is_auto_farm_campaign_completed(state: &AppState) -> bool {
     let Some(camp_id) = state.auto_farm.read().await.campaign_id.clone() else {
         return false;
     };
+    let campaigns = state.active_campaigns.read().await;
+    if campaigns
+        .iter()
+        .any(|c| c.id == camp_id && c.is_completed)
+    {
+        return true;
+    }
     let drops = state.drops.read().await;
     let camp_items: Vec<_> = drops.iter().filter(|d| d.campaign_id == camp_id).collect();
     !camp_items.is_empty() && camp_items.iter().all(|d| d.is_claimed)
@@ -4061,8 +4090,15 @@ pub async fn start_campaign_auto_farm_internal(
         let drops = state.drops.read().await;
         let matching_drops: Vec<_> = drops.iter().filter(|d| d.campaign_id == cid).collect();
         let has_farmable_drop = matching_drops.iter().any(|d| d.is_farmable);
+        let all_drops_claimed =
+            !matching_drops.is_empty() && matching_drops.iter().all(|d| d.is_claimed);
 
         if let Some(c) = campaigns.iter().find(|c| c.id == cid) {
+            if c.is_completed || all_drops_claimed {
+                return Err(AppError::InvalidConfig(
+                    i18n::err_campaign_already_completed(lang),
+                ));
+            }
             if !c.is_farmable || (!matching_drops.is_empty() && !has_farmable_drop) {
                 return Err(AppError::InvalidConfig(i18n::err_campaign_not_farmable(
                     lang,
@@ -4082,6 +4118,11 @@ pub async fn start_campaign_auto_farm_internal(
                 c.allowed_channel_ids.clone(),
             )
         } else if let Some(d) = matching_drops.first() {
+            if all_drops_claimed {
+                return Err(AppError::InvalidConfig(
+                    i18n::err_campaign_already_completed(lang),
+                ));
+            }
             if !has_farmable_drop {
                 return Err(AppError::InvalidConfig(i18n::err_campaign_not_farmable(
                     lang,

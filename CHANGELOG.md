@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Detection of Externally Claimed Twitch Drops via `Inventory.gameEventDrops`**:
+  - Parsed both `dropCampaignsInProgress` and the global `gameEventDrops` history (`id`, `name`, `totalCount`, `lastAwardedAt`) from Twitch's `Inventory` GraphQL query, and collected all `benefit.id` values from each reward's `benefitEdges` (plus `DropCampaignDetails` `self { isClaimed }` fields).
+  - Cross-matched all active campaign tiers against `gameEventDrops` (using `lastAwardedAt >= startAt - 24h`, or `totalCount > 0` when dates are omitted) so rewards already claimed in a browser or mobile app are accurately marked `is_claimed = true` with `current_minutes = required_minutes` (eliminating misleading `0/60 min` displays).
+  - Marked 100%-claimed campaigns as `is_completed = true`, blocked Auto-Farm startup on completed campaigns in the Rust backend (and auto-stopped if already active), excluded completed campaigns from Tier-1 Drops prioritization and from the default **Farmable** filter, and routed them straight to **Completed** with the `Completed` badge and no **Farm** button.
 - **Full Active Twitch Drops Catalog Resilience (`ViewerDropsDashboard`, `DropCampaignDetails` & Tolerant Parsing)**:
   - Fixed an early-exit bug in `fetch_active_drop_campaigns` that returned an empty `[]` before trying Twitch's active persisted `ViewerDropsDashboard` query (`c16bb890...`, both `fetchRewardCampaigns: false` and `true`) across all profiles (`Android` -> `Session` -> `Web`), alongside lightweight and rich inline GraphQL fallbacks.
   - Added full Twitch mobile/web GQL headers (`Accept`, `Accept-Language`, `Origin`, `Referer`, `Client-Session-Id`) with automatic single retry on edge `{"data":{}}` empty-data glitches, updated `HASH_CLAIM_DROP_REWARDS` to Twitch's active hash, and upgraded `DropCampaignDetails` batching (20 campaigns/request) to try persisted queries (`user_id` & `login`) before inline fallback.

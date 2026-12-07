@@ -570,19 +570,141 @@ pub fn log_hermes_drop_claim_ready(lang: Lang, drop_id: &str, instance_id: &str)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn log_hls_stream_validated(
     lang: Lang,
     channel: &str,
     quality: &str,
+    client_id: &str,
+    auth_user_id_ok: bool,
+    chunks_checked: usize,
     play_session_id: &str,
     status_code: u16,
 ) -> String {
+    let auth_tag = if auth_user_id_ok { "OK" } else { "NULL" };
     match lang {
         Lang::En => format!(
-            "[Drops HLS] Video stream validated for {channel} (quality={quality}, play_session_id={play_session_id}, segment HTTP {status_code})"
+            "[Drops HLS] Video stream validated for {channel} (quality={quality}, client_id={client_id}, token_user_id={auth_tag}, chunks_HEAD={chunks_checked}x HTTP {status_code}, play_session_id={play_session_id})"
         ),
         Lang::Fr => format!(
-            "[Drops HLS] Flux vidéo validé pour {channel} (qualité={quality}, play_session_id={play_session_id}, segment HTTP {status_code})"
+            "[Drops HLS] Flux vidéo validé pour {channel} (qualité={quality}, client_id={client_id}, token_user_id={auth_tag}, chunks_HEAD={chunks_checked}x HTTP {status_code}, play_session_id={play_session_id})"
+        ),
+    }
+}
+
+pub fn log_hls_unauthenticated_token(
+    lang: Lang,
+    channel: &str,
+    client_id: &str,
+    forbidden: bool,
+    reason: Option<&str>,
+) -> String {
+    match (lang, forbidden) {
+        (Lang::En, true) => format!(
+            "[Drops HLS] PlaybackAccessToken forbidden for {channel} (client_id={client_id}, reason={}) — Twitch will not credit Drops on this channel.",
+            reason.unwrap_or("unknown")
+        ),
+        (Lang::Fr, true) => format!(
+            "[Drops HLS] PlaybackAccessToken refusé (forbidden) pour {channel} (client_id={client_id}, raison={}) — Twitch ne créditera pas les Drops sur cette chaîne.",
+            reason.unwrap_or("inconnue")
+        ),
+        (Lang::En, false) => format!(
+            "[Drops HLS] Warning: PlaybackAccessToken for {channel} (client_id={client_id}) returned user_id=null (anonymous) — Drops cannot progress without an authenticated video token."
+        ),
+        (Lang::Fr, false) => format!(
+            "[Drops HLS] Attention : PlaybackAccessToken pour {channel} (client_id={client_id}) a renvoyé user_id=null (anonyme) — les Drops ne peuvent pas progresser sans jeton vidéo authentifié."
+        ),
+    }
+}
+
+pub fn log_drops_sync_diagnostic(
+    lang: Lang,
+    inventory_count: usize,
+    dashboard_campaigns_count: usize,
+    watched_summary: &str,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Drops] Sync: Inventory={inventory_count} drop(s), Dashboard={dashboard_campaigns_count} active campaign(s) | Watched: {watched_summary}"
+        ),
+        Lang::Fr => format!(
+            "[Drops] Synchro : Inventaire={inventory_count} drop(s), Tableau={dashboard_campaigns_count} campagne(s) active(s) | Visionnage : {watched_summary}"
+        ),
+    }
+}
+
+pub fn log_drops_slot_eligible_item(
+    lang: Lang,
+    login: &str,
+    campaign_name: &str,
+    drop_id: &str,
+    cur_min: u32,
+    req_min: u32,
+) -> String {
+    match lang {
+        Lang::En => format!("{login}=ELIGIBLE(\"{campaign_name}\", drop={drop_id}, {cur_min}/{req_min}m)"),
+        Lang::Fr => format!("{login}=ÉLIGIBLE(« {campaign_name} », drop={drop_id}, {cur_min}/{req_min}m)"),
+    }
+}
+
+pub fn log_drops_slot_ineligible_item(lang: Lang, login: &str, game_name: Option<&str>) -> String {
+    let g = game_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-");
+    match lang {
+        Lang::En => format!("{login}=no_active_campaign(game={g})"),
+        Lang::Fr => format!("{login}=aucune_campagne_active(jeu={g})"),
+    }
+}
+
+pub fn log_drops_slot_none_watched(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "none",
+        Lang::Fr => "aucun",
+    }
+}
+
+pub fn log_drops_current_session_active(
+    lang: Lang,
+    channel: &str,
+    drop_id: &str,
+    cur_min: u32,
+    req_min: u32,
+    game_name: Option<&str>,
+) -> String {
+    let g = game_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-");
+    match lang {
+        Lang::En => format!(
+            "[Drops Session] Twitch confirmed active Drop on {channel}: drop_id={drop_id} ({cur_min}/{req_min} min, game={g})"
+        ),
+        Lang::Fr => format!(
+            "[Drops Session] Twitch confirme un Drop actif sur {channel} : drop_id={drop_id} ({cur_min}/{req_min} min, jeu={g})"
+        ),
+    }
+}
+
+pub fn log_drops_current_session_null(
+    lang: Lang,
+    channel: &str,
+    campaign_name: &str,
+    is_tv_token: bool,
+) -> String {
+    match (lang, is_tv_token) {
+        (Lang::En, true) => format!(
+            "[Drops Session] DropCurrentSessionContext returned null on {channel} (campaign \"{campaign_name}\"). Note: your current session uses a TV/Console Device Flow token — if progress stays at 0%, import your Twitch Web browser auth-token cookie in Settings -> Account."
+        ),
+        (Lang::Fr, true) => format!(
+            "[Drops Session] DropCurrentSessionContext a renvoyé null sur {channel} (campagne « {campaign_name} »). Note : ta session utilise un token TV/Console Device Flow — si la progression reste à 0 %, importe ton cookie navigateur auth-token dans Paramètres -> Compte."
+        ),
+        (Lang::En, false) => format!(
+            "[Drops Session] DropCurrentSessionContext returned null on {channel} (campaign \"{campaign_name}\") — waiting for Twitch backend to register HLS playback."
+        ),
+        (Lang::Fr, false) => format!(
+            "[Drops Session] DropCurrentSessionContext a renvoyé null sur {channel} (campagne « {campaign_name} ») — en attente de validation du flux HLS par Twitch."
         ),
     }
 }

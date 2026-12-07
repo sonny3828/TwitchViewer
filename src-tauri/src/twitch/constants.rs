@@ -20,7 +20,7 @@ pub const CLIENT_ID_WEB: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 pub const CLIENT_ID_ANDROID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
 
 /// Consistent Android Twitch mobile User-Agent paired with `CLIENT_ID_ANDROID`.
-pub const ANDROID_USER_AGENT: &str = "Dalvik/2.1.0 (Linux; U; Android 13; SM-G991B Build/TP1A.220624.014) tv.twitch.android.app/16.8.1/1608010";
+pub const ANDROID_USER_AGENT: &str = "Dalvik/2.1.0 (Linux; U; Android 16; SM-S911B Build/TP1A.220624.014) tv.twitch.android.app/31.8.0/3108006";
 
 /// Requested scopes when using a custom third-party Client-ID with Device Code Flow.
 pub const DEVICE_FLOW_SCOPES_WITH_CHAT: &str = "user:read:email chat:read chat:edit";
@@ -47,3 +47,13 @@ pub const HASH_CLAIM_MOMENT: &str =
     "e2d67415aead910f7f9ceb45a77b750a1e1d9622c936d832328a0689e054db62";
 pub const HASH_PLAYBACK_ACCESS_TOKEN: &str =
     "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";
+pub const HASH_DROPS_INVENTORY: &str =
+    "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404";
+pub const HASH_DROPS_DASHBOARD: &str =
+    "c16bb890cc8ce7647a96ee69cd313d423a378a3dedadf630a1017cde18975feb";
+pub const HASH_DROPS_CAMPAIGN_DETAILS: &str =
+    "039277bf98f3130929262cc7c6efd9c141ca3749cb6dca442fc8ead9a53f77c1";
+pub const HASH_DROPS_AVAILABLE: &str =
+    "782dad0f032942260171d2d80a654f88bdd0c5a9dddc392e9bc92218a0f42d20";
+pub const HASH_DROP_CURRENT_SESSION: &str =
+    "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b";

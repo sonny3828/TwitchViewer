@@ -14,7 +14,8 @@ use crate::storage::secrets::StoredSession;
 use crate::twitch::constants::{
     ANDROID_USER_AGENT, CLIENT_ID_ANDROID, CLIENT_ID_WEB, DEFAULT_USER_AGENT, GQL_MAX_BATCH_SIZE,
     GQL_URL, HASH_CLAIM_COMMUNITY_POINTS, HASH_CLAIM_DROP_REWARDS, HASH_CLAIM_MOMENT,
-    HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
+    HASH_DROPS_AVAILABLE, HASH_DROPS_CAMPAIGN_DETAILS, HASH_DROPS_DASHBOARD, HASH_DROPS_INVENTORY,
+    HASH_DROP_CURRENT_SESSION, HASH_JOIN_RAID, HASH_PLAYBACK_ACCESS_TOKEN,
 };
 
 /// Batch size for lightweight Radar live-status queries (no points/drops payload).
@@ -96,12 +97,38 @@ pub struct ActiveStreamSnapshot {
     pub game_name: Option<String>,
 }
 
+/// Parsed non-sensitive metadata from the signed JSON inside `streamPlaybackAccessToken.value`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaybackTokenMetadata {
+    pub user_id: Option<String>,
+    pub channel: Option<String>,
+    pub platform: Option<String>,
+    pub player_type: Option<String>,
+    pub forbidden: bool,
+    pub forbidden_reason: Option<String>,
+}
+
 /// Authenticated Twitch live stream playback access token used to open an Usher HLS playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackAccessToken {
     pub value: String,
     pub signature: String,
     pub client_id_used: String,
+    pub user_agent_used: String,
+    pub token_user_id: Option<String>,
+    pub user_id_authenticated: bool,
+    pub forbidden: bool,
+    pub forbidden_reason: Option<String>,
+}
+
+/// Live server-side Twitch Drops session state returned by `DropCurrentSessionContext`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropCurrentSession {
+    pub drop_id: String,
+    pub current_minutes_watched: u32,
+    pub required_minutes_watched: u32,
+    pub channel_id: Option<String>,
+    pub game_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -737,20 +764,221 @@ impl TwitchGqlClient {
         Ok(out)
     }
 
-    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops),
-    /// using an inline GraphQL query tolerant to `game: null` badge campaigns and surfacing
-    /// any GraphQL or JSON deserialization errors explicitly.
+    /// Fetches the user's current Twitch Drops inventory (in-progress and claimable drops).
+    /// Tries TwitchDropsMiner's persisted `Inventory` query first, with automatic fallback to
+    /// an inline GraphQL query if Twitch rotates the hash.
     pub async fn fetch_drops_inventory(
         &self,
         session: &StoredSession,
     ) -> AppResult<Vec<DropProgressItem>> {
-        let payload = json!({
+        let persisted_payload = json!({
             "operationName": "Inventory",
-            "query": r#"query Inventory {
-                currentUser {
-                    id
-                    inventory {
-                        dropCampaignsInProgress {
+            "variables": {
+                "fetchRewardCampaigns": false
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_DROPS_INVENTORY
+                }
+            }
+        });
+
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "Inventory")
+            .await?;
+
+        let needs_inline = is_persisted_query_rejected(&data)
+            || data
+                .pointer("/data/currentUser")
+                .map_or(true, Value::is_null);
+
+        if needs_inline {
+            let inline_payload = json!({
+                "operationName": "Inventory",
+                "query": r#"query Inventory {
+                    currentUser {
+                        id
+                        inventory {
+                            dropCampaignsInProgress {
+                                id
+                                name
+                                status
+                                startAt
+                                endAt
+                                accountLinkURL
+                                imageURL
+                                self {
+                                    isAccountConnected
+                                }
+                                game {
+                                    id
+                                    name
+                                    displayName
+                                }
+                                allow {
+                                    isEnabled
+                                    channels {
+                                        id
+                                        name
+                                        displayName
+                                    }
+                                }
+                                timeBasedDrops {
+                                    id
+                                    name
+                                    startAt
+                                    endAt
+                                    requiredMinutesWatched
+                                    benefitEdges {
+                                        benefit {
+                                            id
+                                            name
+                                            imageAssetURL
+                                        }
+                                    }
+                                    self {
+                                        currentMinutesWatched
+                                        dropInstanceID
+                                        isClaimed
+                                        hasPreconditionsMet
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }"#
+            });
+            data = self
+                .post_drops_single(session, &inline_payload, "Inventory")
+                .await?;
+        }
+
+        check_gql_errors(&data, "Inventory")?;
+
+        if data
+            .pointer("/data/currentUser")
+            .map_or(true, Value::is_null)
+        {
+            return Err(AppError::Twitch(
+                "Inventory GraphQL returned empty/null currentUser".to_string(),
+            ));
+        }
+
+        let Some(campaigns_val) = data
+            .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
+            .filter(|v| !v.is_null())
+        else {
+            return Ok(Vec::new());
+        };
+
+        let (_, items) = parse_drop_campaigns(campaigns_val, None, false, "Inventory")?;
+        Ok(items)
+    }
+
+    /// Queries Twitch's `DropCurrentSessionContext` for an actively watched channel ID.
+    /// Directly reports whether Twitch's backend currently registers live Drop progress for this user.
+    pub async fn fetch_drop_current_session(
+        &self,
+        session: &StoredSession,
+        channel_id: &str,
+    ) -> AppResult<Option<DropCurrentSession>> {
+        let ch_id = channel_id.trim();
+        if ch_id.is_empty() {
+            return Ok(None);
+        }
+
+        let persisted_payload = json!({
+            "operationName": "DropCurrentSessionContext",
+            "variables": {
+                "channelID": ch_id,
+                "channelLogin": ""
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_DROP_CURRENT_SESSION
+                }
+            }
+        });
+
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "DropCurrentSessionContext")
+            .await?;
+
+        if is_persisted_query_rejected(&data)
+            || data
+                .pointer("/data/currentUser")
+                .map_or(true, Value::is_null)
+        {
+            let inline_payload = json!({
+                "operationName": "DropCurrentSessionContext",
+                "query": r#"query DropCurrentSessionContext($channelID: String, $channelLogin: String) {
+                    currentUser {
+                        id
+                        dropCurrentSession(channelID: $channelID, channelLogin: $channelLogin) {
+                            dropID
+                            currentMinutesWatched
+                            requiredMinutesWatched
+                            channel {
+                                id
+                                displayName
+                            }
+                            game {
+                                id
+                                displayName
+                            }
+                        }
+                    }
+                }"#,
+                "variables": {
+                    "channelID": ch_id,
+                    "channelLogin": ""
+                }
+            });
+            data = self
+                .post_drops_single(session, &inline_payload, "DropCurrentSessionContext")
+                .await?;
+        }
+
+        check_gql_errors(&data, "DropCurrentSessionContext")?;
+        Ok(parse_drop_current_session(&data))
+    }
+
+    /// Fetches currently active Drop campaigns AND their time-based drops from Twitch Drops Dashboard
+    /// (`ViewerDropsDashboard`), trying the persisted query first with inline fallback.
+    pub async fn fetch_active_drop_campaigns(
+        &self,
+        session: &StoredSession,
+    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
+        let persisted_payload = json!({
+            "operationName": "ViewerDropsDashboard",
+            "variables": {
+                "fetchRewardCampaigns": false
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_DROPS_DASHBOARD
+                }
+            }
+        });
+
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "ViewerDropsDashboard")
+            .await?;
+
+        if is_persisted_query_rejected(&data)
+            || data
+                .pointer("/data/currentUser")
+                .map_or(true, Value::is_null)
+        {
+            let inline_payload = json!({
+                "operationName": "ViewerDropsDashboard",
+                "query": r#"query ViewerDropsDashboard {
+                    currentUser {
+                        id
+                        dropCampaigns {
                             id
                             name
                             status
@@ -796,96 +1024,13 @@ impl TwitchGqlClient {
                             }
                         }
                     }
-                }
-            }"#
-        });
-
-        let data = self.post_drops_single(session, &payload, "Inventory").await?;
-        check_gql_errors(&data, "Inventory")?;
-
-        if data
-            .pointer("/data/currentUser")
-            .map_or(true, Value::is_null)
-        {
-            return Err(AppError::Twitch(
-                "Inventory GraphQL returned empty/null currentUser".to_string(),
-            ));
+                }"#
+            });
+            data = self
+                .post_drops_single(session, &inline_payload, "ViewerDropsDashboard")
+                .await?;
         }
 
-        let Some(campaigns_val) = data
-            .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
-            .filter(|v| !v.is_null())
-        else {
-            return Ok(Vec::new());
-        };
-
-        let (_, items) = parse_drop_campaigns(campaigns_val, None, false, "Inventory")?;
-        Ok(items)
-    }
-
-    /// Fetches currently active Drop campaigns AND their time-based drops from Twitch Drops Dashboard
-    /// (`ViewerDropsDashboard`), supporting `game: null` Twitch badge campaigns cleanly.
-    pub async fn fetch_active_drop_campaigns(
-        &self,
-        session: &StoredSession,
-    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
-        let payload = json!({
-            "operationName": "ViewerDropsDashboard",
-            "query": r#"query ViewerDropsDashboard {
-                currentUser {
-                    id
-                    dropCampaigns {
-                        id
-                        name
-                        status
-                        startAt
-                        endAt
-                        accountLinkURL
-                        imageURL
-                        self {
-                            isAccountConnected
-                        }
-                        game {
-                            id
-                            name
-                            displayName
-                        }
-                        allow {
-                            isEnabled
-                            channels {
-                                id
-                                name
-                                displayName
-                            }
-                        }
-                        timeBasedDrops {
-                            id
-                            name
-                            startAt
-                            endAt
-                            requiredMinutesWatched
-                            benefitEdges {
-                                benefit {
-                                    id
-                                    name
-                                    imageAssetURL
-                                }
-                            }
-                            self {
-                                currentMinutesWatched
-                                dropInstanceID
-                                isClaimed
-                                hasPreconditionsMet
-                            }
-                        }
-                    }
-                }
-            }"#
-        });
-
-        let data = self
-            .post_drops_single(session, &payload, "ViewerDropsDashboard")
-            .await?;
         check_gql_errors(&data, "ViewerDropsDashboard")?;
 
         if data
@@ -919,66 +1064,90 @@ impl TwitchGqlClient {
             return Ok((Vec::new(), Vec::new()));
         }
 
-        let payload = json!({
+        let persisted_payload = json!({
             "operationName": "DropCampaignDetails",
-            "query": r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
-                user(login: $channelLogin) {
-                    dropCampaign(id: $dropID) {
-                        id
-                        name
-                        status
-                        startAt
-                        endAt
-                        accountLinkURL
-                        imageURL
-                        self {
-                            isAccountConnected
-                        }
-                        game {
+            "variables": {
+                "dropID": cid,
+                "channelLogin": session.login.to_lowercase()
+            },
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": HASH_DROPS_CAMPAIGN_DETAILS
+                }
+            }
+        });
+
+        let mut data = self
+            .post_drops_single(session, &persisted_payload, "DropCampaignDetails")
+            .await?;
+
+        if is_persisted_query_rejected(&data)
+            || data
+                .pointer("/data/user/dropCampaign")
+                .map_or(true, Value::is_null)
+        {
+            let inline_payload = json!({
+                "operationName": "DropCampaignDetails",
+                "query": r#"query DropCampaignDetails($dropID: ID!, $channelLogin: String!) {
+                    user(login: $channelLogin) {
+                        dropCampaign(id: $dropID) {
                             id
                             name
-                            displayName
-                        }
-                        allow {
-                            isEnabled
-                            channels {
+                            status
+                            startAt
+                            endAt
+                            accountLinkURL
+                            imageURL
+                            self {
+                                isAccountConnected
+                            }
+                            game {
                                 id
                                 name
                                 displayName
                             }
-                        }
-                        timeBasedDrops {
-                            id
-                            name
-                            startAt
-                            endAt
-                            requiredMinutesWatched
-                            benefitEdges {
-                                benefit {
+                            allow {
+                                isEnabled
+                                channels {
                                     id
                                     name
-                                    imageAssetURL
+                                    displayName
                                 }
                             }
-                            self {
-                                currentMinutesWatched
-                                dropInstanceID
-                                isClaimed
-                                hasPreconditionsMet
+                            timeBasedDrops {
+                                id
+                                name
+                                startAt
+                                endAt
+                                requiredMinutesWatched
+                                benefitEdges {
+                                    benefit {
+                                        id
+                                        name
+                                        imageAssetURL
+                                    }
+                                }
+                                self {
+                                    currentMinutesWatched
+                                    dropInstanceID
+                                    isClaimed
+                                    hasPreconditionsMet
+                                }
                             }
                         }
                     }
+                }"#,
+                "variables": {
+                    "dropID": cid,
+                    "channelLogin": session.login.to_lowercase()
                 }
-            }"#,
-            "variables": {
-                "dropID": cid,
-                "channelLogin": session.login.to_lowercase()
-            }
-        });
+            });
+            data = self
+                .post_drops_single(session, &inline_payload, "DropCampaignDetails")
+                .await?;
+        }
 
-        let data = self
-            .post_drops_single(session, &payload, "DropCampaignDetails")
-            .await?;
         check_gql_errors(&data, "DropCampaignDetails")?;
 
         let Some(camp_val) = data
@@ -993,9 +1162,8 @@ impl TwitchGqlClient {
     }
 
     /// Queries `DropsHighlightService_AvailableDrops` (`channel(id: $channelID).viewerDropCampaigns`)
-    /// in a single batched POST for live monitored channels — checks `isDropsEnabled` / `allow.isEnabled`,
-    /// `allow.channels`, `self.isAccountConnected`, and `game: null` Twitch badge campaigns directly
-    /// from Twitch's per-channel eligibility service.
+    /// in a single batched POST for live monitored channels. Tries the persisted query first,
+    /// falls back to inline GQL if rejected, and surfaces GraphQL errors instead of silently dropping them.
     pub async fn fetch_channel_drop_campaigns(
         &self,
         session: &StoredSession,
@@ -1009,7 +1177,7 @@ impl TwitchGqlClient {
             return Ok((Vec::new(), Vec::new(), HashMap::new()));
         }
 
-        let query = r#"query DropsHighlightService_AvailableDrops($channelID: ID!) {
+        let inline_query = r#"query DropsHighlightService_AvailableDrops($channelID: ID!) {
             channel(id: $channelID) {
                 id
                 viewerDropCampaigns {
@@ -1063,26 +1231,63 @@ impl TwitchGqlClient {
         let mut all_campaigns = Vec::new();
         let mut all_drops = Vec::new();
         let mut per_channel: HashMap<String, Vec<ActiveDropCampaign>> = HashMap::new();
+        let mut first_gql_error: Option<AppError> = None;
+        let mut any_succeeded = false;
 
         for chunk in channel_ids.chunks(GQL_MAX_BATCH_SIZE) {
-            let ops: Vec<Value> = chunk
+            let persisted_ops: Vec<Value> = chunk
                 .iter()
                 .map(|ch_id| {
                     json!({
                         "operationName": "DropsHighlightService_AvailableDrops",
-                        "query": query,
-                        "variables": { "channelID": ch_id }
+                        "variables": { "channelID": ch_id },
+                        "extensions": {
+                            "persistedQuery": {
+                                "version": 1,
+                                "sha256Hash": HASH_DROPS_AVAILABLE
+                            }
+                        }
                     })
                 })
                 .collect();
 
-            let responses = self
-                .post_drops_batch(session, &ops, "DropsHighlightService_AvailableDrops")
+            let mut responses = self
+                .post_drops_batch(
+                    session,
+                    &persisted_ops,
+                    "DropsHighlightService_AvailableDrops",
+                )
                 .await?;
+
+            if responses.iter().any(is_persisted_query_rejected) {
+                let inline_ops: Vec<Value> = chunk
+                    .iter()
+                    .map(|ch_id| {
+                        json!({
+                            "operationName": "DropsHighlightService_AvailableDrops",
+                            "query": inline_query,
+                            "variables": { "channelID": ch_id }
+                        })
+                    })
+                    .collect();
+                responses = self
+                    .post_drops_batch(
+                        session,
+                        &inline_ops,
+                        "DropsHighlightService_AvailableDrops",
+                    )
+                    .await?;
+            }
+
             for (idx, resp) in responses.into_iter().enumerate() {
-                if check_gql_errors(&resp, "DropsHighlightService_AvailableDrops").is_err() {
+                if let Err(err) = check_gql_errors(&resp, "DropsHighlightService_AvailableDrops") {
+                    tracing::warn!("DropsHighlightService_AvailableDrops item error: {err}");
+                    if first_gql_error.is_none() {
+                        first_gql_error = Some(err);
+                    }
                     continue;
                 }
+                any_succeeded = true;
                 let fallback_ch_id = chunk.get(idx).cloned();
                 let Some(channel_node) = resp
                     .get("data")
@@ -1114,6 +1319,12 @@ impl TwitchGqlClient {
                 }
                 all_campaigns.extend(camps);
                 all_drops.extend(drops);
+            }
+        }
+
+        if !any_succeeded {
+            if let Some(err) = first_gql_error {
+                return Err(err);
             }
         }
 
@@ -1194,10 +1405,15 @@ impl TwitchGqlClient {
         Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED")
     }
 
-    /// Initializes a live Twitch playback session via `PlaybackAccessToken_Template`
+    /// Initializes an authenticated live Twitch playback session via `PlaybackAccessToken`
     /// (`isLive: true`, `login: <channel>`, `isVod: false`, `vodID: ""`, `playerType: "site"`,
-    /// `platform: "web"`) and returns the authenticated `(value, signature, client_id_used)`
-    /// required to open the Usher HLS master playlist.
+    /// `platform: "web"`).
+    ///
+    /// Crucial Drops safeguard: inspects the signed JSON inside `streamPlaybackAccessToken.value`
+    /// to verify that `"user_id"` is populated (NOT `null`/anonymous) and `!authorization.forbidden`.
+    /// If a `Client-Id` profile yields an anonymous (`user_id: null`) token, automatically tries
+    /// the next compatible profile (including the exact `session.client_id`) so Usher HLS chunk
+    /// `HEAD` requests are strictly authenticated to the signed-in Twitch account.
     pub async fn fetch_playback_access_token(
         &self,
         session: &StoredSession,
@@ -1206,15 +1422,13 @@ impl TwitchGqlClient {
         let login = channel_login.trim().to_lowercase();
         if login.is_empty() {
             return Err(AppError::Twitch(
-                "PlaybackAccessToken_Template: empty channel login".to_string(),
+                "PlaybackAccessToken: empty channel login".to_string(),
             ));
         }
 
-        let variables = build_playback_access_token_variables(&login);
-
         let persisted_payload = json!({
-            "operationName": "PlaybackAccessToken_Template",
-            "variables": variables,
+            "operationName": "PlaybackAccessToken",
+            "variables": build_playback_access_token_variables(&login),
             "extensions": {
                 "persistedQuery": {
                     "version": 1,
@@ -1222,68 +1436,137 @@ impl TwitchGqlClient {
                 }
             }
         });
+        let inline_payload = json!({
+            "operationName": "PlaybackAccessToken_Template",
+            "query": r#"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!, $platform: String!) {
+                streamPlaybackAccessToken(channelName: $login, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isLive) {
+                    value
+                    signature
+                    __typename
+                }
+                videoPlaybackAccessToken(id: $vodID, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isVod) {
+                    value
+                    signature
+                    __typename
+                }
+            }"#,
+            "variables": build_playback_access_token_variables(&login)
+        });
 
-        let (mut data, mut cid_used) = self
-            .post_playback_single(session, &persisted_payload, "PlaybackAccessToken_Template")
-            .await?;
+        let profiles = playback_profile_order(&session.client_id);
+        let mut fallback_token: Option<PlaybackAccessToken> = None;
+        let mut last_err: Option<AppError> = None;
 
-        let persisted_failed = is_persisted_query_rejected(&data);
-        let has_valid_token = has_valid_playback_token(&data);
+        for profile in profiles {
+            let attempt = self
+                .send_with_backoff_profile_cid(session, profile, &persisted_payload, false)
+                .await;
 
-        if persisted_failed || !has_valid_token {
-            let inline_payload = json!({
-                "operationName": "PlaybackAccessToken_Template",
-                "query": r#"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!, $platform: String!) {
-                    streamPlaybackAccessToken(channelName: $login, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isLive) {
-                        value
-                        signature
-                        __typename
+            let (mut data, mut cid_used) = match attempt {
+                Ok(pair) => pair,
+                Err(err) => {
+                    tracing::warn!(
+                        "[GraphQL] PlaybackAccessToken profile {:?} failed for '{login}': {err}",
+                        profile
+                    );
+                    last_err = Some(err);
+                    continue;
+                }
+            };
+
+            if is_persisted_query_rejected(&data) || !has_valid_playback_token(&data) {
+                match self
+                    .send_with_backoff_profile_cid(session, profile, &inline_payload, false)
+                    .await
+                {
+                    Ok((inline_data, inline_cid)) => {
+                        data = inline_data;
+                        cid_used = inline_cid;
                     }
-                    videoPlaybackAccessToken(id: $vodID, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) @include(if: $isVod) {
-                        value
-                        signature
-                        __typename
+                    Err(err) => {
+                        last_err = Some(err);
+                        continue;
                     }
-                }"#,
-                "variables": build_playback_access_token_variables(&login)
-            });
-            let (inline_data, inline_cid) = self
-                .post_playback_single(session, &inline_payload, "PlaybackAccessToken_Template")
-                .await?;
-            data = inline_data;
-            cid_used = inline_cid;
+                }
+            }
+
+            if let Err(err) = check_gql_errors(&data, "PlaybackAccessToken") {
+                last_err = Some(err);
+                continue;
+            }
+
+            let Some(value) = data
+                .pointer("/data/streamPlaybackAccessToken/value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+            else {
+                last_err = Some(AppError::Twitch(format!(
+                    "PlaybackAccessToken returned empty value for '{login}'"
+                )));
+                continue;
+            };
+            let Some(signature) = data
+                .pointer("/data/streamPlaybackAccessToken/signature")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+            else {
+                last_err = Some(AppError::Twitch(format!(
+                    "PlaybackAccessToken returned empty signature for '{login}'"
+                )));
+                continue;
+            };
+
+            let meta = parse_playback_token_metadata(&value);
+            let user_id_authenticated = meta
+                .user_id
+                .as_deref()
+                .map(|uid| !uid.is_empty() && uid != "0")
+                .unwrap_or(false);
+            let user_agent_used = if cid_used == CLIENT_ID_ANDROID {
+                ANDROID_USER_AGENT.to_string()
+            } else {
+                DEFAULT_USER_AGENT.to_string()
+            };
+
+            let candidate = PlaybackAccessToken {
+                value,
+                signature,
+                client_id_used: cid_used,
+                user_agent_used,
+                token_user_id: meta.user_id,
+                user_id_authenticated,
+                forbidden: meta.forbidden,
+                forbidden_reason: meta.forbidden_reason,
+            };
+
+            if candidate.user_id_authenticated && !candidate.forbidden {
+                return Ok(candidate);
+            }
+
+            tracing::warn!(
+                "[GraphQL] PlaybackAccessToken for '{login}' via client_id={} returned user_id_authenticated={} forbidden={}; trying next profile.",
+                candidate.client_id_used,
+                candidate.user_id_authenticated,
+                candidate.forbidden
+            );
+            if fallback_token.is_none() {
+                fallback_token = Some(candidate);
+            }
         }
 
-        check_gql_errors(&data, "PlaybackAccessToken_Template")?;
+        if let Some(tok) = fallback_token {
+            return Ok(tok);
+        }
 
-        let value = data
-            .pointer("/data/streamPlaybackAccessToken/value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                AppError::Twitch(format!(
-                    "PlaybackAccessToken_Template returned empty value for '{login}'"
-                ))
-            })?
-            .to_string();
-        let signature = data
-            .pointer("/data/streamPlaybackAccessToken/signature")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                AppError::Twitch(format!(
-                    "PlaybackAccessToken_Template returned empty signature for '{login}'"
-                ))
-            })?
-            .to_string();
-
-        Ok(PlaybackAccessToken {
-            value,
-            signature,
-            client_id_used: cid_used,
-        })
+        Err(last_err.unwrap_or_else(|| {
+            AppError::Twitch(format!(
+                "PlaybackAccessToken failed for '{login}' across all profiles"
+            ))
+        }))
     }
 
     /// Participates in an active channel raid via `JoinRaid`.
@@ -1768,8 +2051,8 @@ impl TwitchGqlClient {
     /// Sends a Drops GraphQL operation using Twitch's Android mobile `Client-Id`
     /// (`kd1unb4b3q4t58fwlpcbzcbnm76a8fp`) and matching Android `User-Agent` (without Web
     /// `Origin`/`Referer`/`Client-Integrity` headers) to bypass Kasada `IntegrityCheckFailed`
-    /// rejections (TwitchDropsMiner method). Suppresses duplicate error-sink emissions so the
-    /// caller logs each failure once cleanly.
+    /// rejections (TwitchDropsMiner method). Automatically retries with `GqlClientProfile::Session`
+    /// if Android Client-Id is rejected (`401`/`403`) or returns a `null` `currentUser`.
     async fn post_drops_single(
         &self,
         session: &StoredSession,
@@ -1780,7 +2063,22 @@ impl TwitchGqlClient {
             .send_with_backoff_profile(session, GqlClientProfile::Android, body, false)
             .await
         {
-            Ok(val) => Ok(val),
+            Ok(val) => {
+                let null_current_user = val
+                    .get("data")
+                    .and_then(|d| d.get("currentUser"))
+                    .is_some_and(Value::is_null);
+                if null_current_user && session.client_id != CLIENT_ID_ANDROID {
+                    tracing::warn!(
+                        "[GraphQL] {op_name}: Android Client-Id returned null currentUser; retrying with session Client-Id ({})",
+                        session.client_id
+                    );
+                    return self
+                        .send_with_backoff_profile(session, GqlClientProfile::Session, body, false)
+                        .await;
+                }
+                Ok(val)
+            }
             Err(err)
                 if session.client_id != CLIENT_ID_ANDROID
                     && is_client_id_auth_rejection(&err) =>
@@ -1807,35 +2105,6 @@ impl TwitchGqlClient {
         match val {
             Value::Array(arr) => Ok(arr),
             other => Ok(vec![other]),
-        }
-    }
-
-    /// Sends `PlaybackAccessToken_Template` using Web `Client-Id` first (with automatic global
-    /// `IntegrityCheckFailed` -> Android retry and `401/403` -> session Client-Id fallback),
-    /// returning `(json_response, effective_client_id_used)`.
-    async fn post_playback_single(
-        &self,
-        session: &StoredSession,
-        body: &Value,
-        op_name: &str,
-    ) -> AppResult<(Value, String)> {
-        match self
-            .send_with_backoff_profile_cid(session, GqlClientProfile::Web, body, false)
-            .await
-        {
-            Ok(pair) => Ok(pair),
-            Err(err)
-                if session.client_id != CLIENT_ID_WEB
-                    && is_client_id_auth_rejection(&err) =>
-            {
-                tracing::warn!(
-                    "[GraphQL] {op_name}: Web Client-Id rejected ({err}); retrying with session Client-Id ({})",
-                    session.client_id
-                );
-                self.send_with_backoff_profile_cid(session, GqlClientProfile::Session, body, false)
-                    .await
-            }
-            Err(err) => Err(err),
         }
     }
 
@@ -1986,6 +2255,110 @@ enum GqlClientProfile {
     Android,
     Web,
     Session,
+}
+
+fn playback_profile_order(session_client_id: &str) -> Vec<GqlClientProfile> {
+    let trimmed = session_client_id.trim();
+    if trimmed == CLIENT_ID_ANDROID {
+        vec![GqlClientProfile::Android, GqlClientProfile::Web]
+    } else if trimmed == CLIENT_ID_WEB {
+        vec![GqlClientProfile::Web, GqlClientProfile::Android]
+    } else {
+        vec![
+            GqlClientProfile::Android,
+            GqlClientProfile::Session,
+            GqlClientProfile::Web,
+        ]
+    }
+}
+
+/// Parses non-sensitive metadata from the signed JSON string in `streamPlaybackAccessToken.value`.
+pub fn parse_playback_token_metadata(raw_value: &str) -> PlaybackTokenMetadata {
+    let Ok(val) = serde_json::from_str::<Value>(raw_value) else {
+        return PlaybackTokenMetadata::default();
+    };
+    let user_id = val.get("user_id").and_then(|v| {
+        if v.is_null() {
+            None
+        } else if let Some(n) = v.as_u64() {
+            Some(n.to_string())
+        } else if let Some(i) = v.as_i64() {
+            if i > 0 {
+                Some(i.to_string())
+            } else {
+                None
+            }
+        } else {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        }
+    });
+    let channel = str_field(&val, "channel");
+    let platform = str_field(&val, "platform");
+    let player_type = str_field(&val, "player_type");
+    let forbidden = val
+        .pointer("/authorization/forbidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let forbidden_reason = val
+        .pointer("/authorization/reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    PlaybackTokenMetadata {
+        user_id,
+        channel,
+        platform,
+        player_type,
+        forbidden,
+        forbidden_reason,
+    }
+}
+
+/// Parses `data.currentUser.dropCurrentSession` from a `DropCurrentSessionContext` response.
+pub fn parse_drop_current_session(data: &Value) -> Option<DropCurrentSession> {
+    let node = data
+        .pointer("/data/currentUser/dropCurrentSession")
+        .filter(|v| !v.is_null())?;
+    let drop_id = node
+        .get("dropID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let current_minutes_watched = node
+        .get("currentMinutesWatched")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let required_minutes_watched = node
+        .get("requiredMinutesWatched")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let channel_id = node
+        .pointer("/channel/id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let game_name = node
+        .pointer("/game/displayName")
+        .or_else(|| node.pointer("/game/name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    Some(DropCurrentSession {
+        drop_id,
+        current_minutes_watched,
+        required_minutes_watched,
+        channel_id,
+        game_name,
+    })
 }
 
 pub fn build_playback_access_token_variables(channel_login: &str) -> Value {
@@ -2850,5 +3223,54 @@ mod tests {
         });
         assert!(has_valid_playback_token(&valid_tok));
         assert!(!has_valid_playback_token(&json!({ "data": { "streamPlaybackAccessToken": { "value": "x", "signature": "" } } })));
+    }
+
+    #[test]
+    fn parses_playback_token_metadata_user_id_and_forbidden_flag() {
+        let anon_raw = r#"{"channel":"eslcs","platform":"web","player_type":"site","user_id":null,"authorization":{"forbidden":false,"reason":""}}"#;
+        let anon = parse_playback_token_metadata(anon_raw);
+        assert_eq!(anon.user_id, None);
+        assert!(!anon.forbidden);
+        assert_eq!(anon.channel.as_deref(), Some("eslcs"));
+
+        let auth_raw = r#"{"channel":"eslcs","platform":"web","player_type":"site","user_id":12345678,"authorization":{"forbidden":false,"reason":""}}"#;
+        let auth = parse_playback_token_metadata(auth_raw);
+        assert_eq!(auth.user_id.as_deref(), Some("12345678"));
+        assert!(!auth.forbidden);
+
+        let forb_raw = r#"{"channel":"subonly","user_id":"999","authorization":{"forbidden":true,"reason":"SUBSCRIBER_ONLY"}}"#;
+        let forb = parse_playback_token_metadata(forb_raw);
+        assert_eq!(forb.user_id.as_deref(), Some("999"));
+        assert!(forb.forbidden);
+        assert_eq!(forb.forbidden_reason.as_deref(), Some("SUBSCRIBER_ONLY"));
+    }
+
+    #[test]
+    fn parses_drop_current_session_context_response() {
+        let resp = json!({
+            "data": {
+                "currentUser": {
+                    "id": "123",
+                    "dropCurrentSession": {
+                        "dropID": "drop-abc-1",
+                        "currentMinutesWatched": 14,
+                        "requiredMinutesWatched": 60,
+                        "channel": { "id": "98765", "displayName": "Streamer" },
+                        "game": { "id": "490377", "displayName": "Sea of Thieves" }
+                    }
+                }
+            }
+        });
+        let sess = parse_drop_current_session(&resp).unwrap();
+        assert_eq!(sess.drop_id, "drop-abc-1");
+        assert_eq!(sess.current_minutes_watched, 14);
+        assert_eq!(sess.required_minutes_watched, 60);
+        assert_eq!(sess.channel_id.as_deref(), Some("98765"));
+        assert_eq!(sess.game_name.as_deref(), Some("Sea of Thieves"));
+
+        let null_resp = json!({
+            "data": { "currentUser": { "id": "123", "dropCurrentSession": null } }
+        });
+        assert_eq!(parse_drop_current_session(&null_resp), None);
     }
 }

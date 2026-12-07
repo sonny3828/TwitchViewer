@@ -485,13 +485,15 @@ pub async fn select_drops_focus_channel(
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
 
-    // Immediately re-send Spade beacons on both active slots so `hidden=false`/`hidden=true` apply right now
+    // Immediately switch the single Usher HLS video stream to the newly chosen Drops channel
+    // and re-send Spade beacons on both active slots so `hidden=false`/`hidden=true` apply right now
     let mut active_logins = vec![exact.clone()];
     if let Some(other_login) = other {
         active_logins.push(other_login);
     }
     let app_clone = app.clone();
     tokio::spawn(async move {
+        crate::engine::run_hls_heartbeat_tick(&app_clone).await;
         crate::engine::send_immediate_spade_for_logins(&app_clone, active_logins).await;
     });
 

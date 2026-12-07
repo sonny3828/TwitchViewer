@@ -557,11 +557,13 @@ pub struct SpadeFocusDecision {
 
 /// Determines `hidden` and `drops_focus` for a Spade `minute-watched` beacon:
 /// - On the channel that holds Drops focus (or when only 1 slot has active Drops): `drops_focus = true`, `hidden = false`.
+/// - When one slot has active Drops and the other slot does NOT: the non-Drops slot sends `hidden = true`
+///   so Twitch strictly sees only ONE foreground stream while the non-Drops slot keeps earning 100% channel points & chests.
 /// - When BOTH slots have active Drops simultaneously:
 ///   - The chosen channel receives `hidden = false`, `drops_focus = true`.
 ///   - The non-chosen channel receives `hidden = true`, `drops_focus = false` (still earns 100% channel points & chests without conflicting with Drops).
 ///   - While a conflict is still unresolved (`selected_drops_channel == None`), Slot 2 temporarily sends `hidden = true` so Twitch never sees two conflicting foreground Drops streams.
-/// - On channels without active Drops: `drops_focus = false`, `hidden = false`.
+/// - When NEITHER slot has active Drops: both send `drops_focus = false`, `hidden = false`.
 pub fn compute_spade_focus(
     slot_num: u8,
     login: &str,
@@ -572,7 +574,7 @@ pub fn compute_spade_focus(
     if !slot_has_active_drops {
         return SpadeFocusDecision {
             drops_focus: false,
-            hidden: false,
+            hidden: other_slot_has_active_drops,
         };
     }
 
@@ -988,9 +990,14 @@ mod tests {
             compute_spade_focus(1, "a", true, false, Some("a")),
             SpadeFocusDecision { drops_focus: true, hidden: false }
         );
-        // Non-Drops slot -> drops_focus=false, hidden=false
+        // Non-Drops slot while the OTHER slot has active Drops -> hidden=true (still earns 100% points, zero Drops conflict!)
         assert_eq!(
             compute_spade_focus(2, "b", false, true, Some("a")),
+            SpadeFocusDecision { drops_focus: false, hidden: true }
+        );
+        // Non-Drops slot when NEITHER slot has Drops -> hidden=false
+        assert_eq!(
+            compute_spade_focus(2, "b", false, false, None),
             SpadeFocusDecision { drops_focus: false, hidden: false }
         );
         // Dual Drops conflict resolved in favor of Slot 2 -> Slot 1 hidden=true, Slot 2 hidden=false

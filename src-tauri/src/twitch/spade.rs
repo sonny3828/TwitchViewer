@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use chrono::Utc;
 use rand::Rng;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Map, Value};
@@ -172,20 +173,18 @@ impl SpadeClient {
             params.hidden,
         );
 
-        let mut req = self
+        // Spade is Twitch's analytics collector (matching Twitch Web & TwitchDropsMiner):
+        // do NOT send mismatched `Authorization: OAuth <TV_token>` + `Client-Id` headers.
+        let _ = params.access_token;
+        let req = self
             .http
             .post(&spade_url)
             .header("User-Agent", DEFAULT_USER_AGENT)
             .header("X-Device-Id", self.device_id())
             .header("Client-Session-Id", slot_client_session_id)
-            .header("Client-Id", effective_client_id)
             .header("Cookie", format!("unique_id={}", self.device_id()))
             .header("Origin", "https://www.twitch.tv")
             .header("Referer", format!("https://www.twitch.tv/{channel_login}"));
-
-        if let Some(token) = params.access_token.map(str::trim).filter(|t| !t.is_empty()) {
-            req = req.header("Authorization", format!("OAuth {token}"));
-        }
 
         // Strict `application/x-www-form-urlencoded` body: `data=<base64_payload>`
         let resp = req.form(&[("data", encoded.as_str())]).send().await?;
@@ -295,12 +294,14 @@ pub fn build_minute_watched_payload_with_json(
     props.insert("channel_id".into(), Value::String(channel_id.trim().to_string()));
     props.insert("client_id".into(), Value::String(clean_client_id.to_string()));
     props.insert("client_session_id".into(), Value::String(client_session_id.to_string()));
+    props.insert("client_time".into(), Value::String(Utc::now().to_rfc3339()));
     props.insert("content_mode".into(), Value::String("live".to_string()));
     props.insert("device_id".into(), Value::String(device_id.to_string()));
     props.insert("domain".into(), Value::String("www.twitch.tv".to_string()));
     props.insert("hidden".into(), Value::Bool(hidden));
     props.insert("host".into(), Value::String("www.twitch.tv".to_string()));
     props.insert("is_authenticated".into(), Value::Bool(true));
+    props.insert("is_live".into(), Value::Bool(true));
     props.insert("live".into(), Value::Bool(true));
     props.insert("location".into(), Value::String("channel".to_string()));
     props.insert("logged_in".into(), Value::Bool(true));
@@ -530,6 +531,11 @@ mod tests {
         assert_eq!(val[0]["properties"]["hidden"], false);
         assert_eq!(val[0]["properties"]["tab_hidden"], false);
         assert_eq!(val[0]["properties"]["live"], true);
+        assert_eq!(val[0]["properties"]["is_live"], true);
+        assert!(val[0]["properties"]["client_time"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false));
         assert_eq!(val[0]["properties"]["logged_in"], true);
         assert_eq!(val[0]["properties"]["is_authenticated"], true);
         assert_eq!(val[0]["properties"]["muted"], false);

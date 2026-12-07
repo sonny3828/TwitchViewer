@@ -31,6 +31,7 @@ use crate::models::state::{
 use crate::storage::secrets::StoredSession;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
 use crate::system::tray::{emit_if_window_open, refresh_tray_state};
+use crate::twitch::constants::CLIENT_ID_DEVICE_TV;
 use crate::twitch::gql::{merge_drop_progress_items, ActiveDropCampaign};
 use crate::twitch::hls::{self, HlsHeartbeatError, HlsSession};
 use crate::twitch::irc::{spawn_irc_client, IrcCommand, IrcEvent};
@@ -68,9 +69,12 @@ pub fn spawn_background_engine(app: AppHandle) {
         // 1s lightweight cadence check; network heartbeats fire strictly per-slot every 60s (staggered 15s between slots)
         let mut spade_tick = tokio::time::interval(Duration::from_secs(1));
         spade_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // 15s lightweight Usher HLS segment HEAD heartbeat (0 video bandwidth)
-        let mut hls_tick = tokio::time::interval(Duration::from_secs(15));
+        // 20s lightweight Usher HLS video-chunk HEAD loop (exact TwitchDropsMiner WATCH_INTERVAL, 0 video bytes)
+        let mut hls_tick = tokio::time::interval(Duration::from_secs(20));
         hls_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 60s DropCurrentSessionContext live check on the single Drops-focused slot
+        let mut drops_session_tick = tokio::time::interval(Duration::from_secs(60));
+        drops_session_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut bonus_fallback_tick = tokio::time::interval(Duration::from_secs(150));
         let mut poll_tick = tokio::time::interval(Duration::from_secs(30));
         // 2-minute Drops inventory & campaigns sync (Android Client-Id) + Auto-Claim
@@ -80,6 +84,7 @@ pub fn spawn_background_engine(app: AppHandle) {
         // Skip immediate bursts on startup
         spade_tick.reset();
         hls_tick.reset();
+        drops_session_tick.reset();
         bonus_fallback_tick.reset();
         drops_tick.reset();
 
@@ -113,6 +118,14 @@ pub fn spawn_background_engine(app: AppHandle) {
 
                 _ = hls_tick.tick() => {
                     run_hls_heartbeat_tick(&app).await;
+                }
+
+                _ = drops_session_tick.tick() => {
+                    if run_drop_current_session_check(&app, false).await {
+                        if let Some(session) = app.state::<AppState>().session.read().await.clone() {
+                            refresh_drops_and_autoclaim(&app, &session).await;
+                        }
+                    }
                 }
 
                 _ = bonus_fallback_tick.tick() => {
@@ -539,6 +552,9 @@ async fn refresh_drops_and_autoclaim_with_force(
         }
     }
 
+    let inventory_count = inventory_drops.len();
+    let dashboard_campaigns_count = dashboard_campaigns.len();
+
     // Merge and deduplicate active campaigns for the scheduler & per-channel eligibility
     let mut merged_campaigns: HashMap<String, ActiveDropCampaign> = HashMap::new();
     for camp in channel_campaigns.into_iter().chain(dashboard_campaigns) {
@@ -660,6 +676,102 @@ async fn refresh_drops_and_autoclaim_with_force(
     drop(refresh_guard);
 
     sync_all_sockets_and_slots(app).await;
+
+    // Emit clean EN/FR Drops diagnostic summary (Inventory count, Dashboard count, watched slots eligibility)
+    // whenever the summary changes or on manual refresh (`force == true`).
+    {
+        let s1 = state.slot_1.read().await.clone();
+        let s2 = state.slot_2.read().await.clone();
+        let rt_map = state.channels_runtime.read().await;
+        let drops_snap = state.drops.read().await.clone();
+        let mut slot_parts: Vec<String> = Vec::new();
+        for slot_login in [s1, s2].into_iter().flatten() {
+            if let Some(rt) = rt_map
+                .values()
+                .find(|r| r.login.eq_ignore_ascii_case(&slot_login) && r.is_live)
+            {
+                if rt.has_active_drops {
+                    let camp_name = rt
+                        .active_drop_campaign_name
+                        .as_deref()
+                        .unwrap_or("Twitch Drops");
+                    let target_drop = drops_snap.iter().find(|d| {
+                        !d.is_claimed
+                            && rt
+                                .active_drop_campaign_id
+                                .as_deref()
+                                .map(|cid| d.campaign_id == cid)
+                                .unwrap_or(false)
+                    });
+                    let (drop_id, cur_m, req_m) = match target_drop {
+                        Some(d) => (
+                            if d.drop_id.is_empty() {
+                                "-"
+                            } else {
+                                d.drop_id.as_str()
+                            },
+                            d.current_minutes,
+                            d.required_minutes,
+                        ),
+                        None => ("-", 0, 0),
+                    };
+                    slot_parts.push(i18n::log_drops_slot_eligible_item(
+                        lang, &rt.login, camp_name, drop_id, cur_m, req_m,
+                    ));
+                } else {
+                    slot_parts.push(i18n::log_drops_slot_ineligible_item(
+                        lang,
+                        &rt.login,
+                        rt.game_name.as_deref(),
+                    ));
+                }
+            }
+        }
+        drop(rt_map);
+
+        let watched_summary = if slot_parts.is_empty() {
+            i18n::log_drops_slot_none_watched(lang).to_string()
+        } else {
+            slot_parts.join(" | ")
+        };
+        let diag_msg = i18n::log_drops_sync_diagnostic(
+            lang,
+            inventory_count,
+            dashboard_campaigns_count,
+            &watched_summary,
+        );
+        let should_log = {
+            let mut last_diag = state.last_drops_sync_diag.write().await;
+            let changed = last_diag.as_deref() != Some(diag_msg.as_str());
+            if force || changed {
+                *last_diag = Some(diag_msg.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if should_log {
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Drops,
+                channel_login: None,
+                message: diag_msg,
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+        }
+    }
+
+    if force {
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            let _ = run_drop_current_session_check(&app_clone, true).await;
+        });
+    }
 
     // Warn once per (channel_id, game_id) if an actively watched slot has no active Drop campaign
     {
@@ -831,9 +943,59 @@ const SPADE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const SPADE_MIN_CADENCE_GUARD: Duration = Duration::from_secs(59);
 const SPADE_SLOT_STAGGER: Duration = Duration::from_secs(15);
 
+/// Selects the SINGLE live watching slot allowed to hold an active Usher HLS video stream
+/// (`(channel_id, login, broadcast_id, has_active_drops, campaign_name)`).
+///
+/// Twitch strictly enforces only 1 active Drops video stream at a time: running Usher HLS
+/// chunk `HEAD` loops on 2 slots simultaneously stalls Drops progress.
+/// Priority:
+/// 1. `selected_drops_channel` (when live & watching)
+/// 2. Any live watching slot with `has_active_drops == true` (Slot 1 preferred over Slot 2)
+/// 3. Slot 1 (fallback when no Drops campaign is currently detected, still strictly 1 stream)
+async fn select_single_hls_target(
+    state: &AppState,
+) -> Option<(String, String, String, bool, Option<String>)> {
+    let s1 = state.slot_1.read().await.clone();
+    let s2 = state.slot_2.read().await.clone();
+    let selected_drops = state.selected_drops_channel.read().await.clone();
+    let rt_map = state.channels_runtime.read().await;
+
+    let find_live_slot = |login: &str| {
+        rt_map.values().find(|r| {
+            r.login.eq_ignore_ascii_case(login)
+                && r.is_watching
+                && r.is_live
+                && r.broadcast_id.is_some()
+        })
+    };
+
+    let rt_s1 = s1.as_deref().and_then(find_live_slot);
+    let rt_s2 = s2.as_deref().and_then(find_live_slot);
+
+    let chosen = if let Some(ref sel) = selected_drops {
+        rt_s1
+            .filter(|r| r.login.eq_ignore_ascii_case(sel))
+            .or_else(|| rt_s2.filter(|r| r.login.eq_ignore_ascii_case(sel)))
+    } else {
+        None
+    }
+    .or_else(|| rt_s1.filter(|r| r.has_active_drops))
+    .or_else(|| rt_s2.filter(|r| r.has_active_drops))
+    .or(rt_s1)
+    .or(rt_s2)?;
+
+    Some((
+        chosen.channel_id.clone(),
+        chosen.login.clone(),
+        chosen.broadcast_id.clone()?,
+        chosen.has_active_drops,
+        chosen.active_drop_campaign_name.clone(),
+    ))
+}
+
 /// Ensures an authenticated lightweight Usher HLS session exists for `(channel_id, broadcast_id)`.
-/// Opens `PlaybackAccessToken_Template` -> `usher.ttvnw.net` lowest-bandwidth `.m3u8` ->
-/// sends an initial `HEAD` on the last `.ts`/`.m4s` segment, and logs the first validation per slot.
+/// Opens `PlaybackAccessToken` -> `usher.ttvnw.net` lowest VIDEO `.m3u8` (`160p30`, never `audio_only`) ->
+/// sends initial `HEAD` requests across all chunks in the live window, and logs validation + auth token status.
 async fn ensure_hls_session_for_slot(
     app: &AppHandle,
     session: &StoredSession,
@@ -879,9 +1041,30 @@ async fn ensure_hls_session_for_slot(
     .await
     {
         Ok(mut hls_sess) => {
-            // Immediately validate the video edge with a zero-bandwidth HEAD on the latest segment
+            if !hls_sess.user_id_authenticated || hls_sess.forbidden {
+                let warn_entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: Some(login.to_string()),
+                    message: i18n::log_hls_unauthenticated_token(
+                        lang,
+                        login,
+                        &hls_sess.client_id_used,
+                        hls_sess.forbidden,
+                        hls_sess.forbidden_reason.as_deref(),
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(warn_entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry: warn_entry });
+                }
+            }
+
+            // Immediately validate the video edge with zero-bandwidth HEAD requests across all playlist chunks
             match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
-                Ok(seg_code) => {
+                Ok(report) => {
                     hls_sess.confirmed_logged = true;
                     hls_sess.last_segment_head_at = Some(Instant::now());
                     let entry = LogEntry {
@@ -893,8 +1076,11 @@ async fn ensure_hls_session_for_slot(
                             lang,
                             login,
                             &hls_sess.quality,
+                            &hls_sess.client_id_used,
+                            hls_sess.user_id_authenticated,
+                            report.chunks_checked,
                             &hls_sess.play_session_id,
-                            seg_code,
+                            report.status_code,
                         ),
                         giveaway_command: None,
                         giveaway_auto_sent: None,
@@ -918,11 +1104,10 @@ async fn ensure_hls_session_for_slot(
                     }
                 }
             }
-            state
-                .hls_sessions
-                .write()
-                .await
-                .insert(channel_id.to_string(), hls_sess.clone());
+            // Enforce strictly 1 active Usher HLS session globally
+            let mut sessions = state.hls_sessions.write().await;
+            sessions.retain(|cid, _| cid == channel_id);
+            sessions.insert(channel_id.to_string(), hls_sess.clone());
             Some(hls_sess)
         }
         Err(err) => {
@@ -946,12 +1131,12 @@ async fn ensure_hls_session_for_slot(
     }
 }
 
-/// 15-second lightweight HLS maintenance loop:
-/// - Drops stale HLS sessions for channels that left Slot 1 / Slot 2.
-/// - Sends `GET` (low-bandwidth `.m3u8`) + `HEAD` (last `.ts`/`.m4s` segment) for active watching slots,
-///   prioritizing the Drops-focused channel first.
+/// 20-second lightweight HLS maintenance loop (aligned with TwitchDropsMiner Oct 2026 `send_watch`):
+/// - Strictly maintains ONLY ONE active Usher HLS video stream (the Drops-focused slot) so the
+///   secondary channel points slot NEVER conflicts with Twitch's single-stream Drops tracker.
+/// - Sends `GET` (low-bandwidth video `.m3u8` with `Connection: close`) + `HEAD` on every chunk URL.
 /// - Automatically renews `PlaybackAccessToken` + Usher playlist on HTTP `401`/`403`/`404`.
-async fn run_hls_heartbeat_tick(app: &AppHandle) {
+pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.paused.load(Ordering::Relaxed) {
         state.hls_sessions.write().await.clear();
@@ -961,121 +1146,72 @@ async fn run_hls_heartbeat_tick(app: &AppHandle) {
         return;
     };
 
-    let active_targets: Vec<(String, String, String, bool)> = {
-        let selected_drops = state.selected_drops_channel.read().await.clone();
-        let rt_map = state.channels_runtime.read().await;
-        let mut list: Vec<(String, String, String, bool)> = rt_map
-            .values()
-            .filter(|rt| rt.is_watching && rt.is_live && rt.broadcast_id.is_some())
-            .map(|rt| {
-                let is_focus = selected_drops
-                    .as_deref()
-                    .map(|s| s.eq_ignore_ascii_case(&rt.login))
-                    .unwrap_or(rt.has_active_drops);
-                (
-                    rt.channel_id.clone(),
-                    rt.login.clone(),
-                    rt.broadcast_id.clone().unwrap_or_default(),
-                    is_focus,
-                )
-            })
-            .collect();
-        // Drops focus channel first
-        list.sort_by_key(|(_, _, _, is_focus)| if *is_focus { 0u8 } else { 1u8 });
-        list
+    let Some((channel_id, login, broadcast_id, _has_drops, _camp_name)) =
+        select_single_hls_target(&state).await
+    else {
+        state.hls_sessions.write().await.clear();
+        return;
     };
 
-    // Prune sessions for channels no longer occupying an active watching slot
+    // Prune any non-focus HLS session immediately so Twitch only sees ONE active video stream
     {
-        let active_ids: HashSet<&str> = active_targets
-            .iter()
-            .map(|(cid, _, _, _)| cid.as_str())
-            .collect();
         state
             .hls_sessions
             .write()
             .await
-            .retain(|cid, _| active_ids.contains(cid.as_str()));
+            .retain(|cid, _| cid == &channel_id);
     }
 
     let lang = state.lang();
-    for (channel_id, login, broadcast_id, _is_focus) in active_targets {
-        let existing = {
-            let map = state.hls_sessions.read().await;
-            map.get(&channel_id)
-                .filter(|h| h.broadcast_id == broadcast_id)
-                .cloned()
-        };
+    let existing = {
+        let map = state.hls_sessions.read().await;
+        map.get(&channel_id)
+            .filter(|h| h.broadcast_id == broadcast_id)
+            .cloned()
+    };
 
-        let Some(mut hls_sess) = existing else {
-            let _ = ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
-                .await;
-            continue;
-        };
+    let Some(mut hls_sess) = existing else {
+        let _ =
+            ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id).await;
+        return;
+    };
 
-        // Respect 14s minimum spacing between segment HEADs on the same slot
-        if hls_sess
-            .last_segment_head_at
-            .map(|t| t.elapsed() < Duration::from_secs(14))
-            .unwrap_or(false)
-        {
-            continue;
-        }
+    // Respect 18s minimum spacing between playlist chunk HEAD sweeps
+    if hls_sess
+        .last_segment_head_at
+        .map(|t| t.elapsed() < Duration::from_secs(18))
+        .unwrap_or(false)
+    {
+        return;
+    }
 
-        match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
-            Ok(seg_code) => {
-                let first_confirm = !hls_sess.confirmed_logged;
-                hls_sess.confirmed_logged = true;
-                hls_sess.last_segment_head_at = Some(Instant::now());
-                state
-                    .hls_sessions
-                    .write()
-                    .await
-                    .insert(channel_id.clone(), hls_sess.clone());
+    match hls::heartbeat_hls_segment(&state.http, &hls_sess).await {
+        Ok(report) => {
+            let first_confirm = !hls_sess.confirmed_logged;
+            hls_sess.confirmed_logged = true;
+            hls_sess.last_segment_head_at = Some(Instant::now());
+            state
+                .hls_sessions
+                .write()
+                .await
+                .insert(channel_id.clone(), hls_sess.clone());
 
-                if first_confirm {
-                    let entry = LogEntry {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp: Utc::now(),
-                        category: LogCategory::Drops,
-                        channel_login: Some(login.clone()),
-                        message: i18n::log_hls_stream_validated(
-                            lang,
-                            &login,
-                            &hls_sess.quality,
-                            &hls_sess.play_session_id,
-                            seg_code,
-                        ),
-                        giveaway_command: None,
-                        giveaway_auto_sent: None,
-                    };
-                    if state.push_log(entry.clone()).await {
-                        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-                    }
-                }
-            }
-            Err(HlsHeartbeatError::SessionExpired(code)) => {
-                tracing::info!(
-                    "Usher HLS session expired for {login} (HTTP {code}); renewing PlaybackAccessToken + playlist."
-                );
-                let key = format!("{channel_id}::{broadcast_id}");
-                state.hls_sessions.write().await.remove(&channel_id);
-                state
-                    .playback_initialized_broadcasts
-                    .write()
-                    .await
-                    .remove(&key);
-                let _ =
-                    ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
-                        .await;
-            }
-            Err(err) => {
+            if first_confirm {
                 let entry = LogEntry {
                     id: uuid::Uuid::new_v4().to_string(),
                     timestamp: Utc::now(),
-                    category: LogCategory::Error,
+                    category: LogCategory::Drops,
                     channel_login: Some(login.clone()),
-                    message: i18n::log_hls_error(lang, &login, &err.to_string()),
+                    message: i18n::log_hls_stream_validated(
+                        lang,
+                        &login,
+                        &hls_sess.quality,
+                        &hls_sess.client_id_used,
+                        hls_sess.user_id_authenticated,
+                        report.chunks_checked,
+                        &hls_sess.play_session_id,
+                        report.status_code,
+                    ),
                     giveaway_command: None,
                     giveaway_auto_sent: None,
                 };
@@ -1083,6 +1219,186 @@ async fn run_hls_heartbeat_tick(app: &AppHandle) {
                     emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
                 }
             }
+        }
+        Err(HlsHeartbeatError::SessionExpired(code)) => {
+            tracing::info!(
+                "Usher HLS session expired for {login} (HTTP {code}); renewing PlaybackAccessToken + playlist."
+            );
+            let key = format!("{channel_id}::{broadcast_id}");
+            state.hls_sessions.write().await.remove(&channel_id);
+            state
+                .playback_initialized_broadcasts
+                .write()
+                .await
+                .remove(&key);
+            let _ =
+                ensure_hls_session_for_slot(app, &session, &channel_id, &login, &broadcast_id)
+                    .await;
+        }
+        Err(err) => {
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(login.clone()),
+                message: i18n::log_hls_error(lang, &login, &err.to_string()),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+        }
+    }
+}
+
+/// Polls Twitch's `DropCurrentSessionContext` for the single active Drops-focused slot:
+/// - Updates `state.drops` live even if Hermes WebSocket misses a `drop-progress` push.
+/// - Emits clean EN/FR diagnostic logs showing whether Twitch's backend confirms an active Drop
+///   session or returns `null` (with an explicit TV/Console token hint when applicable).
+pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: bool) -> bool {
+    let state = app.state::<AppState>();
+    if state.paused.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(session) = state.session.read().await.clone() else {
+        return false;
+    };
+
+    let Some((channel_id, login, _broadcast_id, has_active_drops, campaign_name)) =
+        select_single_hls_target(&state).await
+    else {
+        return false;
+    };
+
+    // Only poll DropCurrentSessionContext when the focused slot actually has an active Drop campaign
+    if !has_active_drops {
+        return false;
+    }
+
+    let lang = state.lang();
+    match state
+        .gql
+        .fetch_drop_current_session(&session, &channel_id)
+        .await
+    {
+        Ok(Some(curr)) => {
+            let mut need_claim_refresh = false;
+            let mut state_changed = false;
+            {
+                let mut drops = state.drops.write().await;
+                if let Some(d) = drops.iter_mut().find(|d| d.drop_id == curr.drop_id) {
+                    if curr.current_minutes_watched > d.current_minutes {
+                        d.current_minutes = curr.current_minutes_watched;
+                        state_changed = true;
+                    }
+                    if curr.required_minutes_watched > d.required_minutes {
+                        d.required_minutes = curr.required_minutes_watched;
+                        state_changed = true;
+                    }
+                    if !d.is_claimed
+                        && d.required_minutes > 0
+                        && d.current_minutes >= d.required_minutes
+                    {
+                        need_claim_refresh = true;
+                    }
+                } else {
+                    need_claim_refresh = true;
+                }
+            }
+
+            let diag_key = format!(
+                "active::{}::{}/{}",
+                curr.drop_id, curr.current_minutes_watched, curr.required_minutes_watched
+            );
+            let should_log = {
+                let mut map = state.last_drops_session_diag.write().await;
+                let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
+                if force_log || changed {
+                    map.insert(channel_id.clone(), diag_key);
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_log {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_drops_current_session_active(
+                        lang,
+                        &login,
+                        &curr.drop_id,
+                        curr.current_minutes_watched,
+                        curr.required_minutes_watched,
+                        curr.game_name.as_deref(),
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
+            }
+
+            if state_changed {
+                emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+            }
+            need_claim_refresh
+        }
+        Ok(None) => {
+            let camp_label = campaign_name.as_deref().unwrap_or("Twitch Drops");
+            let is_tv = session.client_id == CLIENT_ID_DEVICE_TV;
+            let diag_key = format!("null::{camp_label}::{is_tv}");
+            let should_log = {
+                let mut map = state.last_drops_session_diag.write().await;
+                let changed = map.get(&channel_id).map(String::as_str) != Some(diag_key.as_str());
+                if force_log || changed {
+                    map.insert(channel_id.clone(), diag_key);
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_log {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: Some(login.clone()),
+                    message: i18n::log_drops_current_session_null(
+                        lang, &login, camp_label, is_tv,
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                if state.push_log(entry.clone()).await {
+                    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                }
+            }
+            false
+        }
+        Err(err) => {
+            tracing::warn!("DropCurrentSessionContext error on {login}: {err}");
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: Some(login),
+                message: i18n::log_drops_gql_error(
+                    lang,
+                    "DropCurrentSessionContext",
+                    &err.to_string(),
+                ),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            false
         }
     }
 }
@@ -1256,6 +1572,10 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
         return;
     }
 
+    let hls_focus_channel_id = select_single_hls_target(&state)
+        .await
+        .map(|(cid, _, _, _, _)| cid);
+
     let lang = state.lang();
     let mut succeeded_channels: Vec<(String, String)> = Vec::new();
     for target in watched_targets {
@@ -1269,14 +1589,19 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
             }
         }
 
-        let hls_opt = ensure_hls_session_for_slot(
-            app,
-            &session,
-            &target.channel_id,
-            &target.login,
-            &target.broadcast_id,
-        )
-        .await;
+        // Only attach/open Usher HLS on the single Drops-focused slot (never 2 HLS video streams simultaneously)
+        let hls_opt = if hls_focus_channel_id.as_deref() == Some(target.channel_id.as_str()) {
+            ensure_hls_session_for_slot(
+                app,
+                &session,
+                &target.channel_id,
+                &target.login,
+                &target.broadcast_id,
+            )
+            .await
+        } else {
+            None
+        };
 
         // Reserve cadence slot right before sending so concurrent immediate/tick triggers can never double-send < 59s
         {
@@ -1966,16 +2291,25 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
             .collect()
     };
 
+    let hls_focus_channel_id = select_single_hls_target(&state)
+        .await
+        .map(|(cid, _, _, _, _)| cid);
+
     let lang = state.lang();
     for t in targets {
-        let hls_opt = ensure_hls_session_for_slot(
-            app,
-            &session,
-            &t.channel_id,
-            &t.login,
-            &t.broadcast_id,
-        )
-        .await;
+        // Only open/attach Usher HLS on the single Drops-focused slot (never 2 simultaneous HLS streams)
+        let hls_opt = if hls_focus_channel_id.as_deref() == Some(t.channel_id.as_str()) {
+            ensure_hls_session_for_slot(
+                app,
+                &session,
+                &t.channel_id,
+                &t.login,
+                &t.broadcast_id,
+            )
+            .await
+        } else {
+            None
+        };
 
         // Stagger Slot 1 and Slot 2 Spade beacons by 15s (the 1s cadence loop will fire Slot 2 at +15s)
         {

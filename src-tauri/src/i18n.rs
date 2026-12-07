@@ -516,6 +516,34 @@ pub fn log_watch_goal_reached(lang: Lang, target_min: u32, login: &str, action: 
     }
 }
 
+pub fn log_irc_authenticated(lang: Lang, user: &str) -> String {
+    match lang {
+        Lang::En => format!("[IRC] Connected as {user}"),
+        Lang::Fr => format!("[IRC] Connecté en tant que {user}"),
+    }
+}
+
+pub fn log_irc_joined_channel(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("[IRC] Joined channel: #{channel} (uptime & chat active)"),
+        Lang::Fr => format!("[IRC] Salon rejoint : #{channel} (uptime & chat actifs)"),
+    }
+}
+
+pub fn log_irc_auth_failed(lang: Lang, reason: &str) -> String {
+    match lang {
+        Lang::En => format!("[IRC] Authentication failed: {reason}"),
+        Lang::Fr => format!("[IRC] Échec d'authentification IRC : {reason}"),
+    }
+}
+
+pub fn log_irc_disconnected(lang: Lang, reason: &str) -> String {
+    match lang {
+        Lang::En => format!("[IRC] Disconnected: {reason}"),
+        Lang::Fr => format!("[IRC] Déconnecté : {reason}"),
+    }
+}
+
 pub fn log_giveaway_missing_scope(lang: Lang, cmd: &str, channel: &str) -> String {
     match lang {
         Lang::En => format!("Auto-send unavailable for {cmd} on {channel}: OAuth token lacks chat:edit permission."),

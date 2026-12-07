@@ -147,6 +147,8 @@ pub struct ChannelRuntimeState {
     pub watch_goal_accumulated_minutes: u32,
     pub watch_goal_completed: bool,
     pub irc_joined: bool,
+    #[serde(default)]
+    pub irc_connecting: bool,
     pub watching_since: Option<i64>,
     pub watching_accumulated_secs: u64,
     pub irc_since: Option<i64>,

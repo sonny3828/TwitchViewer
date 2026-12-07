@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `DropCampaignDetails` fallback for active `ViewerDropsDashboard` campaigns missing `timeBasedDrops`, tightened Drops polling to every 3 minutes, and logged exact Slot 1 / Slot 2 transitions (`[Spade] Slot 1 -> <channel> (broadcast_id=...)`) plus first `HTTP 204 No Content` confirmation per broadcast.
 
 ### Fixed
+- **Authenticated IRC presence & 3rd-party chat uptime (`!myuptime` / `!watchtime` stuck at 0 min)**:
+  - Fixed IRC handshake order by sending `CAP REQ :twitch.tv/membership twitch.tv/tags twitch.tv/commands` before `PASS oauth:<token>` / `NICK <login>`, stripping any repeated `oauth:` prefixes, validating `chat:read` scope, and strictly waiting for Twitch's `:tmi.twitch.tv 001` Welcome before issuing any `JOIN` (preventing Twitch from silently dropping early burst `JOIN`s).
+  - Replaced burst `JOIN` loops with a prioritized 650 ms spaced `JOIN` queue (Slot 1 & Slot 2 first -> other live channels -> offline `Chat only` and non-paused channels so watchtime starts at minute 0:00), and switched `irc_joined` from optimistic write-time toggling to **real Twitch presence confirmation** (`366` End of /NAMES or `USERSTATE`, with automatic 30 s retry, immediate `PING`/`PONG`, 5-minute inactivity reconnect, and `RECONNECT` handling).
+  - Added clear Logs tab entries (`[IRC] Connected as <user>`, `[IRC] Joined channel: #<channel> (uptime & chat active)`, authentication/disconnect errors) and a discreet `IRC active` / `IRC joining...` status indicator on every non-paused channel card.
 - **Watching slot #1 / #3 selection bug**: exposed `slot_1` and `slot_2` (`Option<String>` exact channel logins) directly from Rust as the single source of truth, fixed `select_watching_slots` to follow exact saved list order (`index 0` -> Slot 1, `index 1` -> Slot 2), prevented arbitrary `"Drops"` stream tags from hijacking slots when no real Drop campaign matches, and disabled default automatic Watch Streak displacement of Slot 2.
 
 ## [1.5.1] - 2026-12-07

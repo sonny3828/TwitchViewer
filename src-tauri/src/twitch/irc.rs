@@ -8,18 +8,24 @@ use tokio::time::{sleep, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::storage::secrets::StoredSession;
-use crate::twitch::constants::IRC_WS_URL;
+use crate::twitch::constants::{CLIENT_ID_DEVICE_TV, CLIENT_ID_WEB, IRC_WS_URL};
 
-/// Safe join rate below Twitch's 20 JOINs / 10s limit.
-const MAX_JOINS_PER_WINDOW: usize = 15;
-const JOIN_WINDOW_SECS: u64 = 10;
+/// Spaced delay between outgoing `JOIN` commands (~15 JOINs / 10s, safely under Twitch's 20 / 10s cap).
+const JOIN_SPACING_MS: u64 = 650;
+/// Maximum time to wait for Twitch `366` / `USERSTATE` confirmation after sending `JOIN` before retrying.
+const JOIN_CONFIRM_TIMEOUT_SECS: u64 = 30;
+/// Maximum time to wait for Twitch `001` welcome after sending `PASS`/`NICK`.
+const AUTH_WELCOME_TIMEOUT_SECS: u64 = 15;
+/// Force clean reconnect if no server traffic or PING/PONG is observed for 5 minutes.
+const INACTIVITY_TIMEOUT_SECS: u64 = 300;
 /// Minimum spacing between outgoing PRIVMSG frames to avoid Twitch chat rate limits.
 const MIN_PRIVMSG_SPACING_MS: u64 = 1200;
 
 #[derive(Debug, Clone)]
 pub enum IrcCommand {
-    /// Replace the desired set of online channels to listen to (lowercase logins).
-    SyncChannels(HashSet<String>),
+    /// Replace the priority-ordered list of channels to join (lowercase logins:
+    /// Slot 1 & Slot 2 first, then other live channels, then offline non-paused channels).
+    SyncChannels(Vec<String>),
     /// Queue a single PRIVMSG to a joined channel.
     SendPrivMsg { channel: String, message: String },
     /// Update OAuth credentials (reconnects if account/token changed).
@@ -31,7 +37,14 @@ pub enum IrcCommand {
 #[derive(Debug, Clone)]
 pub enum IrcEvent {
     Connected,
+    /// Emitted only upon receiving Twitch's `:tmi.twitch.tv 001 <user>` welcome.
+    Authenticated(String),
+    /// Emitted when OAuth credentials are invalid, missing `chat:read`, or rejected by Twitch IRC.
+    AuthFailed(String),
     Disconnected(String),
+    /// Emitted when `JOIN #<channel>` has been sent and we are awaiting `366` / `USERSTATE`.
+    JoinQueued(String),
+    /// Emitted ONLY upon real Twitch room join confirmation (`366` End of /NAMES or `USERSTATE`).
     Joined(String),
     Parted(String),
     PrivMsg {
@@ -57,128 +70,244 @@ pub enum IrcEvent {
     },
 }
 
-/// Spawns ONE single multiplexed IRC WebSocket client (`wss://irc-ws.chat.twitch.tv:443`).
-/// Stores zero chat history; parses frames on the fly and emits lightweight `IrcEvent`s.
+/// Strips any repeated `oauth:` / `OAuth ` / `Bearer ` prefixes and surrounding quotes/whitespace
+/// so `PASS oauth:<token>` is never malformed or double-prefixed (`oauth:oauth:...`).
+pub fn sanitize_irc_oauth_token(raw: &str) -> String {
+    let mut cur = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    loop {
+        let lower = cur.to_ascii_lowercase();
+        if lower.starts_with("oauth:") {
+            cur = cur[6..].trim();
+        } else if lower.starts_with("oauth ") {
+            cur = cur[6..].trim();
+        } else if lower.starts_with("bearer ") {
+            cur = cur[7..].trim();
+        } else {
+            break;
+        }
+    }
+    cur.to_string()
+}
+
+/// Checks whether the stored Twitch session carries `chat:read` permission for authenticated IRC
+/// (first-party Twitch TV / Web sessions have empty `scopes` and implicitly hold full chat scopes).
+pub fn session_has_chat_read(session: &StoredSession) -> bool {
+    let explicit = session
+        .scopes
+        .iter()
+        .any(|s| s == "chat:read" || s == "chat_login");
+    let implicit_first_party = session.scopes.is_empty()
+        && (session.client_id == CLIENT_ID_DEVICE_TV || session.client_id == CLIENT_ID_WEB);
+    explicit || implicit_first_party
+}
+
+fn normalize_channel_order(channels: Vec<String>) -> (Vec<String>, HashSet<String>) {
+    let mut ordered = Vec::with_capacity(channels.len());
+    let mut set = HashSet::with_capacity(channels.len());
+    for ch in channels {
+        let clean = ch.trim().trim_start_matches('#').to_lowercase();
+        if !clean.is_empty() && set.insert(clean.clone()) {
+            ordered.push(clean);
+        }
+    }
+    (ordered, set)
+}
+
+/// Spawns ONE single authenticated multiplexed IRC WebSocket client (`wss://irc-ws.chat.twitch.tv:443`).
+/// Never uses `justinfan` anonymous logins; always authenticates with the user's real Twitch account
+/// (`CAP REQ :twitch.tv/membership twitch.tv/tags twitch.tv/commands`, `PASS oauth:<token>`, `NICK <login>`),
+/// waits for `001` welcome, drains a prioritized `JOIN` queue spaced by 650 ms, and confirms presence
+/// strictly upon `366` / `USERSTATE`.
 pub fn spawn_irc_client(
     mut cmd_rx: mpsc::Receiver<IrcCommand>,
     event_tx: mpsc::Sender<IrcEvent>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut session: Option<StoredSession> = None;
-        let mut desired_channels: HashSet<String> = HashSet::new();
+        let mut desired_order: Vec<String> = Vec::new();
+        let mut desired_set: HashSet<String> = HashSet::new();
         let mut pending_privmsgs: VecDeque<(String, String)> = VecDeque::new();
         let mut backoff_attempt: u32 = 0;
+        let mut auth_blocked_token: Option<String> = None;
 
         loop {
-            // Stay completely idle (0 sockets open) when unauthenticated or no channels need monitoring
-            while session.is_none() || desired_channels.is_empty() {
+            // Wait cleanly until we have a valid authenticated session and at least one channel to join
+            while session.is_none()
+                || desired_order.is_empty()
+                || (session.as_ref().map(|s| s.access_token.as_str())
+                    == auth_blocked_token.as_deref()
+                    && auth_blocked_token.is_some())
+            {
                 match cmd_rx.recv().await {
-                    Some(IrcCommand::UpdateSession(s)) => session = s,
+                    Some(IrcCommand::UpdateSession(s)) => {
+                        if s.as_ref().map(|x| x.access_token.as_str())
+                            != auth_blocked_token.as_deref()
+                        {
+                            auth_blocked_token = None;
+                        }
+                        session = s;
+                    }
                     Some(IrcCommand::SyncChannels(chs)) => {
-                        desired_channels = chs.into_iter().map(|c| c.to_lowercase()).collect();
+                        let (ord, set) = normalize_channel_order(chs);
+                        desired_order = ord;
+                        desired_set = set;
                     }
-                    Some(IrcCommand::SendPrivMsg { .. }) => {
-                        // Drop stale messages if not connected
-                    }
+                    Some(IrcCommand::SendPrivMsg { .. }) => {}
                     Some(IrcCommand::Shutdown) | None => return,
                 }
             }
 
             let active_session = session.clone().unwrap();
+            let clean_token = sanitize_irc_oauth_token(&active_session.access_token);
+            let nick = active_session.login.trim().to_lowercase();
+
+            // Never fall back to anonymous `justinfan` on the main authenticated IRC client
+            if clean_token.is_empty() || nick.is_empty() || nick.starts_with("justinfan") {
+                let reason = "Empty OAuth token or invalid Twitch login".to_string();
+                tracing::warn!("Authenticated IRC aborted: {reason}");
+                auth_blocked_token = Some(active_session.access_token.clone());
+                let _ = event_tx.send(IrcEvent::AuthFailed(reason)).await;
+                continue;
+            }
+            if !session_has_chat_read(&active_session) {
+                let reason = "OAuth token lacks required chat:read scope".to_string();
+                tracing::warn!("Authenticated IRC aborted: {reason}");
+                auth_blocked_token = Some(active_session.access_token.clone());
+                let _ = event_tx.send(IrcEvent::AuthFailed(reason)).await;
+                continue;
+            }
+
+            let mut disconnect_reason = "IRC disconnected".to_string();
+            let mut fast_reconnect = false;
 
             match connect_async(IRC_WS_URL).await {
                 Ok((ws_stream, _)) => {
                     backoff_attempt = 0;
-                    tracing::info!("Connected to Twitch multiplexed IRC WebSocket");
+                    tracing::info!("Connected to Twitch authenticated IRC WebSocket as {nick}");
                     let (mut write, mut read) = ws_stream.split();
 
-                    // Authenticate & enable IRCv3 tags + commands (needed for user-id & NOTICE msg-id)
+                    // 1. Request full IRCv3 capabilities BEFORE PASS/NICK
                     let auth_frames = [
-                        "CAP REQ :twitch.tv/tags twitch.tv/commands".to_string(),
-                        format!("PASS oauth:{}", active_session.access_token),
-                        format!("NICK {}", active_session.login.to_lowercase()),
+                        "CAP REQ :twitch.tv/membership twitch.tv/tags twitch.tv/commands"
+                            .to_string(),
+                        format!("PASS oauth:{clean_token}"),
+                        format!("NICK {nick}"),
                     ];
-                    let mut auth_ok = true;
+                    let mut handshake_sent = true;
                     for line in auth_frames {
-                        if write.send(Message::Text(format!("{line}\r\n").into())).await.is_err() {
-                            auth_ok = false;
+                        if write
+                            .send(Message::Text(format!("{line}\r\n").into()))
+                            .await
+                            .is_err()
+                        {
+                            handshake_sent = false;
+                            disconnect_reason = "Failed to send IRC handshake frames".to_string();
                             break;
                         }
                     }
-                    if !auth_ok {
+                    if !handshake_sent {
+                        let _ = event_tx
+                            .send(IrcEvent::Disconnected(disconnect_reason))
+                            .await;
                         continue;
                     }
 
                     let _ = event_tx.send(IrcEvent::Connected).await;
 
-                    let mut joined_channels: HashSet<String> = HashSet::new();
-                    let mut join_timestamps: VecDeque<Instant> = VecDeque::new();
+                    let mut authenticated = false;
+                    let connected_at = Instant::now();
+                    let mut confirmed_joined: HashSet<String> = HashSet::new();
+                    let mut in_flight_joins: HashMap<String, Instant> = HashMap::new();
+                    let mut last_join_sent = Instant::now() - Duration::from_secs(5);
                     let mut last_privmsg_sent = Instant::now() - Duration::from_secs(5);
                     let mut last_server_activity = Instant::now();
-                    let mut pump_tick = tokio::time::interval(Duration::from_millis(400));
+                    let mut pump_tick = tokio::time::interval(Duration::from_millis(200));
                     let mut ping_tick = tokio::time::interval(Duration::from_secs(120));
+                    ping_tick.reset();
 
                     loop {
                         tokio::select! {
                             _ = ping_tick.tick() => {
-                                if last_server_activity.elapsed() > Duration::from_secs(300) {
-                                    tracing::warn!("IRC keepalive timeout; reconnecting.");
+                                if last_server_activity.elapsed() >= Duration::from_secs(INACTIVITY_TIMEOUT_SECS) {
+                                    disconnect_reason = "IRC inactivity timeout (5 min)".to_string();
+                                    tracing::warn!("{disconnect_reason}; reconnecting.");
                                     break;
                                 }
                                 if write.send(Message::Text("PING :tmi.twitch.tv\r\n".into())).await.is_err() {
+                                    disconnect_reason = "Failed to send IRC keepalive PING".to_string();
                                     break;
                                 }
                             }
                             _ = pump_tick.tick() => {
-                                // Disconnect cleanly if no channels need IRC monitoring anymore
-                                if desired_channels.is_empty() {
-                                    for ch in joined_channels.drain() {
-                                        let _ = write.send(Message::Text(format!("PART #{ch}\r\n").into())).await;
-                                        let _ = event_tx.send(IrcEvent::Parted(ch)).await;
+                                if !authenticated {
+                                    if connected_at.elapsed() >= Duration::from_secs(AUTH_WELCOME_TIMEOUT_SECS) {
+                                        disconnect_reason = "IRC authentication welcome (001) timeout".to_string();
+                                        tracing::warn!("{disconnect_reason}; reconnecting.");
+                                        break;
                                     }
-                                    let _ = write.close().await;
+                                    continue;
+                                }
+
+                                if last_server_activity.elapsed() >= Duration::from_secs(INACTIVITY_TIMEOUT_SECS) {
+                                    disconnect_reason = "IRC inactivity timeout (5 min)".to_string();
+                                    tracing::warn!("{disconnect_reason}; reconnecting.");
                                     break;
                                 }
 
-                                // 1. PART channels no longer live/monitored
-                                let to_part: Vec<String> = joined_channels
-                                    .difference(&desired_channels)
+                                // Disconnect cleanly if no channels need IRC monitoring anymore
+                                if desired_order.is_empty() {
+                                    for ch in confirmed_joined.drain() {
+                                        let _ = write.send(Message::Text(format!("PART #{ch}\r\n").into())).await;
+                                        let _ = event_tx.send(IrcEvent::Parted(ch)).await;
+                                    }
+                                    in_flight_joins.clear();
+                                    let _ = write.close().await;
+                                    disconnect_reason = "No active IRC channels".to_string();
+                                    break;
+                                }
+
+                                // 1. PART channels no longer in desired_set
+                                let to_part: Vec<String> = confirmed_joined
+                                    .difference(&desired_set)
                                     .cloned()
                                     .collect();
                                 for ch in to_part {
                                     if write.send(Message::Text(format!("PART #{ch}\r\n").into())).await.is_err() {
+                                        disconnect_reason = "IRC write failed during PART".to_string();
                                         break;
                                     }
-                                    joined_channels.remove(&ch);
+                                    confirmed_joined.remove(&ch);
+                                    in_flight_joins.remove(&ch);
                                     let _ = event_tx.send(IrcEvent::Parted(ch)).await;
                                 }
+                                in_flight_joins.retain(|ch, _| desired_set.contains(ch));
 
-                                // 2. JOIN missing desired channels respecting 15/10s rate limit
+                                // 2. Re-queue any in-flight JOIN that was never confirmed within 30s
                                 let now = Instant::now();
-                                while let Some(&front) = join_timestamps.front() {
-                                    if now.duration_since(front) >= Duration::from_secs(JOIN_WINDOW_SECS) {
-                                        join_timestamps.pop_front();
-                                    } else {
-                                        break;
+                                in_flight_joins.retain(|ch, sent_at| {
+                                    let timed_out = now.duration_since(*sent_at) >= Duration::from_secs(JOIN_CONFIRM_TIMEOUT_SECS);
+                                    if timed_out {
+                                        tracing::warn!("IRC JOIN confirmation timed out for #{ch}; retrying via queue.");
                                     }
-                                }
-                                let to_join: Vec<String> = desired_channels
-                                    .difference(&joined_channels)
-                                    .cloned()
-                                    .collect();
-                                for ch in to_join {
-                                    if join_timestamps.len() >= MAX_JOINS_PER_WINDOW {
-                                        break;
+                                    !timed_out
+                                });
+
+                                // 3. Drain prioritized JOIN queue strictly spaced by 650ms (Slot 1 & 2 first!)
+                                if last_join_sent.elapsed() >= Duration::from_millis(JOIN_SPACING_MS) {
+                                    if let Some(next_ch) = desired_order.iter().find(|ch| {
+                                        !confirmed_joined.contains(*ch) && !in_flight_joins.contains_key(*ch)
+                                    }).cloned() {
+                                        if write.send(Message::Text(format!("JOIN #{next_ch}\r\n").into())).await.is_err() {
+                                            disconnect_reason = format!("IRC write failed during JOIN #{next_ch}");
+                                            break;
+                                        }
+                                        last_join_sent = Instant::now();
+                                        in_flight_joins.insert(next_ch.clone(), last_join_sent);
+                                        let _ = event_tx.send(IrcEvent::JoinQueued(next_ch)).await;
                                     }
-                                    if write.send(Message::Text(format!("JOIN #{ch}\r\n").into())).await.is_err() {
-                                        break;
-                                    }
-                                    joined_channels.insert(ch.clone());
-                                    join_timestamps.push_back(Instant::now());
-                                    let _ = event_tx.send(IrcEvent::Joined(ch)).await;
                                 }
 
-                                // 3. Drain queued PRIVMSG respecting outgoing spacing
+                                // 4. Drain queued PRIVMSG respecting outgoing spacing
                                 if !pending_privmsgs.is_empty()
                                     && last_privmsg_sent.elapsed() >= Duration::from_millis(MIN_PRIVMSG_SPACING_MS)
                                 {
@@ -186,6 +315,7 @@ pub fn spawn_irc_client(
                                         let sanitized = msg.replace(['\r', '\n'], " ");
                                         let wire = format!("PRIVMSG #{ch} :{sanitized}\r\n");
                                         if write.send(Message::Text(wire.into())).await.is_err() {
+                                            disconnect_reason = "IRC write failed during PRIVMSG".to_string();
                                             break;
                                         }
                                         last_privmsg_sent = Instant::now();
@@ -199,7 +329,9 @@ pub fn spawn_irc_client(
                             cmd = cmd_rx.recv() => {
                                 match cmd {
                                     Some(IrcCommand::SyncChannels(chs)) => {
-                                        desired_channels = chs.into_iter().map(|c| c.to_lowercase()).collect();
+                                        let (ord, set) = normalize_channel_order(chs);
+                                        desired_order = ord;
+                                        desired_set = set;
                                     }
                                     Some(IrcCommand::SendPrivMsg { channel, message }) => {
                                         pending_privmsgs.push_back((channel.to_lowercase(), message));
@@ -211,7 +343,10 @@ pub fn spawn_irc_client(
                                         };
                                         session = new_sess;
                                         if changed {
+                                            auth_blocked_token = None;
                                             let _ = write.close().await;
+                                            disconnect_reason = "Session updated".to_string();
+                                            fast_reconnect = true;
                                             break;
                                         }
                                     }
@@ -232,8 +367,13 @@ pub fn spawn_irc_client(
                                                 continue;
                                             }
                                             if line.starts_with("PING") {
-                                                let pong = line.replacen("PING", "PONG", 1);
+                                                let pong = if line == "PING" {
+                                                    "PONG :tmi.twitch.tv".to_string()
+                                                } else {
+                                                    line.replacen("PING", "PONG", 1)
+                                                };
                                                 if write.send(Message::Text(format!("{pong}\r\n").into())).await.is_err() {
+                                                    disconnect_reason = "Failed to reply PONG".to_string();
                                                     should_reconnect = true;
                                                     break;
                                                 }
@@ -241,10 +381,55 @@ pub fn spawn_irc_client(
                                             }
                                             if let Some(parsed) = parse_irc_line(line) {
                                                 match parsed {
-                                                    ParsedIrc::Reconnect => {
-                                                        tracing::info!("Twitch IRC requested RECONNECT");
+                                                    ParsedIrc::Welcome(welcome_user) => {
+                                                        if !authenticated {
+                                                            authenticated = true;
+                                                            let resolved_user = if welcome_user.is_empty() {
+                                                                nick.clone()
+                                                            } else {
+                                                                welcome_user
+                                                            };
+                                                            tracing::info!("Twitch IRC authenticated as {resolved_user} (001 Welcome)");
+                                                            let _ = event_tx.send(IrcEvent::Authenticated(resolved_user)).await;
+                                                        }
+                                                    }
+                                                    ParsedIrc::AuthFailed(err_msg) => {
+                                                        tracing::error!("Twitch IRC authentication failed: {err_msg}");
+                                                        auth_blocked_token = Some(active_session.access_token.clone());
+                                                        disconnect_reason = err_msg.clone();
+                                                        let _ = event_tx.send(IrcEvent::AuthFailed(err_msg)).await;
                                                         should_reconnect = true;
                                                         break;
+                                                    }
+                                                    ParsedIrc::EndOfNames(ch) => {
+                                                        in_flight_joins.remove(&ch);
+                                                        if desired_set.contains(&ch) && confirmed_joined.insert(ch.clone()) {
+                                                            tracing::info!("IRC confirmed presence (366) in #{ch}");
+                                                            let _ = event_tx.send(IrcEvent::Joined(ch)).await;
+                                                        }
+                                                    }
+                                                    ParsedIrc::SelfPart { user, channel } => {
+                                                        if user.eq_ignore_ascii_case(&nick) {
+                                                            in_flight_joins.remove(&channel);
+                                                            if confirmed_joined.remove(&channel) {
+                                                                let _ = event_tx.send(IrcEvent::Parted(channel)).await;
+                                                            }
+                                                        }
+                                                    }
+                                                    ParsedIrc::Reconnect => {
+                                                        tracing::info!("Twitch IRC requested RECONNECT");
+                                                        disconnect_reason = "Server requested RECONNECT".to_string();
+                                                        fast_reconnect = true;
+                                                        should_reconnect = true;
+                                                        break;
+                                                    }
+                                                    ParsedIrc::Event(IrcEvent::UserState { channel, is_subscribed }) => {
+                                                        in_flight_joins.remove(&channel);
+                                                        if desired_set.contains(&channel) && confirmed_joined.insert(channel.clone()) {
+                                                            tracing::info!("IRC confirmed presence (USERSTATE) in #{channel}");
+                                                            let _ = event_tx.send(IrcEvent::Joined(channel.clone())).await;
+                                                        }
+                                                        let _ = event_tx.send(IrcEvent::UserState { channel, is_subscribed }).await;
                                                     }
                                                     ParsedIrc::Event(ev) => {
                                                         let _ = event_tx.send(ev).await;
@@ -259,15 +444,18 @@ pub fn spawn_irc_client(
                                     Some(Ok(Message::Ping(payload))) => {
                                         last_server_activity = Instant::now();
                                         if write.send(Message::Pong(payload)).await.is_err() {
+                                            disconnect_reason = "WebSocket Pong write error".to_string();
                                             break;
                                         }
                                     }
                                     Some(Ok(Message::Close(_))) | None => {
-                                        tracing::warn!("IRC WebSocket closed.");
+                                        disconnect_reason = "IRC WebSocket closed by server".to_string();
+                                        tracing::warn!("{disconnect_reason}.");
                                         break;
                                     }
                                     Some(Err(err)) => {
-                                        tracing::warn!("IRC WebSocket error: {err}");
+                                        disconnect_reason = format!("IRC WebSocket error: {err}");
+                                        tracing::warn!("{disconnect_reason}");
                                         break;
                                     }
                                     _ => {}
@@ -277,7 +465,7 @@ pub fn spawn_irc_client(
                     }
 
                     let _ = event_tx
-                        .send(IrcEvent::Disconnected("IRC disconnected".to_string()))
+                        .send(IrcEvent::Disconnected(disconnect_reason))
                         .await;
                 }
                 Err(err) => {
@@ -288,22 +476,31 @@ pub fn spawn_irc_client(
                 }
             }
 
-            if session.is_none() || desired_channels.is_empty() {
+            if session.is_none() || desired_order.is_empty() || auth_blocked_token.is_some() {
                 continue;
             }
 
-            let base = 1500u64.saturating_mul(1u64 << backoff_attempt.min(5));
-            backoff_attempt = backoff_attempt.saturating_add(1);
-            let jitter: u64 = rand::thread_rng().gen_range(0..=800);
-            let delay_ms = (base + jitter).min(45_000);
+            let delay_ms = if fast_reconnect {
+                350
+            } else {
+                let base = 1500u64.saturating_mul(1u64 << backoff_attempt.min(5));
+                backoff_attempt = backoff_attempt.saturating_add(1);
+                let jitter: u64 = rand::thread_rng().gen_range(0..=800);
+                (base + jitter).min(45_000)
+            };
 
             tokio::select! {
                 _ = sleep(Duration::from_millis(delay_ms)) => {}
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(IrcCommand::UpdateSession(s)) => session = s,
+                        Some(IrcCommand::UpdateSession(s)) => {
+                            auth_blocked_token = None;
+                            session = s;
+                        }
                         Some(IrcCommand::SyncChannels(chs)) => {
-                            desired_channels = chs.into_iter().map(|c| c.to_lowercase()).collect();
+                            let (ord, set) = normalize_channel_order(chs);
+                            desired_order = ord;
+                            desired_set = set;
                         }
                         Some(IrcCommand::SendPrivMsg { channel, message }) => {
                             pending_privmsgs.push_back((channel.to_lowercase(), message));
@@ -318,11 +515,20 @@ pub fn spawn_irc_client(
 
 #[derive(Debug)]
 pub enum ParsedIrc {
+    /// `:tmi.twitch.tv 001 <user> :Welcome, GLHF!`
+    Welcome(String),
+    /// `:tmi.twitch.tv NOTICE * :Login authentication failed`
+    AuthFailed(String),
+    /// `:tmi.twitch.tv 366 <user> #<channel> :End of /NAMES list`
+    EndOfNames(String),
+    /// `:<user>!<user>@<user>.tmi.twitch.tv PART #<channel>`
+    SelfPart { user: String, channel: String },
     Reconnect,
     Event(IrcEvent),
 }
 
-/// Zero-allocation-friendly IRCv3 line parser for Twitch PRIVMSG, NOTICE, and RECONNECT frames.
+/// Zero-allocation-friendly IRCv3 line parser for Twitch `001`, `366`, `PART`, `USERSTATE`,
+/// `PRIVMSG`, `NOTICE`, and `RECONNECT` frames.
 pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
     let mut rest = line.trim();
     let mut tags: HashMap<&str, &str> = HashMap::new();
@@ -353,6 +559,44 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
     };
 
     match cmd {
+        "001" => {
+            let user = params
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_lowercase();
+            Some(ParsedIrc::Welcome(user))
+        }
+        "366" => {
+            // Format: `<user> #<channel> :End of /NAMES list`
+            let mut parts = params.split_whitespace();
+            let _user = parts.next();
+            let raw_ch = parts.next().unwrap_or_default();
+            let ch = raw_ch.trim().trim_start_matches('#').to_lowercase();
+            if ch.is_empty() {
+                None
+            } else {
+                Some(ParsedIrc::EndOfNames(ch))
+            }
+        }
+        "PART" => {
+            let user = prefix
+                .and_then(|p| p.split('!').next())
+                .unwrap_or_default()
+                .to_lowercase();
+            let channel = params
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches('#')
+                .to_lowercase();
+            if user.is_empty() || channel.is_empty() {
+                None
+            } else {
+                Some(ParsedIrc::SelfPart { user, channel })
+            }
+        }
         "RECONNECT" => Some(ParsedIrc::Reconnect),
         "PRIVMSG" => {
             let (target, msg_part) = params.split_once(" :")?;
@@ -391,6 +635,14 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrc> {
             } else {
                 Some(clean_target.to_lowercase())
             };
+            let msg_lower = msg_part.to_ascii_lowercase();
+            if channel.is_none()
+                && (msg_lower.contains("login authentication failed")
+                    || msg_lower.contains("login unsuccessful")
+                    || msg_lower.contains("improperly formatted auth"))
+            {
+                return Some(ParsedIrc::AuthFailed(msg_part.to_string()));
+            }
             let msg_id = tags
                 .get("msg-id")
                 .copied()
@@ -455,6 +707,34 @@ pub fn is_privileged_irc_sender(username: &str, mod_tag: &str, badges_tag: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitizes_repeated_oauth_prefixes_cleanly() {
+        assert_eq!(sanitize_irc_oauth_token("oauth:abc123"), "abc123");
+        assert_eq!(sanitize_irc_oauth_token("oauth:oauth:abc123"), "abc123");
+        assert_eq!(sanitize_irc_oauth_token("  OAuth Bearer xyz789 "), "xyz789");
+        assert_eq!(sanitize_irc_oauth_token("\"plain_tok\""), "plain_tok");
+    }
+
+    #[test]
+    fn parses_welcome_366_end_of_names_and_auth_failed() {
+        assert!(matches!(
+            parse_irc_line(":tmi.twitch.tv 001 MyUser :Welcome, GLHF!"),
+            Some(ParsedIrc::Welcome(ref u)) if u == "myuser"
+        ));
+        assert!(matches!(
+            parse_irc_line(":tmi.twitch.tv 366 myuser #streamer_one :End of /NAMES list"),
+            Some(ParsedIrc::EndOfNames(ref ch)) if ch == "streamer_one"
+        ));
+        assert!(matches!(
+            parse_irc_line(":tmi.twitch.tv NOTICE * :Login authentication failed"),
+            Some(ParsedIrc::AuthFailed(ref msg)) if msg.contains("Login authentication failed")
+        ));
+        assert!(matches!(
+            parse_irc_line(":myuser!myuser@myuser.tmi.twitch.tv PART #streamer_one"),
+            Some(ParsedIrc::SelfPart { ref user, ref channel }) if user == "myuser" && channel == "streamer_one"
+        ));
+    }
 
     #[test]
     fn parses_twitch_privmsg_with_tags() {

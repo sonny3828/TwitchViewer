@@ -22,6 +22,10 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
   - Ajout du secours `DropCampaignDetails` pour les campagnes actives sans `timeBasedDrops`, rafraîchissement Drops toutes les 3 minutes, logs explicites des transitions de slots (`[Spade] Slot 1 -> <channel> (broadcast_id=...)`) et confirmation du premier `HTTP 204 No Content`.
 
 ### Corrections
+- **Présence IRC authentifiée & suivi d'uptime chat (`!myuptime` / `!watchtime` bloqué à 0 min)** :
+  - Correction complète du handshake IRC : envoi de `CAP REQ :twitch.tv/membership twitch.tv/tags twitch.tv/commands` avant `PASS oauth:<token>` / `NICK <login>`, nettoyage des préfixes `oauth:` multiples, vérification du scope `chat:read`, et attente stricte du message `:tmi.twitch.tv 001` Welcome avant tout `JOIN` (empêchant Twitch d'ignorer silencieusement les `JOIN` envoyés trop tôt).
+  - Remplacement des `JOIN` en rafale par une file prioritaire espacée de **650 ms** (Slots 1 et 2 d'abord → autres chaînes en ligne → chaînes hors ligne non en pause dont *Chat uniquement*, pour cumuler l'uptime dès la 1re minute du live) et passage de `irc_joined` à une **confirmation réelle Twitch** (`366` End of /NAMES ou `USERSTATE`, avec relance auto après 30 s, `PING`/`PONG` immédiat, timeout d'inactivité 5 min et reconnexion auto `RECONNECT`).
+  - Ajout de logs explicites dans l'onglet Logs (`[IRC] Connecté en tant que <user>`, `[IRC] Salon rejoint : #<channel> (uptime & chat actifs)`, erreurs d'auth/déconnexion) et d'un témoin discret `IRC actif` / `Connexion IRC...` sur chaque carte de chaîne non en pause.
 - **Bug de sélection des slots #1 / #3 au lieu de #1 / #2** : exposition explicite de `slot_1` et `slot_2` (`Option<String>` logins exacts) depuis le backend Rust comme source unique de vérité, sélection stricte des 2 premières chaînes éligibles dans l'ordre sauvegardé (`index 0` -> Slot 1, `index 1` -> Slot 2), suppression du détournement de slot par un simple tag `"Drops"` sans campagne active correspondante, et désactivation par défaut de l'éviction automatique du Slot 2 par Watch Streak.
 
 ## [1.5.1] - 2026-12-07

@@ -334,9 +334,21 @@
             {t("channel.rate.pill", { rate: hourlyEstimate.total })}
           </span>
         {/if}
-        {#if isLive && runtime?.irc_joined && mode !== "chat_only"}
-          <span class="badge irc-badge" title={t("channel.badge.chat_tip")}>
-            {t("channel.badge.chat")}
+        {#if mode !== "paused" && runtime?.irc_joined}
+          <span
+            class="badge irc-active-badge"
+            title={t("channel.irc.active_tip", { channel: channel.login })}
+          >
+            <span class="irc-dot active"></span>
+            {t("channel.irc.active")}
+          </span>
+        {:else if mode !== "paused" && runtime?.irc_connecting}
+          <span
+            class="badge irc-joining-badge"
+            title={t("channel.irc.joining_tip")}
+          >
+            <span class="irc-dot joining"></span>
+            {t("channel.irc.joining")}
           </span>
         {/if}
         {#if isLive && runtime?.watch_streak_loan_active}
@@ -673,10 +685,38 @@
     border: 1px solid var(--green);
   }
 
-  .irc-badge {
-    background: rgba(56, 189, 248, 0.15);
+  .irc-active-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(34, 197, 94, 0.12);
+    color: #86efac;
+    border: 1px solid rgba(34, 197, 94, 0.38);
+  }
+
+  .irc-joining-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(56, 189, 248, 0.12);
     color: #7dd3fc;
-    border: 1px solid #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.36);
+  }
+
+  .irc-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .irc-dot.active {
+    background: var(--green);
+  }
+
+  .irc-dot.joining {
+    background: #38bdf8;
+    opacity: 0.8;
   }
 
   .streak-badge {

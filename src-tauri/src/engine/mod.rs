@@ -991,17 +991,20 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     };
 
     let watching_count = selected_slots.len();
-    let irc_desired: HashSet<String> = if paused || !has_session {
-        HashSet::new()
+    let irc_desired: Vec<String> = if paused || !has_session {
+        Vec::new()
     } else {
         let rt = state.channels_runtime.read().await;
         select_irc_presence_channels(
             &channels,
             &rt,
+            new_slot_1.as_deref(),
+            new_slot_2.as_deref(),
             watching_cfg.irc_chat_presence_enabled,
             giveaways_enabled,
         )
     };
+    let irc_desired_set: HashSet<String> = irc_desired.iter().cloned().collect();
     let mut hermes_enabled: HashSet<String> = HashSet::new();
     let mut hermes_live: HashSet<String> = HashSet::new();
     let mut newly_loaned_login: Option<String> = None;
@@ -1064,13 +1067,17 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
                 }
                 rt.watch_streak_loan_active = is_loan;
 
-                if paused || !has_session || !irc_desired.contains(&ch.login.to_lowercase()) {
+                let lower_login = ch.login.to_lowercase();
+                if paused || !has_session || !irc_desired_set.contains(&lower_login) {
                     if rt.irc_joined {
                         if let Some(since) = rt.irc_since.take() {
                             rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
                         }
                     }
                     rt.irc_joined = false;
+                    rt.irc_connecting = false;
+                } else if !rt.irc_joined {
+                    rt.irc_connecting = true;
                 }
             }
         }
@@ -1169,7 +1176,7 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
     let chats_count = if paused || !has_session {
         0
     } else {
-        state.irc_joined_count().await.max(irc_desired.len())
+        state.irc_joined_count().await
     };
     let _ = refresh_tray_state(app, lang, paused, watching_count, chats_count);
     emit_if_window_open(app, EVENT_STATE_CHANGED, ());
@@ -1627,7 +1634,23 @@ async fn handle_irc_event(
             state.irc_connected.store(true, Ordering::Relaxed);
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
-        IrcEvent::Disconnected(_) => {
+        IrcEvent::Authenticated(user_login) => {
+            state.irc_connected.store(true, Ordering::Relaxed);
+            let lang = state.lang();
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: None,
+                message: i18n::log_irc_authenticated(lang, &user_login),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::AuthFailed(reason) => {
             state.irc_connected.store(false, Ordering::Relaxed);
             let now_ts = Utc::now().timestamp();
             for rt in state.channels_runtime.write().await.values_mut() {
@@ -1637,24 +1660,91 @@ async fn handle_irc_event(
                     }
                 }
                 rt.irc_joined = false;
+                rt.irc_connecting = false;
             }
             let lang = state.lang();
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::Error,
+                channel_login: None,
+                message: i18n::log_irc_auth_failed(lang, &reason),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+            };
+            state.push_log(entry.clone()).await;
+            emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
             let _ = refresh_tray_state(app, lang, paused, watching, 0);
             emit_if_window_open(app, EVENT_STATE_CHANGED, ());
         }
+        IrcEvent::Disconnected(reason) => {
+            state.irc_connected.store(false, Ordering::Relaxed);
+            let now_ts = Utc::now().timestamp();
+            for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.irc_joined {
+                    if let Some(since) = rt.irc_since.take() {
+                        rt.irc_accumulated_secs += (now_ts - since).max(0) as u64;
+                    }
+                }
+                rt.irc_joined = false;
+                rt.irc_connecting = false;
+            }
+            let lang = state.lang();
+            if reason != "No active IRC channels" && reason != "Session updated" {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: None,
+                    message: i18n::log_irc_disconnected(lang, &reason),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            let paused = state.paused.load(Ordering::Relaxed);
+            let watching = state.watching_count().await;
+            let _ = refresh_tray_state(app, lang, paused, watching, 0);
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
+        IrcEvent::JoinQueued(ch) => {
+            for rt in state.channels_runtime.write().await.values_mut() {
+                if rt.login.eq_ignore_ascii_case(&ch) && !rt.irc_joined {
+                    rt.irc_connecting = true;
+                }
+            }
+            emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        }
         IrcEvent::Joined(ch) => {
             let now_ts = Utc::now().timestamp();
+            let mut newly_confirmed = false;
             for rt in state.channels_runtime.write().await.values_mut() {
                 if rt.login.eq_ignore_ascii_case(&ch) {
                     if !rt.irc_joined {
                         rt.irc_since = Some(now_ts);
+                        newly_confirmed = true;
                     }
                     rt.irc_joined = true;
+                    rt.irc_connecting = false;
                 }
             }
             let lang = state.lang();
+            if newly_confirmed {
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: Some(ch.clone()),
+                    message: i18n::log_irc_joined_channel(lang, &ch),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                };
+                state.push_log(entry.clone()).await;
+                emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
             let paused = state.paused.load(Ordering::Relaxed);
             let watching = state.watching_count().await;
             let chats = state.irc_joined_count().await;
@@ -1671,6 +1761,7 @@ async fn handle_irc_event(
                         }
                     }
                     rt.irc_joined = false;
+                    rt.irc_connecting = false;
                 }
             }
             let lang = state.lang();

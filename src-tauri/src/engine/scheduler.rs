@@ -253,37 +253,81 @@ pub fn select_watching_slots(
     }
 }
 
-/// **Tier 2 — Multiplexed IRC Chat Presence (`JOIN`)**:
-/// Selects ALL live channels in `WatchAndChat` or `ChatOnly` mode (no 2-slot cap)
-/// to `JOIN` on the single multiplexed IRC WebSocket for 3rd-party bot watchtime and
-/// giveaway detection. `Paused` and offline channels are automatically excluded (`PART`).
+/// **Tier 2 — Authenticated Multiplexed IRC Chat Presence (`JOIN` queue)**:
+/// Selects ALL non-paused channels (Slots 1 & 2, waiting #3+ channels, and `ChatOnly` channels,
+/// online AND offline so watchtime/uptime starts at minute 0:00!) in strict priority order:
+/// 1. Active watching slots (`slot_1`, `slot_2`)
+/// 2. Other live non-paused channels (waiting #3+ and live `ChatOnly`)
+/// 3. Offline `ChatOnly` channels
+/// 4. Offline `WatchAndChat` channels (when `irc_chat_presence_enabled` or giveaway monitor is active)
+///
+/// `Paused` channels are strictly excluded (`PART`).
 pub fn select_irc_presence_channels(
     channels: &[ChannelConfig],
     runtime: &HashMap<String, ChannelRuntimeState>,
+    slot_1: Option<&str>,
+    slot_2: Option<&str>,
     irc_chat_presence_enabled: bool,
     giveaways_enabled: bool,
-) -> HashSet<String> {
-    let mut logins = HashSet::new();
+) -> Vec<String> {
+    let mut tier_slots: Vec<String> = Vec::new();
+    let mut tier_live: Vec<String> = Vec::new();
+    let mut tier_offline_chat_only: Vec<String> = Vec::new();
+    let mut tier_offline_watch: Vec<String> = Vec::new();
+
     for ch in channels {
         let mode = ch.effective_mode();
         if mode == ChannelMode::Paused {
             continue;
         }
+        let login = ch.login.to_lowercase();
         let is_live = runtime
             .get(&ch.channel_id)
             .map(|rt| rt.is_live)
             .unwrap_or(false);
-        if !is_live {
+        let is_active_slot = slot_1.map(|s| s.eq_ignore_ascii_case(&login)).unwrap_or(false)
+            || slot_2.map(|s| s.eq_ignore_ascii_case(&login)).unwrap_or(false);
+
+        let want_irc = is_active_slot
+            || mode == ChannelMode::ChatOnly
+            || irc_chat_presence_enabled
+            || (giveaways_enabled && ch.giveaway_monitor);
+
+        if !want_irc {
             continue;
         }
-        // `ChatOnly` explicitly requests IRC chat presence even if global Tier 2 toggle is off.
-        let needs_presence = irc_chat_presence_enabled || mode == ChannelMode::ChatOnly;
-        let needs_giveaway = giveaways_enabled && ch.giveaway_monitor;
-        if needs_presence || needs_giveaway {
-            logins.insert(ch.login.to_lowercase());
+
+        if is_active_slot {
+            tier_slots.push(login);
+        } else if is_live {
+            tier_live.push(login);
+        } else if mode == ChannelMode::ChatOnly {
+            tier_offline_chat_only.push(login);
+        } else {
+            tier_offline_watch.push(login);
         }
     }
-    logins
+
+    // Ensure Slot 1 precedes Slot 2 when both are present
+    tier_slots.sort_by_key(|l| {
+        if slot_1.map(|s| s.eq_ignore_ascii_case(l)).unwrap_or(false) {
+            0
+        } else {
+            1
+        }
+    });
+
+    let mut ordered = Vec::with_capacity(
+        tier_slots.len()
+            + tier_live.len()
+            + tier_offline_chat_only.len()
+            + tier_offline_watch.len(),
+    );
+    ordered.extend(tier_slots);
+    ordered.extend(tier_live);
+    ordered.extend(tier_offline_chat_only);
+    ordered.extend(tier_offline_watch);
+    ordered
 }
 
 /// Returns true ONLY when a channel matches a **real active Drop campaign**
@@ -396,11 +440,20 @@ mod tests {
         assert_eq!(alloc.slot_1.as_deref(), Some("ch_1"));
         assert_eq!(alloc.slot_2.as_deref(), Some("ch_4"));
 
-        let irc = select_irc_presence_channels(&channels, &rt, true, true);
-        assert!(irc.contains("ch_1"));
-        assert!(irc.contains("ch_2")); // ChatOnly joins IRC!
-        assert!(!irc.contains("ch_3")); // Paused does NOT join IRC!
-        assert!(irc.contains("ch_4"));
+        let irc = select_irc_presence_channels(
+            &channels,
+            &rt,
+            alloc.slot_1.as_deref(),
+            alloc.slot_2.as_deref(),
+            true,
+            true,
+        );
+        assert!(irc.iter().any(|c| c == "ch_1"));
+        assert!(irc.iter().any(|c| c == "ch_2")); // ChatOnly joins IRC!
+        assert!(!irc.iter().any(|c| c == "ch_3")); // Paused does NOT join IRC!
+        assert!(irc.iter().any(|c| c == "ch_4"));
+        // Active slots (ch_1, ch_4) are queued BEFORE other channels (ch_2)
+        assert_eq!(&irc[0..2], &["ch_1".to_string(), "ch_4".to_string()]);
     }
 
     #[test]
@@ -510,33 +563,35 @@ mod tests {
     }
 
     #[test]
-    fn tier2_irc_presence_joins_all_enabled_live_channels_without_two_slot_cap() {
+    fn tier2_irc_presence_joins_all_non_paused_channels_including_offline_prioritizing_slots() {
         let mut c4 = make_channel("4", 3);
-        c4.giveaway_monitor = false;
+        c4.set_mode(ChannelMode::ChatOnly);
         let mut c5 = make_channel("5", 4);
         c5.set_mode(ChannelMode::Paused);
 
         let channels = vec![
-            make_channel("1", 0),
-            make_channel("2", 1),
-            make_channel("3", 2),
-            c4,
-            c5,
+            make_channel("1", 0), // offline WatchAndChat
+            make_channel("2", 1), // live Slot 1
+            make_channel("3", 2), // live waiting #3
+            c4,                   // offline ChatOnly
+            c5,                   // live Paused (must be excluded)
         ];
         let mut rt = HashMap::new();
-        rt.insert("1".into(), make_live("1", false, None));
         rt.insert("2".into(), make_live("2", false, None));
         rt.insert("3".into(), make_live("3", false, None));
-        rt.insert("4".into(), make_live("4", false, None));
         rt.insert("5".into(), make_live("5", false, None));
 
-        let joined = select_irc_presence_channels(&channels, &rt, true, true);
-        assert_eq!(joined.len(), 4);
-        assert!(joined.contains("ch_1"));
-        assert!(joined.contains("ch_2"));
-        assert!(joined.contains("ch_3"));
-        assert!(joined.contains("ch_4"));
-        assert!(!joined.contains("ch_5"));
+        let joined = select_irc_presence_channels(&channels, &rt, Some("ch_2"), None, true, true);
+        // Priority order: Slot 1 (ch_2) -> live waiting (ch_3) -> offline ChatOnly (ch_4) -> offline WatchAndChat (ch_1)
+        assert_eq!(
+            joined,
+            vec![
+                "ch_2".to_string(),
+                "ch_3".to_string(),
+                "ch_4".to_string(),
+                "ch_1".to_string()
+            ]
+        );
     }
 
     #[test]

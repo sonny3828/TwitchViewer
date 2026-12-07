@@ -314,6 +314,7 @@ export interface ChannelRuntimeState {
   watch_goal_accumulated_minutes: number;
   watch_goal_completed: boolean;
   irc_joined: boolean;
+  irc_connecting: boolean;
   watching_since: number | null;
   watching_accumulated_secs: number;
   irc_since: number | null;

@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-07
+
 ### Ajouts
 - **Gestion explicite des 2 slots de visionnage actif & comportement par chaîne à 3 états** :
   - **Bandeau « Visionnage actif (X / 2 slots) »** en haut de l'onglet Chaînes affichant **Slot 1** et **Slot 2** côte à côte (avatar, streamer, catégorie, badge `SUB`, débit `~XXX pts/h`, boutons rapides **Changer / Assigner / Libérer** ou état vide « Libre — En attente d'un stream »).
@@ -121,7 +123,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.4.0...v1.4.1

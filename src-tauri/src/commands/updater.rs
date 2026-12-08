@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, State};
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::models::events::EVENT_STATE_CHANGED;
 use crate::models::state::AppState;
 use crate::runtime::RuntimeContext;
@@ -39,29 +39,21 @@ pub async fn get_updater_status(app: AppHandle) -> AppResult<UpdaterStatusSnapsh
 pub(crate) async fn check_for_updates_now_core(
     ctx: &RuntimeContext,
 ) -> AppResult<Option<UpdateInfo>> {
-    match ctx {
-        RuntimeContext::Desktop(app) => check_for_updates_internal(app, true).await,
-        RuntimeContext::Headless(_) => Ok(None),
-    }
+    check_for_updates_internal(ctx, true).await
 }
 
 #[tauri::command]
 pub async fn check_for_updates_now(app: AppHandle) -> AppResult<Option<UpdateInfo>> {
-    check_for_updates_internal(&app, true).await
+    check_for_updates_now_core(&RuntimeContext::from_app(&app)).await
 }
 
 pub(crate) async fn download_and_install_update_core(ctx: &RuntimeContext) -> AppResult<()> {
-    match ctx {
-        RuntimeContext::Desktop(app) => download_and_install_update_internal(app).await,
-        RuntimeContext::Headless(_) => Err(AppError::System(
-            "In-app binary self-update is only available in Windows Desktop mode.".to_string(),
-        )),
-    }
+    download_and_install_update_internal(ctx).await
 }
 
 #[tauri::command]
 pub async fn download_and_install_update(app: AppHandle) -> AppResult<()> {
-    download_and_install_update_internal(&app).await
+    download_and_install_update_core(&RuntimeContext::from_app(&app)).await
 }
 
 pub(crate) async fn acknowledge_whats_new_core(ctx: &RuntimeContext) -> AppResult<()> {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "../lib/api";
+  import { isTauri, waitForWebUiRestartAndReload } from "../lib/bridge";
   import { appStore } from "../lib/store.svelte";
   import { t } from "../i18n/index.svelte";
   import type { UpdateInfo } from "../lib/types";
@@ -30,6 +31,9 @@
     };
     try {
       await api.downloadAndInstallUpdate();
+      if (!isTauri) {
+        waitForWebUiRestartAndReload();
+      }
     } catch (e) {
       errorMsg = String(e);
     }

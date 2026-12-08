@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Full Linux In-App Self-Updater (Headless `--web-ui` & Linux GUI)**:
+  - Migrated the In-App Updater (`src-tauri/src/updater.rs`, `src-tauri/src/commands/updater.rs`) to `RuntimeContext` so automatic background checks (5s after boot + every 6 hours), manual checks, and 1-click updates work identically in `--headless --web-ui` and Desktop modes.
+  - Added Linux `x86_64` asset & checksum selection (`TwitchViewer-<version>-linux-x86_64` + mandatory `SHA256SUMS-linux.txt` cryptographic verification), atomic same-filesystem staging with `chmod 0755` and automatic rollback on failure, `.old` cleanup on next boot, and post-update **What's New** Patch Notes in headless mode.
+  - Preserved all original CLI arguments across restarts: in Linux `--headless`, the server flushes the HTTP response, cleanly stops `--web-ui` to free the port, and replaces the process image in-place via `exec()` (keeping the exact same PID for `systemd` / `tmux` / SSH); remote browsers automatically reload once the updated server is back online.
 - **Full Desktop UI Embedded in `--web-ui` (100% Desktop/Web Parity via `rust-embed`, `/api/invoke` & SSE `/api/events`)**:
   - Replaced the standalone mini HTML page (`web_ui.html`) by embedding the full compiled Svelte 5 frontend (`dist/`) directly inside the single Rust binary via `rust-embed` (with SPA fallback, static asset MIME/caching, and path-traversal guards).
   - Added a universal frontend IPC & browser bridge (`src/lib/bridge.ts`) automatically detecting `window.__TAURI_INTERNALS__`: native Tauri Desktop calls remain untouched while external PC/smartphone browsers transparently route every `invoke(cmd, args)` to authenticated `POST /api/invoke`, subscribe to live `tv://*` backend events over SSE `GET /api/events` (with auto-reconnect and state re-hydration), open external links in new tabs, copy text even over plain HTTP, and handle JSON config / Radar file import & export via browser file pickers and Blob downloads.

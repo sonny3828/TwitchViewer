@@ -9,8 +9,6 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
-
 use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
 use crate::error::{AppError, AppResult};
 use crate::i18n;
@@ -19,9 +17,11 @@ use crate::models::events::{
     LogAddedPayload, UpdateAvailablePayload, UpdateProgressPayload, EVENT_LOG_ADDED,
     EVENT_STATE_CHANGED, EVENT_UPDATE_AVAILABLE, EVENT_UPDATE_PROGRESS,
 };
-use crate::models::state::{AppState, LogCategory, LogEntry};
+use crate::models::state::{LogCategory, LogEntry};
+use crate::runtime::{emit_if_window_open, RuntimeContext};
 use crate::system::notifications::send_clickable_url_toast;
-use crate::system::tray::{emit_if_window_open, MAIN_WINDOW_LABEL};
+use crate::system::tray::MAIN_WINDOW_LABEL;
+use tauri::Manager;
 
 pub const GITHUB_OWNER: &str = "sonny3828";
 pub const GITHUB_REPO: &str = "TwitchViewer";
@@ -185,12 +185,17 @@ pub fn detect_install_mode_for_path(exe_path: &Path) -> InstallMode {
     InstallMode::Portable
 }
 
-/// Cleans up any leftover `*.exe.old` file left behind by a previous portable self-update.
+/// Cleans up any leftover `*.exe.old` (Windows) or `<current_exe>.old` (Linux/macOS)
+/// left behind by a previous portable/headless self-update.
 pub fn cleanup_old_portable_binaries() {
     let Ok(exe_path) = std::env::current_exe() else {
         return;
     };
     let clean_exe = clean_windows_path(&exe_path);
+    let own_old_name = clean_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!("{n}.old"));
     let Some(dir) = clean_exe.parent() else {
         return;
     };
@@ -200,7 +205,9 @@ pub fn cleanup_old_portable_binaries() {
     for entry in entries.flatten() {
         let path = entry.path();
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if name.to_lowercase().ends_with(".exe.old") {
+            let is_win_old = name.to_lowercase().ends_with(".exe.old");
+            let is_own_old = own_old_name.as_deref() == Some(name);
+            if is_win_old || is_own_old {
                 if let Err(err) = fs::remove_file(&path) {
                     tracing::debug!("Could not remove old portable binary {:?}: {err}", path);
                 } else {
@@ -255,30 +262,30 @@ pub fn build_current_version_patch_notes(base_dir: &Path) -> PatchNotesPayload {
     }
 }
 
-/// Spawns the non-blocking background updater loop:
+/// Spawns the non-blocking background updater loop (works in both Desktop & `--headless` modes):
 /// - First check 5 seconds after launch
-/// - Periodic re-checks every 6 hours while running in the System Tray
-pub fn spawn_updater_task(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+/// - Periodic re-checks every 6 hours
+pub fn spawn_updater_task(ctx: RuntimeContext) {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(INITIAL_CHECK_DELAY_SECS)).await;
-        let _ = check_for_updates_internal(&app, false).await;
+        let _ = check_for_updates_internal(&ctx, false).await;
 
         let mut interval = tokio::time::interval(Duration::from_secs(PERIODIC_CHECK_INTERVAL_SECS));
         interval.tick().await; // consume immediate first tick
         loop {
             interval.tick().await;
-            let _ = check_for_updates_internal(&app, false).await;
+            let _ = check_for_updates_internal(&ctx, false).await;
         }
     });
 }
 
 /// Queries GitHub Releases API, computes exact `versions_behind`, updates AppState,
-/// emits `EVENT_UPDATE_AVAILABLE` if open, or sends a clickable Windows Toast if minimized in Tray.
+/// emits `EVENT_UPDATE_AVAILABLE` (Desktop WebView + SSE Web UI), or sends a clickable Windows Toast if minimized in Tray.
 pub async fn check_for_updates_internal(
-    app: &AppHandle,
+    ctx: &RuntimeContext,
     manual: bool,
 ) -> AppResult<Option<UpdateInfo>> {
-    let state = app.state::<AppState>();
+    let state = ctx.state();
     let lang = state.lang();
     let url = format!(
         "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases?per_page=20"
@@ -299,7 +306,7 @@ pub async fn check_for_updates_internal(
             let err_msg = i18n::err_update_github_http(lang, status.as_u16());
             if manual {
                 push_updater_log(
-                    app,
+                    ctx,
                     LogCategory::Error,
                     i18n::log_update_check_failed(lang, &err_msg),
                 )
@@ -311,7 +318,7 @@ pub async fn check_for_updates_internal(
             let err_str = err.to_string();
             if manual {
                 push_updater_log(
-                    app,
+                    ctx,
                     LogCategory::Error,
                     i18n::log_update_check_failed(lang, &err_str),
                 )
@@ -357,13 +364,13 @@ pub async fn check_for_updates_internal(
         *state.updater_info.write().await = None;
         if manual {
             push_updater_log(
-                app,
+                ctx,
                 LogCategory::System,
                 i18n::log_update_up_to_date(lang, CURRENT_VERSION),
             )
             .await;
         }
-        emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+        emit_if_window_open(ctx, EVENT_STATE_CHANGED, ());
         return Ok(None);
     };
 
@@ -374,18 +381,16 @@ pub async fn check_for_updates_internal(
         current_found_in_list,
     );
 
-    let target_asset = pick_target_asset(&latest_rel.assets, install_mode).ok_or_else(|| {
-        AppError::System(i18n::err_update_asset_not_found(
-            lang,
-            &latest_rel.tag_name,
-        ))
-    })?;
+    let is_linux = cfg!(target_os = "linux");
+    let target_asset = pick_target_asset_for_platform(&latest_rel.assets, install_mode, is_linux)
+        .ok_or_else(|| {
+            AppError::System(i18n::err_update_asset_not_found(
+                lang,
+                &latest_rel.tag_name,
+            ))
+        })?;
 
-    let sha256sums_url = latest_rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-        .map(|a| a.browser_download_url.clone());
+    let sha256sums_url = pick_sha256sums_url_for_platform(&latest_rel.assets, is_linux);
 
     let raw_body = latest_rel.body.clone().unwrap_or_default();
     let (notes_en, notes_fr) = extract_bilingual_release_notes(&raw_body, &latest_rel.tag_name);
@@ -420,7 +425,7 @@ pub async fn check_for_updates_internal(
     let is_newly_discovered = prev_latest.as_deref() != Some(info.latest_version.as_str());
     if is_newly_discovered || manual {
         push_updater_log(
-            app,
+            ctx,
             LogCategory::System,
             i18n::log_update_available(
                 lang,
@@ -434,22 +439,26 @@ pub async fn check_for_updates_internal(
     }
 
     emit_if_window_open(
-        app,
+        ctx,
         EVENT_UPDATE_AVAILABLE,
         UpdateAvailablePayload { info: info.clone() },
     );
-    emit_if_window_open(app, EVENT_STATE_CHANGED, ());
+    emit_if_window_open(ctx, EVENT_STATE_CHANGED, ());
 
-    // If window is closed in System Tray and this is a new update discovery, send clickable Windows Toast
-    if is_newly_discovered && app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
-        let title = i18n::toast_update_title(lang, &info.latest_version, info.mandatory);
-        let body = i18n::toast_update_body(lang, info.versions_behind, info.mandatory);
-        let _ = send_clickable_url_toast(
-            &title,
-            &body,
-            Some(&info.release_url),
-            Some(i18n::toast_open_release(lang)),
-        );
+    // If desktop window is closed in System Tray and this is a new update discovery, send clickable Windows Toast
+    if is_newly_discovered {
+        if let RuntimeContext::Desktop(app) = ctx {
+            if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+                let title = i18n::toast_update_title(lang, &info.latest_version, info.mandatory);
+                let body = i18n::toast_update_body(lang, info.versions_behind, info.mandatory);
+                let _ = send_clickable_url_toast(
+                    &title,
+                    &body,
+                    Some(&info.release_url),
+                    Some(i18n::toast_open_release(lang)),
+                );
+            }
+        }
     }
 
     if is_newly_discovered {
@@ -500,7 +509,22 @@ pub fn compute_versions_behind(
     counted_newer.max(semver_fallback).max(1)
 }
 
-fn pick_target_asset(assets: &[GithubAsset], mode: InstallMode) -> Option<&GithubAsset> {
+fn pick_target_asset_for_platform(
+    assets: &[GithubAsset],
+    mode: InstallMode,
+    is_linux: bool,
+) -> Option<&GithubAsset> {
+    if is_linux {
+        return assets.iter().find(|a| {
+            let low = a.name.to_lowercase();
+            low.contains("-linux-x86_64")
+                && !low.ends_with(".tar.gz")
+                && !low.ends_with(".zip")
+                && !low.ends_with(".txt")
+                && !low.ends_with(".sha256")
+                && !low.ends_with(".sig")
+        });
+    }
     match mode {
         InstallMode::Installed => assets
             .iter()
@@ -522,11 +546,29 @@ fn pick_target_asset(assets: &[GithubAsset], mode: InstallMode) -> Option<&Githu
     }
 }
 
-/// Downloads `SHA256SUMS.txt` + target binary, verifies SHA-256 cryptographically,
-/// persists Patch Notes for post-update display, applies the update (NSIS silent or Portable swap),
-/// and exits cleanly so the new version launches seamlessly.
-pub async fn download_and_install_update_internal(app: &AppHandle) -> AppResult<()> {
-    let state = app.state::<AppState>();
+fn pick_sha256sums_url_for_platform(assets: &[GithubAsset], is_linux: bool) -> Option<String> {
+    if is_linux {
+        return assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS-linux.txt"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+            })
+            .map(|a| a.browser_download_url.clone());
+    }
+    assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .map(|a| a.browser_download_url.clone())
+}
+
+/// Downloads `SHA256SUMS.txt` / `SHA256SUMS-linux.txt` + target binary, verifies SHA-256 cryptographically,
+/// persists Patch Notes for post-update display, applies the update (NSIS silent / Portable swap / Linux atomic exec),
+/// and restarts seamlessly into the new version.
+pub async fn download_and_install_update_internal(ctx: &RuntimeContext) -> AppResult<()> {
+    let state = ctx.state();
     let lang = state.lang();
 
     if state
@@ -537,13 +579,13 @@ pub async fn download_and_install_update_internal(app: &AppHandle) -> AppResult<
         return Ok(());
     }
 
-    let result = run_update_pipeline(app).await;
+    let result = run_update_pipeline(ctx).await;
 
     if let Err(ref err) = result {
         state.update_in_progress.store(false, Ordering::SeqCst);
         let msg = err.to_string();
         emit_if_window_open(
-            app,
+            ctx,
             EVENT_UPDATE_PROGRESS,
             UpdateProgressPayload {
                 stage: "error".to_string(),
@@ -554,7 +596,7 @@ pub async fn download_and_install_update_internal(app: &AppHandle) -> AppResult<
             },
         );
         push_updater_log(
-            app,
+            ctx,
             LogCategory::Error,
             i18n::log_update_failed(lang, &msg),
         )
@@ -564,22 +606,22 @@ pub async fn download_and_install_update_internal(app: &AppHandle) -> AppResult<
     result
 }
 
-async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
-    let state = app.state::<AppState>();
+async fn run_update_pipeline(ctx: &RuntimeContext) -> AppResult<()> {
+    let state = ctx.state();
     let lang = state.lang();
 
     let info = match state.updater_info.read().await.clone() {
         Some(i) => i,
         None => {
-            check_for_updates_internal(app, true)
+            check_for_updates_internal(ctx, true)
                 .await?
                 .ok_or_else(|| AppError::System(i18n::err_update_none_available(lang)))?
         }
     };
 
-    emit_progress(app, "downloading", 0, 0, info.asset_size);
+    emit_progress(ctx, "downloading", 0, 0, info.asset_size);
 
-    // 1. Mandatory SHA256SUMS.txt fetch & expected hash lookup
+    // 1. Mandatory SHA256SUMS fetch & expected hash lookup
     let sums_url = info
         .sha256sums_url
         .as_deref()
@@ -650,14 +692,14 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
         };
         if pct >= last_emitted_pct.saturating_add(2) || pct == 99 {
             last_emitted_pct = pct;
-            emit_progress(app, "downloading", pct, downloaded, total_bytes);
+            emit_progress(ctx, "downloading", pct, downloaded, total_bytes);
         }
     }
     file.flush()?;
     drop(file);
 
     // 3. Mandatory SHA-256 verification
-    emit_progress(app, "verifying", 100, downloaded, total_bytes);
+    emit_progress(ctx, "verifying", 100, downloaded, total_bytes);
     let actual_hash = format!("{:x}", hasher.finalize());
 
     if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
@@ -683,7 +725,7 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
         let _ = state.storage.save_config(&cfg);
     }
 
-    // Verify target downloaded binary actually exists on disk before attempting launch
+    // Verify target downloaded binary actually exists on disk before attempting swap/launch
     let clean_temp_path = clean_windows_path(&temp_path);
     if !clean_temp_path.is_file() {
         return Err(AppError::System(i18n::err_update_file_missing(
@@ -692,9 +734,9 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
         )));
     }
 
-    emit_progress(app, "installing", 100, downloaded, total_bytes);
+    emit_progress(ctx, "installing", 100, downloaded, total_bytes);
     push_updater_log(
-        app,
+        ctx,
         LogCategory::System,
         i18n::log_update_installing(
             lang,
@@ -704,31 +746,101 @@ async fn run_update_pipeline(app: &AppHandle) -> AppResult<()> {
     )
     .await;
 
-    // 5. Apply update cleanly according to execution mode (Installed vs Portable)
+    // 5. Apply update cleanly according to OS & execution mode
     let current_exe = clean_windows_path(&std::env::current_exe()?);
-    let mut child = match info.install_mode {
-        InstallMode::Installed => {
-            launch_silent_installer_and_relaunch(&clean_temp_path, &current_exe)?
-        }
-        InstallMode::Portable => {
-            swap_portable_binary_and_relaunch(&clean_temp_path, &current_exe)?
-        }
-    };
+    let original_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
 
-    // Wait briefly (~300ms) to confirm the spawned child started cleanly before exiting
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    if let Ok(Some(exit_status)) = child.try_wait() {
-        if !exit_status.success() {
-            return Err(AppError::System(i18n::err_update_spawn_failed(
-                lang,
-                exit_status.code().unwrap_or(-1),
-            )));
-        }
+    #[cfg(target_os = "linux")]
+    {
+        // Atomically stage + chmod +x + swap the binary while the HTTP response can still report errors.
+        swap_binary_in_place(&clean_temp_path, &current_exe)?;
+
+        let ctx_restart = ctx.clone();
+        let exe_to_run = current_exe.clone();
+        tokio::spawn(async move {
+            // Allow POST /api/invoke & SSE `installing` event to flush cleanly to remote browsers.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            ctx_restart.state().is_quitting.store(true, Ordering::SeqCst);
+            crate::web_ui::stop_web_ui_server(&ctx_restart).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+
+            match ctx_restart {
+                RuntimeContext::Headless(_) => {
+                    // Replace process image in-place preserving PID (ideal for systemd / tmux / SSH).
+                    use std::os::unix::process::CommandExt;
+                    let err = std::process::Command::new(&exe_to_run)
+                        .args(&original_args)
+                        .exec();
+                    tracing::error!("[Updater] exec() into updated binary failed: {err}");
+                    std::process::exit(1);
+                }
+                RuntimeContext::Desktop(app) => {
+                    if let Err(err) = std::process::Command::new(&exe_to_run)
+                        .args(&original_args)
+                        .spawn()
+                    {
+                        tracing::error!("[Updater] Failed to spawn updated Linux GUI binary: {err}");
+                    }
+                    app.exit(0);
+                }
+            }
+        });
+        return Ok(());
     }
 
-    state.is_quitting.store(true, Ordering::SeqCst);
-    app.exit(0);
-    Ok(())
+    #[cfg(not(target_os = "linux"))]
+    {
+        match ctx {
+            RuntimeContext::Desktop(app) => {
+                let mut child = match info.install_mode {
+                    InstallMode::Installed => {
+                        launch_silent_installer_and_relaunch(&clean_temp_path, &current_exe)?
+                    }
+                    InstallMode::Portable => {
+                        swap_binary_in_place(&clean_temp_path, &current_exe)?;
+                        std::process::Command::new(&current_exe)
+                            .args(&original_args)
+                            .spawn()?
+                    }
+                };
+
+                // Wait briefly (~300ms) to confirm the spawned child started cleanly before exiting
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if let Ok(Some(exit_status)) = child.try_wait() {
+                    if !exit_status.success() {
+                        return Err(AppError::System(i18n::err_update_spawn_failed(
+                            lang,
+                            exit_status.code().unwrap_or(-1),
+                        )));
+                    }
+                }
+
+                state.is_quitting.store(true, Ordering::SeqCst);
+                crate::web_ui::stop_web_ui_server(ctx).await;
+                app.exit(0);
+                Ok(())
+            }
+            RuntimeContext::Headless(_) => {
+                swap_binary_in_place(&clean_temp_path, &current_exe)?;
+                let ctx_restart = ctx.clone();
+                let exe_to_run = current_exe.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    ctx_restart.state().is_quitting.store(true, Ordering::SeqCst);
+                    crate::web_ui::stop_web_ui_server(&ctx_restart).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if let Err(err) = std::process::Command::new(&exe_to_run)
+                        .args(&original_args)
+                        .spawn()
+                    {
+                        tracing::error!("[Updater] Failed to spawn updated headless binary: {err}");
+                    }
+                    std::process::exit(0);
+                });
+                Ok(())
+            }
+        }
+    }
 }
 
 fn launch_silent_installer_and_relaunch(
@@ -783,33 +895,53 @@ fn launch_silent_installer_and_relaunch(
     }
 }
 
-fn swap_portable_binary_and_relaunch(
-    downloaded_path: &Path,
-    current_exe: &Path,
-) -> AppResult<std::process::Child> {
+/// Atomically replaces `current_exe` with the verified `downloaded_path`:
+/// - Stages into `<current_exe>.new` on the same filesystem (handles `/tmp` -> `/home` cross-device moves)
+/// - Applies `chmod 0755` on Unix/Linux
+/// - Renames `current_exe` -> `<current_exe>.old` and swaps `<current_exe>.new` -> `current_exe`
+/// - Rolls back automatically on any error so the binary is never lost
+fn swap_binary_in_place(downloaded_path: &Path, current_exe: &Path) -> AppResult<()> {
     let clean_downloaded = clean_windows_path(downloaded_path);
     let clean_exe = clean_windows_path(current_exe);
     let old_path = PathBuf::from(format!("{}.old", clean_exe.to_string_lossy()));
+    let staged_new = PathBuf::from(format!("{}.new", clean_exe.to_string_lossy()));
     let _ = fs::remove_file(&old_path);
+    let _ = fs::remove_file(&staged_new);
 
-    // Windows allows renaming a currently running executable to .old
-    fs::rename(&clean_exe, &old_path)?;
-
-    // Move verified downloaded binary into place (copy+remove fallback for cross-drive moves)
-    let move_res = fs::rename(&clean_downloaded, &clean_exe).or_else(|_| {
-        fs::copy(&clean_downloaded, &clean_exe)?;
+    // Stage the downloaded binary onto the same filesystem as `current_exe` first
+    let stage_res = fs::rename(&clean_downloaded, &staged_new).or_else(|_| {
+        fs::copy(&clean_downloaded, &staged_new)?;
         let _ = fs::remove_file(&clean_downloaded);
         Ok::<(), std::io::Error>(())
     });
-
-    if let Err(err) = move_res {
-        // Roll back so the user is never left without an executable
-        let _ = fs::rename(&old_path, &clean_exe);
+    if let Err(err) = stage_res {
+        let _ = fs::remove_file(&staged_new);
         return Err(AppError::Io(err));
     }
 
-    let child = std::process::Command::new(&clean_exe).spawn()?;
-    Ok(child)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(&staged_new, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&staged_new);
+            return Err(AppError::Io(err));
+        }
+    }
+
+    // Both Windows and Linux allow renaming a currently running executable to `.old`
+    if let Err(err) = fs::rename(&clean_exe, &old_path) {
+        let _ = fs::remove_file(&staged_new);
+        return Err(AppError::Io(err));
+    }
+
+    if let Err(err) = fs::rename(&staged_new, &clean_exe) {
+        // Roll back so the user is never left without an executable
+        let _ = fs::rename(&old_path, &clean_exe);
+        let _ = fs::remove_file(&staged_new);
+        return Err(AppError::Io(err));
+    }
+
+    Ok(())
 }
 
 /// Parses a standard `SHA256SUMS.txt` (`<hash>  <filename>`) and returns the lowercase 64-hex hash.
@@ -907,14 +1039,14 @@ pub fn extract_changelog_section(changelog: &str, version: &str) -> Option<Strin
 }
 
 fn emit_progress(
-    app: &AppHandle,
+    ctx: &RuntimeContext,
     stage: &str,
     percent: u8,
     downloaded_bytes: u64,
     total_bytes: u64,
 ) {
     emit_if_window_open(
-        app,
+        ctx,
         EVENT_UPDATE_PROGRESS,
         UpdateProgressPayload {
             stage: stage.to_string(),
@@ -926,8 +1058,8 @@ fn emit_progress(
     );
 }
 
-async fn push_updater_log(app: &AppHandle, category: LogCategory, message: String) {
-    let state = app.state::<AppState>();
+async fn push_updater_log(ctx: &RuntimeContext, category: LogCategory, message: String) {
+    let state = ctx.state();
     let entry = LogEntry {
         id: uuid::Uuid::new_v4().to_string(),
         timestamp: Utc::now(),
@@ -939,7 +1071,7 @@ async fn push_updater_log(app: &AppHandle, category: LogCategory, message: Strin
         is_debug: false,
     };
     state.push_log(entry.clone()).await;
-    emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    emit_if_window_open(ctx, EVENT_LOG_ADDED, LogAddedPayload { entry });
 }
 
 #[cfg(test)]
@@ -1070,6 +1202,63 @@ Texte SmartScreen
         assert_eq!(
             clean_windows_path(Path::new(r"C:\Users\\Alice\\Temp\\setup.exe")),
             PathBuf::from(r"C:\Users\Alice\Temp\setup.exe")
+        );
+    }
+
+    #[test]
+    fn picks_platform_specific_assets_and_checksums_for_linux_and_windows() {
+        let assets = vec![
+            GithubAsset {
+                name: "TwitchViewer-1.12.0-x64-setup.exe".into(),
+                browser_download_url: "https://example.test/setup.exe".into(),
+                size: 100,
+            },
+            GithubAsset {
+                name: "TwitchViewer-1.12.0-x64-portable.exe".into(),
+                browser_download_url: "https://example.test/portable.exe".into(),
+                size: 100,
+            },
+            GithubAsset {
+                name: "SHA256SUMS.txt".into(),
+                browser_download_url: "https://example.test/SHA256SUMS.txt".into(),
+                size: 10,
+            },
+            GithubAsset {
+                name: "TwitchViewer-1.12.0-linux-x86_64.tar.gz".into(),
+                browser_download_url: "https://example.test/linux.tar.gz".into(),
+                size: 90,
+            },
+            GithubAsset {
+                name: "TwitchViewer-1.12.0-linux-x86_64".into(),
+                browser_download_url: "https://example.test/linux-bin".into(),
+                size: 120,
+            },
+            GithubAsset {
+                name: "SHA256SUMS-linux.txt".into(),
+                browser_download_url: "https://example.test/SHA256SUMS-linux.txt".into(),
+                size: 10,
+            },
+        ];
+
+        // Linux selects raw x86_64 binary (not .tar.gz) & SHA256SUMS-linux.txt
+        let linux_asset = pick_target_asset_for_platform(&assets, InstallMode::Portable, true)
+            .expect("linux asset");
+        assert_eq!(linux_asset.name, "TwitchViewer-1.12.0-linux-x86_64");
+        assert_eq!(
+            pick_sha256sums_url_for_platform(&assets, true).as_deref(),
+            Some("https://example.test/SHA256SUMS-linux.txt")
+        );
+
+        // Windows selects setup/portable & SHA256SUMS.txt
+        let win_portable = pick_target_asset_for_platform(&assets, InstallMode::Portable, false)
+            .expect("win portable");
+        assert_eq!(win_portable.name, "TwitchViewer-1.12.0-x64-portable.exe");
+        let win_installed = pick_target_asset_for_platform(&assets, InstallMode::Installed, false)
+            .expect("win installed");
+        assert_eq!(win_installed.name, "TwitchViewer-1.12.0-x64-setup.exe");
+        assert_eq!(
+            pick_sha256sums_url_for_platform(&assets, false).as_deref(),
+            Some("https://example.test/SHA256SUMS.txt")
         );
     }
 }

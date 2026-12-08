@@ -417,3 +417,36 @@ export async function webChangePassword(
     throw data.error || `HTTP ${res.status}`;
   }
 }
+
+/**
+ * After a headless `--web-ui` in-app self-update swaps the binary and restarts the server,
+ * waits briefly for the new server to come back online and reloads the page to load the new bundle.
+ */
+export function waitForWebUiRestartAndReload(): void {
+  if (isTauri) return;
+  let attempts = 0;
+  const maxAttempts = 30;
+  window.setTimeout(() => {
+    const timer = window.setInterval(async () => {
+      attempts += 1;
+      try {
+        const res = await fetch("/api/auth/status", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (res.ok) {
+          window.clearInterval(timer);
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Server is still restarting
+      }
+      if (attempts >= maxAttempts) {
+        window.clearInterval(timer);
+        window.location.reload();
+      }
+    }, 1000);
+  }, 1500);
+}

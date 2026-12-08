@@ -217,7 +217,7 @@ pub fn run() {
             crate::radar::spawn_radar_engine(ctx.clone());
 
             // Launch non-blocking background In-App Updater (5s after start + every 6h)
-            crate::updater::spawn_updater_task(app_handle_bg.clone());
+            crate::updater::spawn_updater_task(ctx.clone());
 
             // Launch non-blocking background Discord Webhooks dispatcher
             crate::discord_webhook::spawn_discord_worker(ctx.clone());
@@ -343,6 +343,10 @@ fn run_headless(runtime: tokio::runtime::Runtime, cli_options: CliOptions) {
             }
         };
 
+        // Clean up any leftover `.old` binary from a previous headless self-update
+        crate::updater::cleanup_old_portable_binaries();
+
+        let config_existed = data_dir.join(crate::storage::json_store::CONFIG_FILE).exists();
         let mut config = storage.load_config().unwrap_or_default();
         for ch in &mut config.channels {
             ch.normalize_legacy();
@@ -350,9 +354,30 @@ fn run_headless(runtime: tokio::runtime::Runtime, cli_options: CliOptions) {
         let cache = storage.load_state_cache().unwrap_or_default();
         let stats = storage.load_stats().unwrap_or_default();
 
+        let has_pending_notes = crate::updater::load_saved_patch_notes(
+            storage.base_dir(),
+            crate::updater::CURRENT_VERSION,
+        )
+        .is_some();
+        let pending_whats_new = if !config_existed && !has_pending_notes {
+            config.system.last_seen_version = Some(crate::updater::CURRENT_VERSION.to_string());
+            let _ = storage.save_config(&config);
+            None
+        } else if has_pending_notes
+            || config.system.last_seen_version.as_deref()
+                != Some(crate::updater::CURRENT_VERSION)
+        {
+            Some(crate::updater::build_current_version_patch_notes(
+                storage.base_dir(),
+            ))
+        } else {
+            None
+        };
+
         let state = Arc::new(
             AppState::new(storage, http, config, cache, stats).with_cli_options(cli_options),
         );
+        *state.pending_whats_new.write().await = pending_whats_new;
         let initial_lang = state.lang();
         let data_dir_str = data_dir.to_string_lossy().to_string();
 
@@ -385,9 +410,10 @@ fn run_headless(runtime: tokio::runtime::Runtime, cli_options: CliOptions) {
 
         let ctx = RuntimeContext::from_headless(state);
 
-        // Start full background automation engine, Giveaways Radar, Discord & ntfy dispatchers
+        // Start full background automation engine, Giveaways Radar, In-App Updater, Discord & ntfy dispatchers
         crate::engine::spawn_background_engine(ctx.clone()).await;
         crate::radar::spawn_radar_engine(ctx.clone());
+        crate::updater::spawn_updater_task(ctx.clone());
         crate::discord_webhook::spawn_discord_worker(ctx.clone());
 
         // Start embedded HTTP Web UI server if `--web-ui` or `web_ui_enabled` is active

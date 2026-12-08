@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-08
+
 ### Ajouts
 - **Auto-Updater intégré complet sur Linux (Serveur `--headless --web-ui` & GUI Linux)** :
   - Migration de l'In-App Updater (`src-tauri/src/updater.rs`, `src-tauri/src/commands/updater.rs`) sur `RuntimeContext` pour activer la vérification automatique (5 s après démarrage + toutes les 6 h), le bouton manuel et la mise à jour en 1 clic aussi bien en mode `--headless --web-ui` qu'en mode Bureau.
@@ -272,7 +274,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1

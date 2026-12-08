@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-08
+
 ### Added
 - **Full Linux In-App Self-Updater (Headless `--web-ui` & Linux GUI)**:
   - Migrated the In-App Updater (`src-tauri/src/updater.rs`, `src-tauri/src/commands/updater.rs`) to `RuntimeContext` so automatic background checks (5s after boot + every 6 hours), manual checks, and 1-click updates work identically in `--headless --web-ui` and Desktop modes.
@@ -272,7 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1

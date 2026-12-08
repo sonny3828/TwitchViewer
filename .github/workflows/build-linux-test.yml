@@ -1,0 +1,110 @@
+name: Build Linux Test Artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & WebKitGTK system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+          if apt-cache show libappindicator3-dev >/dev/null 2>&1; then
+            sudo apt-get install -y libappindicator3-dev || true
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies, type-check & build dist
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Verify Rust backend on Linux (cargo check & cargo test)
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Linux x86_64 Tauri release binary (embedded frontend via custom-protocol)
+        run: npm run tauri build -- --no-bundle
+
+      - name: Smoke-test Linux binary without DISPLAY (--help, --version, --set-web-password, --headless --web-ui)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="${PWD}/src-tauri/target/release/twitch-viewer"
+          chmod +x "${BIN}"
+          env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --help
+          env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --version
+
+          TEST_HOME="$(mktemp -d)"
+          HOME="${TEST_HOME}" env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --set-web-password "SmokeTestPass99"
+          HOME="${TEST_HOME}" env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --headless --web-ui --web-host 127.0.0.1 --web-port 18787 &
+          PID=$!
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18787/api/auth/status >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "Headless --web-ui did not become ready without DISPLAY" >&2
+            kill -TERM "${PID}" || true
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18787/api/auth/status
+          echo ""
+          kill -TERM "${PID}"
+          wait "${PID}" || true
+          rm -rf "${TEST_HOME}"
+
+      - name: Package Linux x86_64 test artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${PWD}/linux-test-assets"
+          mkdir -p "${OUT_DIR}"
+          BIN_SRC="${PWD}/src-tauri/target/release/twitch-viewer"
+          chmod +x "${BIN_SRC}"
+          cp "${BIN_SRC}" "${OUT_DIR}/twitch-viewer"
+          tar -C "${PWD}/src-tauri/target/release" -czf "${OUT_DIR}/twitch-viewer-linux-x86_64.tar.gz" twitch-viewer
+          (
+            cd "${OUT_DIR}"
+            sha256sum twitch-viewer twitch-viewer-linux-x86_64.tar.gz > SHA256SUMS-linux.txt
+          )
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload Linux x86_64 test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twitchviewer-linux-x86_64-test
+          path: linux-test-assets/*
+          retention-days: 14
+          if-no-files-found: error

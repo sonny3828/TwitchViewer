@@ -379,8 +379,39 @@ jobs:
           cargo check --manifest-path src-tauri/Cargo.toml
           cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Linux x86_64 release binary
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - name: Build Linux x86_64 Tauri release binary (embedded frontend via custom-protocol)
+        run: npm run tauri build -- --no-bundle
+
+      - name: Smoke-test Linux binary without DISPLAY (--help, --version, --headless --web-ui)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="${PWD}/src-tauri/target/release/twitch-viewer"
+          chmod +x "${BIN}"
+          env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --help
+          env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --version
+
+          TEST_HOME="$(mktemp -d)"
+          HOME="${TEST_HOME}" env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --headless --web-ui --web-host 127.0.0.1 --web-port 18787 &
+          PID=$!
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18787/api/auth/status >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "Headless --web-ui did not become ready without DISPLAY" >&2
+            kill -TERM "${PID}" || true
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18787/api/auth/status
+          echo ""
+          kill -TERM "${PID}"
+          wait "${PID}" || true
+          rm -rf "${TEST_HOME}"
 
       - name: Package Linux x86_64 artifacts & SHA-256 sums
         shell: bash

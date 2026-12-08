@@ -1847,6 +1847,67 @@ pub fn log_web_ui_bind_error(lang: Lang, addr: &str, err: &str) -> String {
     }
 }
 
+// ---------- CLI & Headless Server Mode ----------
+
+pub fn cli_help_text(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "TwitchViewer v{version} — Lightweight Twitch Drops, Channel Points & Giveaways Engine\n\
+             \n\
+             USAGE:\n\
+               twitch-viewer [OPTIONS]\n\
+             \n\
+             OPTIONS:\n\
+               -h, --help                Print this help message and exit (no display/GTK required)\n\
+               -V, --version             Print version and exit\n\
+               --headless                Run pure Tokio engine without GUI, GTK, X11, or System Tray\n\
+               --web-ui                  Enable built-in mobile-friendly HTTP Web Dashboard\n\
+               --web-host <IP>           Bind address for Web UI (alias: --web-bind, default: 127.0.0.1)\n\
+               --web-bind <IP>           Alias for --web-host\n\
+               --web-port <PORT>         HTTP port for Web UI (default: 8787)\n\
+               --autostart               Start minimized directly in System Tray (desktop mode)\n\
+             \n\
+             EXAMPLES:\n\
+               twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787\n\
+               twitch-viewer --web-ui --web-port 8787\n"
+        ),
+        Lang::Fr => format!(
+            "TwitchViewer v{version} — Moteur léger Twitch Drops, Points de chaîne & Giveaways\n\
+             \n\
+             UTILISATION :\n\
+               twitch-viewer [OPTIONS]\n\
+             \n\
+             OPTIONS :\n\
+               -h, --help                Afficher cette aide et quitter (sans écran ni GTK)\n\
+               -V, --version             Afficher la version et quitter\n\
+               --headless                Lancer le moteur pur Tokio sans GUI, GTK, X11 ni System Tray\n\
+               --web-ui                  Activer l'interface Web mobile intégrée\n\
+               --web-host <IP>           Adresse d'écoute de l'interface Web (alias : --web-bind, défaut : 127.0.0.1)\n\
+               --web-bind <IP>           Alias de --web-host\n\
+               --web-port <PORT>         Port HTTP de l'interface Web (défaut : 8787)\n\
+               --autostart               Démarrer minimisé dans le System Tray (mode bureau)\n\
+             \n\
+             EXEMPLES :\n\
+               twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787\n\
+               twitch-viewer --web-ui --web-port 8787\n"
+        ),
+    }
+}
+
+pub fn log_headless_started(lang: Lang, data_dir: &str) -> String {
+    match lang {
+        Lang::En => format!("[Headless] Pure Tokio engine started (no GUI/GTK). Data dir: {data_dir}"),
+        Lang::Fr => format!("[Headless] Moteur pur Tokio démarré (sans GUI/GTK). Dossier données : {data_dir}"),
+    }
+}
+
+pub fn log_headless_shutdown(lang: Lang) -> String {
+    match lang {
+        Lang::En => "[Headless] Shutdown signal received (SIGINT/SIGTERM) — stopping cleanly.".to_string(),
+        Lang::Fr => "[Headless] Signal d'arrêt reçu (SIGINT/SIGTERM) — arrêt propre en cours.".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

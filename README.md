@@ -161,13 +161,16 @@ Both features are **off by default** and open zero ports unless explicitly enabl
   - Enable **Settings → Remote Web Interface (`--web-ui`)** to start the local server (`127.0.0.1:8787` by default, or `0.0.0.0` over a private VPN like Tailscale/WireGuard) and copy the auto-generated 16-character password.
   - Or launch directly from CLI (Windows or Ubuntu 24.04 Linux):
     ```bash
-    # Desktop / background with Web UI on port 8787
-    ./twitch-viewer --web-ui --web-port 8787 --web-bind 127.0.0.1
+    # Show all CLI flags (works over SSH without DISPLAY / GTK)
+    ./twitch-viewer --help
 
-    # Headless Linux server (e.g. Ubuntu 24.04 over Tailscale/WireGuard; wrap with xvfb-run if no display server is running)
-    xvfb-run -a ./twitch-viewer --headless --web-ui --web-port 8787 --web-bind 0.0.0.0
+    # Desktop / background with Web UI on port 8787
+    ./twitch-viewer --web-ui --web-host 127.0.0.1 --web-port 8787
+
+    # Pure headless Linux server over SSH (zero GTK / zero X11 / no xvfb needed, clean SIGINT/SIGTERM stop)
+    ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > On Linux, Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`, and the auto-generated Web UI password is saved in `~/.local/share/com.twitchviewer.app/config.json`.
+    > On Linux, Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`, and the auto-generated Web UI password is saved in `~/.local/share/com.twitchviewer.app/config.json`. (`--web-bind` is accepted as an alias for `--web-host`.)
 
 ---
 

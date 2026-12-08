@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::discord_webhook::{detect_chat_mention, DiscordDispatchEvent, DiscordEventSource};
@@ -30,9 +29,9 @@ use crate::models::state::{
     AppState, ChannelRuntimeState, DropsAutoFarmState, GiveawayRecord, LogCategory, LogEntry,
     MAX_RECENT_GIVEAWAYS,
 };
+use crate::runtime::{emit_if_window_open, refresh_tray_state, RuntimeContext};
 use crate::storage::secrets::StoredSession;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
-use crate::system::tray::{emit_if_window_open, refresh_tray_state};
 use crate::twitch::constants::CLIENT_ID_DEVICE_TV;
 use crate::twitch::gql::{merge_drop_progress_items, ActiveDropCampaign};
 use crate::twitch::hls::{self, HlsHeartbeatError, HlsSession};
@@ -46,7 +45,7 @@ use crate::twitch::spade::SpadeMinuteWatchedParams;
 /// - Batched GraphQL status & offline points sync
 /// - 60s Spade `minute-watched` heartbeats & multi-channel slot scheduler
 /// - Auto-claim for bonus chests (+50), Twitch Drops, Raids, and Moments
-pub fn spawn_background_engine(app: AppHandle) {
+pub async fn spawn_background_engine(app: RuntimeContext) {
     let (hermes_cmd_tx, hermes_cmd_rx) = mpsc::channel::<RealtimeCommand>(64);
     let (hermes_ev_tx, mut hermes_ev_rx) = mpsc::channel::<RealtimeEvent>(128);
     let (irc_cmd_tx, irc_cmd_rx) = mpsc::channel::<IrcCommand>(128);
@@ -56,17 +55,15 @@ pub fn spawn_background_engine(app: AppHandle) {
     spawn_hermes_client(hermes_cmd_rx, hermes_ev_tx);
     spawn_irc_client(irc_cmd_rx, irc_ev_tx);
 
-    // Register socket command channels & global GQL error interceptor synchronously so startup cannot race.
+    // Register socket command channels & global GQL error interceptor before launching main loop.
     {
-        let state = app.state::<AppState>();
-        tauri::async_runtime::block_on(async {
-            *state.hermes_cmd_tx.write().await = Some(hermes_cmd_tx.clone());
-            *state.irc_cmd_tx.write().await = Some(irc_cmd_tx.clone());
-            state.gql.set_error_sink(gql_err_tx).await;
-        });
+        let state = app.state();
+        *state.hermes_cmd_tx.write().await = Some(hermes_cmd_tx.clone());
+        *state.irc_cmd_tx.write().await = Some(irc_cmd_tx.clone());
+        state.gql.set_error_sink(gql_err_tx).await;
     }
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         let detector = Arc::new(Mutex::new(GiveawayDetector::new()));
         // 1s lightweight cadence check; network heartbeats fire strictly per-slot every 60s (staggered 15s between slots)
         let mut spade_tick = tokio::time::interval(Duration::from_secs(1));
@@ -98,7 +95,7 @@ pub fn spawn_background_engine(app: AppHandle) {
         let mut last_live_sync = Instant::now() - Duration::from_secs(3600);
         let mut last_drops_sync = Instant::now() - Duration::from_secs(3600);
 
-        let notify = app.state::<AppState>().engine_notify.clone();
+        let notify = app.state().engine_notify.clone();
 
         loop {
             tokio::select! {
@@ -106,7 +103,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                     sync_all_sockets_and_slots(&app).await;
                     // Also trigger an immediate GQL + Drops sync if we just logged in or added channels
                     if last_live_sync.elapsed() > Duration::from_secs(5) {
-                        if let Some(session) = app.state::<AppState>().session.read().await.clone() {
+                        if let Some(session) = app.state().session.read().await.clone() {
                             run_batched_gql_sync(&app, &session, true).await;
                             last_live_sync = Instant::now();
                             last_full_gql_sync = Instant::now();
@@ -128,7 +125,7 @@ pub fn spawn_background_engine(app: AppHandle) {
 
                 _ = drops_session_tick.tick() => {
                     if run_drop_current_session_check(&app, false).await {
-                        if let Some(session) = app.state::<AppState>().session.read().await.clone() {
+                        if let Some(session) = app.state().session.read().await.clone() {
                             refresh_drops_and_autoclaim(&app, &session).await;
                         }
                     }
@@ -140,7 +137,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                 }
 
                 _ = poll_tick.tick() => {
-                    let state = app.state::<AppState>();
+                    let state = app.state();
                     let session = state.session.read().await.clone();
                     if let Some(session) = session {
                         let (live_poll_secs, offline_pts_secs) = {
@@ -164,7 +161,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                 }
 
                 _ = drops_tick.tick() => {
-                    let session = app.state::<AppState>().session.read().await.clone();
+                    let session = app.state().session.read().await.clone();
                     if let Some(session) = session {
                         refresh_drops_and_autoclaim(&app, &session).await;
                         last_drops_sync = Instant::now();
@@ -176,7 +173,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                 }
 
                 _ = prune_tick.tick() => {
-                    let win_secs = app.state::<AppState>().config.read().await.giveaways.window_seconds;
+                    let win_secs = app.state().config.read().await.giveaways.window_seconds;
                     detector.lock().await.prune_stale(win_secs, Instant::now());
                 }
 
@@ -189,7 +186,7 @@ pub fn spawn_background_engine(app: AppHandle) {
                 }
 
                 Some((op_name, detail)) = gql_err_rx.recv() => {
-                    let state = app.state::<AppState>();
+                    let state = app.state();
                     let lang = state.lang();
                     let entry = LogEntry {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -211,11 +208,11 @@ pub fn spawn_background_engine(app: AppHandle) {
 }
 
 async fn run_batched_gql_sync(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     include_offline_channels: bool,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let mut logins: Vec<String> = {
         let cfg = state.config.read().await;
         let rt = state.channels_runtime.read().await;
@@ -420,23 +417,23 @@ async fn run_batched_gql_sync(
     }
 }
 
-pub async fn refresh_drops_and_autoclaim(app: &AppHandle, session: &StoredSession) -> usize {
+pub async fn refresh_drops_and_autoclaim(app: &RuntimeContext, session: &StoredSession) -> usize {
     refresh_drops_and_autoclaim_with_force(app, session, false).await
 }
 
 pub async fn refresh_drops_and_autoclaim_forced(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
 ) -> usize {
     refresh_drops_and_autoclaim_with_force(app, session, true).await
 }
 
 pub async fn refresh_drops_and_autoclaim_with_force(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     force: bool,
 ) -> usize {
-    let state = app.state::<AppState>();
+    let state = app.state();
 
     // Single-flight + 10s cooldown guard prevents multiple back-to-back calls to
     // ViewerDropsDashboard/Inventory in the same second (manual Refresh bypasses cooldown).
@@ -934,7 +931,7 @@ pub async fn refresh_drops_and_autoclaim_with_force(
         let sess_clone = session.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let st = app_clone.state::<AppState>();
+            let st = app_clone.state();
             if let Ok(inv) = st.gql.fetch_drops_inventory(&sess_clone).await {
                 let existing = st.drops.read().await.clone();
                 let mut camps = st.active_campaigns.read().await.clone();
@@ -1131,8 +1128,8 @@ pub async fn refresh_drops_and_autoclaim_with_force(
     count
 }
 
-pub async fn run_active_bonus_chest_fallback(app: &AppHandle) {
-    let state = app.state::<AppState>();
+pub async fn run_active_bonus_chest_fallback(app: &RuntimeContext) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         return;
     }
@@ -1304,13 +1301,13 @@ async fn select_single_hls_target(
 /// Opens `PlaybackAccessToken` -> `usher.ttvnw.net` lowest VIDEO `.m3u8` (`160p30`, never `audio_only`) ->
 /// sends initial `HEAD` requests across all chunks in the live window, and logs validation + auth token status.
 async fn ensure_hls_session_for_slot(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     channel_id: &str,
     login: &str,
     broadcast_id: &str,
 ) -> Option<HlsSession> {
-    let state = app.state::<AppState>();
+    let state = app.state();
 
     // Fast path: reuse existing HLS session for the same live broadcast
     {
@@ -1449,8 +1446,8 @@ async fn ensure_hls_session_for_slot(
 ///   secondary channel points slot NEVER conflicts with Twitch's single-stream Drops tracker.
 /// - Sends `GET` (low-bandwidth video `.m3u8` with `Connection: close`) + `HEAD` on every chunk URL.
 /// - Automatically renews `PlaybackAccessToken` + Usher playlist on HTTP `401`/`403`/`404`.
-pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
-    let state = app.state::<AppState>();
+pub(crate) async fn run_hls_heartbeat_tick(app: &RuntimeContext) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         state.hls_sessions.write().await.clear();
         return;
@@ -1589,8 +1586,8 @@ pub(crate) async fn run_hls_heartbeat_tick(app: &AppHandle) {
 /// - Updates `state.drops` live even if Hermes WebSocket misses a `drop-progress` push.
 /// - Emits clean EN/FR diagnostic logs showing whether Twitch's backend confirms an active Drop
 ///   session or returns `null` (with an explicit TV/Console token hint when applicable).
-pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: bool) -> bool {
-    let state = app.state::<AppState>();
+pub(crate) async fn run_drop_current_session_check(app: &RuntimeContext, force_log: bool) -> bool {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         return false;
     }
@@ -1743,8 +1740,8 @@ pub(crate) async fn run_drop_current_session_check(app: &AppHandle, force_log: b
     }
 }
 
-async fn run_spade_heartbeat_tick(app: &AppHandle) {
-    let state = app.state::<AppState>();
+async fn run_spade_heartbeat_tick(app: &RuntimeContext) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         return;
     }
@@ -2207,8 +2204,8 @@ async fn run_spade_heartbeat_tick(app: &AppHandle) {
 
 /// Recomputes active watching slots, updates Tray tooltip/menu, and synchronizes
 /// Hermes topics + single multiplexed IRC channel memberships.
-pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
-    let state = app.state::<AppState>();
+pub async fn sync_all_sockets_and_slots(app: &RuntimeContext) {
+    let state = app.state();
     let paused = state.paused.load(Ordering::Relaxed);
     let has_session = state.session.read().await.is_some();
 
@@ -2665,8 +2662,8 @@ pub async fn sync_all_sockets_and_slots(app: &AppHandle) {
 /// Immediately sends a Spade `minute-watched` beacon for newly assigned watching slots
 /// (refreshing fresh `broadcast_id` & `game` first) so switching slots or resolving a Drops
 /// conflict begins crediting Drops & points right away instead of waiting for the next 60s tick.
-pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec<String>) {
-    let state = app.state::<AppState>();
+pub(crate) async fn send_immediate_spade_for_logins(app: &RuntimeContext, logins: Vec<String>) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) || logins.is_empty() {
         return;
     }
@@ -2904,8 +2901,8 @@ pub(crate) async fn send_immediate_spade_for_logins(app: &AppHandle, logins: Vec
     }
 }
 
-async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
-    let state = app.state::<AppState>();
+async fn handle_hermes_event(app: &RuntimeContext, event: RealtimeEvent) {
+    let state = app.state();
     let session = state.session.read().await.clone();
 
     match event {
@@ -3357,12 +3354,12 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
 }
 
 async fn handle_irc_event(
-    app: &AppHandle,
+    app: &RuntimeContext,
     detector: &Arc<Mutex<GiveawayDetector>>,
     irc_cmd_tx: &mpsc::Sender<IrcCommand>,
     event: IrcEvent,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
 
     match event {
         IrcEvent::Connected => {
@@ -3814,7 +3811,7 @@ async fn handle_irc_event(
                         })
                         .await;
 
-                    let st = app_clone.state::<AppState>();
+                    let st = app_clone.state();
                     let cur_lang = st.lang();
                     if send_notifications {
                         let _ = send_giveaway_toast(
@@ -3990,8 +3987,8 @@ async fn handle_irc_event(
 /// - When Twitch returns the COMPLETE chatter list (`is_complete_list == true`) on a channel
 ///   that has been joined for >= 60s and our account is MISSING: logs a clear warning and triggers
 ///   a clean `IrcCommand::RejoinChannel` (`PART` + `JOIN`) to self-heal immediately.
-async fn run_irc_chatters_presence_check(app: &AppHandle) {
-    let state = app.state::<AppState>();
+async fn run_irc_chatters_presence_check(app: &RuntimeContext) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) || !state.irc_connected.load(Ordering::Relaxed) {
         return;
     }
@@ -4124,10 +4121,10 @@ async fn is_auto_farm_campaign_completed(state: &AppState) -> bool {
 /// (from `allow.channels` or the game's Drops-enabled category), activating HLS + Spade + IRC
 /// without permanently modifying the user's saved channels list, and enabling automatic rotation.
 pub async fn start_campaign_auto_farm_internal(
-    app: &AppHandle,
+    app: &RuntimeContext,
     campaign_id: &str,
 ) -> AppResult<DropsAutoFarmState> {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let lang = state.lang();
     let cid = campaign_id.trim();
     if cid.is_empty() {
@@ -4239,8 +4236,8 @@ pub async fn start_campaign_auto_farm_internal(
 
 /// Stops Campaign Auto-Farm cleanly, removes any temporary channel from runtime/HLS without
 /// touching the user's saved channels, and restores normal priority slot scheduling.
-pub async fn stop_campaign_auto_farm_internal(app: &AppHandle, completed: bool) -> AppResult<()> {
-    let state = app.state::<AppState>();
+pub async fn stop_campaign_auto_farm_internal(app: &RuntimeContext, completed: bool) -> AppResult<()> {
+    let state = app.state();
     let lang = state.lang();
     let prev = {
         let mut af = state.auto_farm.write().await;
@@ -4301,7 +4298,7 @@ async fn cleanup_previous_temp_auto_farm_channel(state: &AppState) {
 }
 
 async fn select_and_activate_auto_farm_channel(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     campaign_id: &str,
     campaign_name: &str,
@@ -4311,7 +4308,7 @@ async fn select_and_activate_auto_farm_channel(
     allowed_ids: &[String],
     offline_login: Option<&str>,
 ) -> bool {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let lang = state.lang();
     let exclude_list: Vec<String> = offline_login
         .map(|l| vec![l.to_lowercase()])
@@ -4527,8 +4524,8 @@ async fn select_and_activate_auto_farm_channel(
 
 /// Rotates Campaign Auto-Farm to another live eligible channel whenever the current channel goes
 /// offline (Hermes `StreamDown`, HLS 404, or periodic poll).
-pub async fn rotate_auto_farm_channel(app: &AppHandle, offline_login: Option<String>) {
-    let state = app.state::<AppState>();
+pub async fn rotate_auto_farm_channel(app: &RuntimeContext, offline_login: Option<String>) {
+    let state = app.state();
     let _guard = state.auto_farm_rotate_guard.lock().await;
 
     let Some(session) = state.session.read().await.clone() else {
@@ -4600,8 +4597,8 @@ pub async fn rotate_auto_farm_channel(app: &AppHandle, offline_login: Option<Str
 /// Periodic 60-second health check for Campaign Auto-Farm:
 /// - Auto-stops if 100% of the campaign's Drops have been claimed.
 /// - Retries finding a live channel when `waiting_for_live == true` or if the farmed channel went offline.
-async fn check_auto_farm_health(app: &AppHandle) {
-    let state = app.state::<AppState>();
+async fn check_auto_farm_health(app: &RuntimeContext) {
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         return;
     }

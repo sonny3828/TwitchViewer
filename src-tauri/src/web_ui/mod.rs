@@ -6,7 +6,6 @@ use chrono::Utc;
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, RwLock};
@@ -14,18 +13,20 @@ use tokio::sync::{watch, RwLock};
 use crate::i18n;
 use crate::models::config::{ChannelConfig, SlotSelectionMode, WebUiConfig};
 use crate::models::events::{LogAddedPayload, PausedChangedPayload, EVENT_LOG_ADDED, EVENT_PAUSED_CHANGED, EVENT_STATE_CHANGED};
-use crate::models::state::{AppState, ChannelRuntimeState, LogCategory, LogEntry};
+use crate::models::state::{ChannelRuntimeState, LogCategory, LogEntry};
+use crate::runtime::{emit_if_window_open, refresh_tray_state, RuntimeContext};
 use crate::system::metrics::current_process_memory;
-use crate::system::tray::{emit_if_window_open, refresh_tray_state};
 
 const WEB_UI_HTML: &str = include_str!("web_ui.html");
 const MAX_HTTP_REQ_BYTES: usize = 65_536;
 const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 const SESSION_COOKIE_NAME: &str = "tv_session";
 
-/// CLI overrides parsed at process startup (`--headless`, `--web-ui`, `--web-port`, `--web-bind`).
+/// CLI overrides parsed at process startup (`--help`, `--version`, `--headless`, `--web-ui`, `--web-port`, `--web-host` / `--web-bind`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliOptions {
+    pub help: bool,
+    pub version: bool,
     pub headless: bool,
     pub autostart: bool,
     pub web_ui: bool,
@@ -43,7 +44,11 @@ impl CliOptions {
         let mut iter = args.into_iter().peekable();
         while let Some(raw) = iter.next() {
             let arg = raw.as_ref();
-            if arg == "--headless" {
+            if arg == "-h" || arg == "--help" {
+                opts.help = true;
+            } else if arg == "-V" || arg == "--version" {
+                opts.version = true;
+            } else if arg == "--headless" {
                 opts.headless = true;
             } else if arg == "--autostart" {
                 opts.autostart = true;
@@ -63,14 +68,17 @@ impl CliOptions {
                         opts.web_port = Some(p);
                     }
                 }
-            } else if arg == "--web-bind" {
+            } else if arg == "--web-bind" || arg == "--web-host" {
                 if let Some(val) = iter.next() {
                     let trimmed = val.as_ref().trim();
                     if !trimmed.is_empty() {
                         opts.web_bind = Some(trimmed.to_string());
                     }
                 }
-            } else if let Some(val) = arg.strip_prefix("--web-bind=") {
+            } else if let Some(val) = arg
+                .strip_prefix("--web-bind=")
+                .or_else(|| arg.strip_prefix("--web-host="))
+            {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
                     opts.web_bind = Some(trimmed.to_string());
@@ -141,10 +149,18 @@ pub fn resolve_effective_web_ui(cfg: &WebUiConfig, cli: &CliOptions) -> (bool, S
     (enabled, bind, port, cfg.web_ui_password.clone())
 }
 
+/// Stops the embedded HTTP Web UI server if currently running (used on headless shutdown).
+pub async fn stop_web_ui_server(app: &RuntimeContext) {
+    let state = app.state();
+    if let Some(handle) = state.web_ui_server.write().await.take() {
+        let _ = handle.shutdown_tx.send(true);
+    }
+}
+
 /// Starts, restarts, or stops the optional HTTP Web UI server based on current config + CLI flags.
 /// Strictly guarantees **no port is bound** while disabled.
-pub async fn sync_web_ui_server(app: &AppHandle) {
-    let state = app.state::<AppState>();
+pub async fn sync_web_ui_server(app: &RuntimeContext) {
+    let state = app.state();
     let cli = state.cli_options.clone();
     let mut web_cfg = state.config.read().await.web_ui.clone();
     let (enabled, bind, port, mut password) = resolve_effective_web_ui(&web_cfg, &cli);
@@ -226,8 +242,13 @@ pub async fn sync_web_ui_server(app: &AppHandle) {
     });
 
     let display_url = format!("http://{addr}");
+    let config_path = state
+        .storage
+        .base_dir()
+        .join(crate::storage::json_store::CONFIG_FILE);
     tracing::info!(
-        "[Web UI] Listening on {display_url} (password-protected; password configured in Settings / config.json)"
+        "[Web UI] Listening on {display_url} (password-protected; password stored in {})",
+        config_path.display()
     );
     let entry = LogEntry {
         id: uuid::Uuid::new_v4().to_string(),
@@ -247,7 +268,7 @@ pub async fn sync_web_ui_server(app: &AppHandle) {
     let sessions: Arc<RwLock<HashMap<String, Instant>>> = Arc::new(RwLock::new(HashMap::new()));
     let password_arc = Arc::new(password);
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -261,7 +282,7 @@ pub async fn sync_web_ui_server(app: &AppHandle) {
                             let app_req = app_clone.clone();
                             let sess_req = sessions.clone();
                             let pw_req = password_arc.clone();
-                            tauri::async_runtime::spawn(async move {
+                            tokio::spawn(async move {
                                 let _ = handle_connection(stream, app_req, sess_req, pw_req).await;
                             });
                         }
@@ -397,7 +418,7 @@ async fn write_json(
 
 async fn handle_connection(
     mut stream: TcpStream,
-    app: AppHandle,
+    app: RuntimeContext,
     sessions: Arc<RwLock<HashMap<String, Instant>>>,
     expected_password: Arc<String>,
 ) -> std::io::Result<()> {
@@ -477,7 +498,7 @@ async fn handle_connection(
         .await;
     }
 
-    let state = app.state::<AppState>();
+    let state = app.state();
     let lang_str = match state.lang() {
         crate::i18n::Lang::Fr => "fr",
         crate::i18n::Lang::En => "en",
@@ -950,8 +971,8 @@ async fn handle_connection(
                     let app_sync = app.clone();
                     let sess_sync = session.clone();
                     let login_sync = profile.login.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let st = app_sync.state::<AppState>();
+                    tokio::spawn(async move {
+                        let st = app_sync.state();
                         if let Ok(snaps) = st
                             .gql
                             .fetch_channels_batch(&sess_sync, &[login_sync])
@@ -1095,8 +1116,27 @@ mod tests {
         ]);
         assert!(opts.headless);
         assert!(opts.web_ui);
+        assert!(!opts.help);
+        assert!(!opts.version);
         assert_eq!(opts.web_port, Some(9090));
         assert_eq!(opts.web_bind.as_deref(), Some("0.0.0.0"));
+
+        let host_opts = CliOptions::from_iter([
+            "--headless",
+            "--web-ui",
+            "--web-host",
+            "0.0.0.0",
+            "--web-port=8787",
+        ]);
+        assert!(host_opts.headless);
+        assert!(host_opts.web_ui);
+        assert_eq!(host_opts.web_bind.as_deref(), Some("0.0.0.0"));
+        assert_eq!(host_opts.web_port, Some(8787));
+
+        assert!(CliOptions::from_iter(["--help"]).help);
+        assert!(CliOptions::from_iter(["-h"]).help);
+        assert!(CliOptions::from_iter(["--version"]).version);
+        assert!(CliOptions::from_iter(["-V"]).version);
 
         let default_opts = CliOptions::from_iter::<[&str; 0], _>([]);
         let (enabled, bind, port, _) =

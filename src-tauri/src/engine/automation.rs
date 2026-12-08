@@ -1,24 +1,23 @@
 use std::sync::atomic::Ordering;
 
 use chrono::Utc;
-use tauri::{AppHandle, Manager};
 
 use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
 use crate::i18n;
 use crate::models::config::WebhookEventType;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
-use crate::models::state::{AppState, ClaimedDropRecord, LogCategory, LogEntry};
+use crate::models::state::{ClaimedDropRecord, LogCategory, LogEntry};
+use crate::runtime::{emit_if_window_open, RuntimeContext};
 use crate::storage::secrets::StoredSession;
 use crate::system::notifications::send_clickable_url_toast;
-use crate::system::tray::emit_if_window_open;
 
 pub async fn claim_bonus_chest_if_enabled(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     channel_id: &str,
     claim_id: &str,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let enabled = state.config.read().await.watching.auto_claim_bonus_chests;
     if !enabled {
         return;
@@ -111,8 +110,8 @@ pub async fn claim_bonus_chest_if_enabled(
     }
 }
 
-pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSession) -> bool {
-    let state = app.state::<AppState>();
+pub async fn claim_ready_drops_if_enabled(app: &RuntimeContext, session: &StoredSession) -> bool {
+    let state = app.state();
     let auto_claim = state.config.read().await.watching.auto_claim_drops;
     if !auto_claim {
         return false;
@@ -245,13 +244,13 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
 }
 
 pub async fn handle_raid_if_enabled(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     channel_id: &str,
     raid_id: &str,
     target_login: &str,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     if state.paused.load(Ordering::Relaxed) {
         return;
     }
@@ -347,12 +346,12 @@ pub async fn handle_raid_if_enabled(
 }
 
 pub async fn handle_moment_if_enabled(
-    app: &AppHandle,
+    app: &RuntimeContext,
     session: &StoredSession,
     channel_id: &str,
     moment_id: &str,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     if !state.config.read().await.watching.auto_claim_moments {
         return;
     }

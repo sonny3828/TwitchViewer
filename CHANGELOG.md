@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **True GTK-Free Linux `--headless` / `--help` / `--version` CLI Mode & Embedded Linux GUI Assets (`custom-protocol`)**:
+  - Parsed all CLI flags (`-h`/`--help`, `-V`/`--version`, `--headless`, `--web-ui`, `--web-host` / `--web-bind`, `--web-port`, `--autostart`) at the very top of `run()` before initializing `tauri::Builder`, `tao`, GTK, or System Tray so running over SSH without `DISPLAY` never panics in `gtk::rt::init`.
+  - Introduced `RuntimeContext` (`Desktop(AppHandle)` vs `Headless(Arc<AppState>)`) to decouple the background Twitch engine, Giveaways Radar, Discord webhooks, `ntfy` push notifications, and embedded `--web-ui` HTTP server from Tauri; `--headless` now runs strictly on a pure 2-thread Tokio runtime with clean `SIGINT` / `SIGTERM` shutdown and zero X11/Wayland/GTK requirement.
+  - Added `[features] custom-protocol = ["tauri/custom-protocol"]` in `src-tauri/Cargo.toml` and switched the Linux GitHub Actions job from plain `cargo build --release` to `npm run tauri build -- --no-bundle` so the Linux `x86_64` binary embeds `dist/` via `tauri://localhost` (fixing the blank WebKitGTK `Could not connect to localhost: Connection refused` screen in XFCE/xRDP) and added a headless CI smoke test without `DISPLAY`.
+
 ## [1.11.1] - 2026-12-08
 
 ### Fixed

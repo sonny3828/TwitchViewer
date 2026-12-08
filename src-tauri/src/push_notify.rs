@@ -1,12 +1,11 @@
 use base64::Engine;
 use reqwest::Client;
-use tauri::{AppHandle, Manager};
 
 use crate::discord_webhook::detect_chat_mention;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::models::config::ExternalNotificationsConfig;
-use crate::models::state::AppState;
+use crate::runtime::RuntimeContext;
 
 /// Mobile push notification events sent via opt-in ntfy.
 #[derive(Debug, Clone)]
@@ -177,10 +176,10 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
 
 /// Non-blocking fire-and-forget mobile push dispatcher for ntfy.
 /// Returns immediately with zero I/O when `ntfy_enabled` is false.
-pub fn dispatch_push_notification(app: &AppHandle, event: PushNotificationEvent) {
+pub fn dispatch_push_notification(app: &RuntimeContext, event: PushNotificationEvent) {
     let app_clone = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app_clone.state::<AppState>();
+    tokio::spawn(async move {
+        let state = app_clone.state();
         let cfg = state.config.read().await.external_notifications.clone();
         if !cfg.ntfy_enabled {
             return;

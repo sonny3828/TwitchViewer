@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::discord_webhook::{DiscordDispatchEvent, DiscordEventSource};
@@ -19,11 +18,11 @@ use crate::models::events::{
     EVENT_STATE_CHANGED,
 };
 use crate::models::state::{
-    AppState, LogCategory, LogEntry, RadarAlert, RadarCategoryRuntime, RadarChannelLiveInfo,
+    LogCategory, LogEntry, RadarAlert, RadarCategoryRuntime, RadarChannelLiveInfo,
 };
 use crate::radar::anon_irc::{spawn_anon_irc_pool, AnonIrcPoolCommand, AnonIrcPoolEvent};
+use crate::runtime::{emit_if_window_open, RuntimeContext};
 use crate::system::notifications::send_clickable_url_toast;
-use crate::system::tray::emit_if_window_open;
 use crate::twitch::gql::{RadarCategoryStream, RadarLiveBatchItem};
 
 /// List live-status scan cadence (2 min 30s).
@@ -42,7 +41,7 @@ struct RadarScanCache {
 /// Spawns the 100% pure-Rust background Giveaways Radar engine.
 /// Operates independently of WebView2 (remains fully active in System Tray)
 /// and independently of main-account watching/login (uses anonymous `justinfan` IRC + public GQL).
-pub fn spawn_radar_engine(app: AppHandle) {
+pub fn spawn_radar_engine(app: RuntimeContext) {
     let (pool_cmd_tx, pool_cmd_rx) = mpsc::channel::<AnonIrcPoolCommand>(64);
     let (pool_ev_tx, mut pool_ev_rx) = mpsc::channel::<AnonIrcPoolEvent>(2048);
 
@@ -53,7 +52,7 @@ pub fn spawn_radar_engine(app: AppHandle) {
     // Task 1: Incoming anonymous IRC events & Giveaway v2 detection
     let app_ev = app.clone();
     let detector_ev = detector.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         while let Some(ev) = pool_ev_rx.recv().await {
             handle_anon_irc_event(&app_ev, &detector_ev, ev).await;
         }
@@ -63,7 +62,7 @@ pub fn spawn_radar_engine(app: AppHandle) {
     let app_loop = app.clone();
     let detector_prune = detector.clone();
     let pool_tx_loop = pool_cmd_tx.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         let mut cache = RadarScanCache::default();
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         let mut prune_tick = tokio::time::interval(Duration::from_secs(60));
@@ -73,7 +72,7 @@ pub fn spawn_radar_engine(app: AppHandle) {
         tokio::time::sleep(Duration::from_secs(3)).await;
 
         let notify = {
-            let state = app_loop.state::<AppState>();
+            let state = app_loop.state();
             state.radar_notify.clone()
         };
 
@@ -90,7 +89,7 @@ pub fn spawn_radar_engine(app: AppHandle) {
                 }
                 _ = prune_tick.tick() => {
                     let (w1, w2) = {
-                        let state = app_loop.state::<AppState>();
+                        let state = app_loop.state();
                         let g = &state.config.read().await.giveaways;
                         (g.window_seconds, g.plain_window_seconds)
                     };
@@ -102,13 +101,13 @@ pub fn spawn_radar_engine(app: AppHandle) {
 }
 
 async fn run_radar_cycle(
-    app: &AppHandle,
+    app: &RuntimeContext,
     pool_tx: &mpsc::Sender<AnonIrcPoolCommand>,
     cache: &mut RadarScanCache,
     force_scan: bool,
     was_enabled: &mut bool,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let radar_cfg = state.config.read().await.radar.clone();
 
     if !radar_cfg.enabled {
@@ -314,12 +313,12 @@ pub fn filter_category_streams(
 }
 
 async fn reconcile_radar_targets(
-    app: &AppHandle,
+    app: &RuntimeContext,
     pool_tx: &mpsc::Sender<AnonIrcPoolCommand>,
     radar_cfg: &RadarConfig,
     cache: &RadarScanCache,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
     let global_cap = radar_cfg.max_online_channels.clamp(10, 300);
 
     // Preserve currently joined flags
@@ -433,11 +432,11 @@ async fn reconcile_radar_targets(
 }
 
 async fn handle_anon_irc_event(
-    app: &AppHandle,
+    app: &RuntimeContext,
     detector: &Arc<Mutex<GiveawayDetector>>,
     event: AnonIrcPoolEvent,
 ) {
-    let state = app.state::<AppState>();
+    let state = app.state();
 
     match event {
         AnonIrcPoolEvent::SocketsChanged { active_sockets } => {

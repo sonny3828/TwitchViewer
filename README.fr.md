@@ -161,13 +161,16 @@ Ces deux fonctionnalités sont **strictement désactivées par défaut** et n'ou
   - Activez **Paramètres → Interface Web distante (`--web-ui`)** pour démarrer le serveur local (`127.0.0.1:8787` par défaut, ou `0.0.0.0` derrière un VPN privé type Tailscale/WireGuard) et copiez le mot de passe aléatoire de 16 caractères généré automatiquement.
   - Ou lancez directement en ligne de commande (Windows ou Linux Ubuntu 24.04) :
     ```bash
-    # Mode bureau / arrière-plan avec interface Web sur le port 8787
-    ./twitch-viewer --web-ui --web-port 8787 --web-bind 127.0.0.1
+    # Afficher l'aide CLI (fonctionne en SSH sans DISPLAY ni GTK)
+    ./twitch-viewer --help
 
-    # Serveur Linux sans écran (ex. Ubuntu 24.04 via Tailscale/WireGuard ; utiliser xvfb-run si aucun serveur graphique ne tourne)
-    xvfb-run -a ./twitch-viewer --headless --web-ui --web-port 8787 --web-bind 0.0.0.0
+    # Mode bureau / arrière-plan avec interface Web sur le port 8787
+    ./twitch-viewer --web-ui --web-host 127.0.0.1 --web-port 8787
+
+    # Serveur Linux headless pur en SSH (zéro GTK / zéro X11 / sans xvfb, arrêt propre SIGINT/SIGTERM)
+    ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > Sous Linux, la session Twitch est stockée localement avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`, et le mot de passe généré automatiquement pour l'interface Web est enregistré dans `~/.local/share/com.twitchviewer.app/config.json`.
+    > Sous Linux, la session Twitch est stockée localement avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`, et le mot de passe généré automatiquement pour l'interface Web est enregistré dans `~/.local/share/com.twitchviewer.app/config.json`. (`--web-bind` est accepté comme alias de `--web-host`.)
 
 ---
 

@@ -5,6 +5,7 @@ use crate::error::AppResult;
 use crate::i18n;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, AuthSummary, LogCategory, LogEntry};
+use crate::runtime::RuntimeContext;
 use crate::storage::secrets;
 use crate::system::tray::emit_if_window_open;
 use crate::twitch::auth::{
@@ -12,13 +13,12 @@ use crate::twitch::auth::{
     start_device_code_flow, validate_token, DeviceCodeStart, DevicePollResult,
 };
 use crate::storage::secrets::StoredSession;
-use tauri::Manager;
 
 /// Calls `GET https://id.twitch.tv/oauth2/validate` (without ever logging the raw token)
 /// and emits a clear diagnostic entry in the Logs tab with the exact validated `client_id`,
 /// `login`, and `scopes`.
-pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSession) {
-    let state = app.state::<AppState>();
+pub async fn log_oauth_validation_diagnostic(ctx: &RuntimeContext, session: &StoredSession) {
+    let state = ctx.state();
     if !state.is_debug_mode() {
         return;
     }
@@ -58,7 +58,7 @@ pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSe
         is_debug: true,
     };
     if state.push_log(entry.clone()).await {
-        emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
     if client_id == crate::twitch::constants::CLIENT_ID_DEVICE_TV
@@ -80,8 +80,7 @@ pub async fn log_oauth_validation_diagnostic(app: &AppHandle, session: &StoredSe
             is_debug: true,
         };
         if state.push_log(override_entry.clone()).await {
-            emit_if_window_open(
-                app,
+            ctx.emit_if_window_open(
                 EVENT_LOG_ADDED,
                 LogAddedPayload {
                     entry: override_entry,
@@ -132,7 +131,7 @@ pub async fn poll_twitch_device_flow(
             state.push_log(entry.clone()).await;
             emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
             if let Some(sess) = state.session.read().await.clone() {
-                log_oauth_validation_diagnostic(&app, &sess).await;
+                log_oauth_validation_diagnostic(&RuntimeContext::from_app(&app), &sess).await;
             }
             emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
         }
@@ -170,7 +169,7 @@ pub async fn import_twitch_oauth_token(
     state.push_log(entry.clone()).await;
     emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     if let Some(sess) = state.session.read().await.clone() {
-        log_oauth_validation_diagnostic(&app, &sess).await;
+        log_oauth_validation_diagnostic(&RuntimeContext::from_app(&app), &sess).await;
     }
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
     Ok(summary)
@@ -186,7 +185,7 @@ pub async fn validate_saved_twitch_session(
     *state.auth.write().await = summary.clone();
     state.broadcast_session_to_sockets(session.clone()).await;
     if let Some(sess) = session {
-        log_oauth_validation_diagnostic(&app, &sess).await;
+        log_oauth_validation_diagnostic(&RuntimeContext::from_app(&app), &sess).await;
     }
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
     Ok(summary)

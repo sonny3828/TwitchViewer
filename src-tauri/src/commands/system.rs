@@ -15,6 +15,7 @@ use crate::models::events::{
     EVENT_STATE_CHANGED,
 };
 use crate::models::state::{AppSnapshot, AppState, LogCategory, LogEntry, MemoryMetrics};
+use crate::runtime::RuntimeContext;
 use crate::system::metrics::current_process_memory;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
 use crate::system::tray::{emit_if_window_open, refresh_tray_state, MAIN_WINDOW_LABEL};
@@ -198,7 +199,7 @@ pub async fn update_system_config(
             if let Some(sess) = state.session.read().await.clone() {
                 let app_clone = app.clone();
                 tokio::spawn(async move {
-                    crate::commands::auth::log_oauth_validation_diagnostic(&app_clone, &sess).await;
+                    crate::commands::auth::log_oauth_validation_diagnostic(&RuntimeContext::from_app(&app_clone), &sess).await;
                 });
             }
         }
@@ -288,7 +289,7 @@ pub async fn update_web_ui_config(
         state.storage.save_config(&app_cfg)?;
     }
 
-    crate::web_ui::sync_web_ui_server(&app).await;
+    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
 
     let final_cfg = state.config.read().await.web_ui.clone();
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
@@ -308,7 +309,7 @@ pub async fn regenerate_web_ui_password(
         app_cfg.web_ui.clone()
     };
 
-    crate::web_ui::sync_web_ui_server(&app).await;
+    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
     emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
     Ok(updated)
 }
@@ -502,7 +503,7 @@ pub async fn import_config_json(
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
     let _ = refresh_tray_state(&app, resolved, paused, watching, chats);
-    crate::web_ui::sync_web_ui_server(&app).await;
+    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
     state.engine_notify.notify_one();
     state.radar_notify.notify_one();
     emit_if_window_open(&app, crate::models::events::EVENT_RADAR_UPDATED, ());

@@ -143,7 +143,7 @@ pub fn ensure_main_window(app: &AppHandle) -> AppResult<()> {
     if reopen_num >= 1 {
         let app_refresh = app.clone();
         tauri::async_runtime::spawn(async move {
-            crate::engine::run_active_bonus_chest_fallback(&app_refresh).await;
+            crate::engine::run_active_bonus_chest_fallback(&crate::runtime::RuntimeContext::from_app(&app_refresh)).await;
         });
     }
 

@@ -10,6 +10,7 @@ use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGE
 use crate::models::state::{
     AppState, CachedChannelState, ChannelRuntimeState, LogCategory, LogEntry,
 };
+use crate::runtime::RuntimeContext;
 use crate::system::tray::emit_if_window_open;
 
 #[tauri::command]
@@ -205,7 +206,7 @@ pub async fn remove_channel(
         emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     Ok(())
 }
 
@@ -233,7 +234,7 @@ pub async fn reorder_channels(
         reordered
     };
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     Ok(updated)
 }
 
@@ -309,7 +310,7 @@ pub async fn update_channel_settings(
         let _ = state.storage.save_state_cache(&cache);
     }
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     Ok(updated)
 }
 
@@ -340,7 +341,7 @@ pub async fn set_slot_selection_mode(
         cfg.watching.clone()
     };
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     Ok(updated)
 }
 
@@ -422,11 +423,11 @@ pub async fn assign_watching_slot(
         cfg.watching.clone()
     };
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     if let Some(session) = state.session.read().await.clone() {
         let app_clone = app.clone();
         tokio::spawn(async move {
-            crate::engine::refresh_drops_and_autoclaim(&app_clone, &session).await;
+            crate::engine::refresh_drops_and_autoclaim(&RuntimeContext::from_app(&app_clone), &session).await;
         });
     }
     Ok(updated)
@@ -496,8 +497,9 @@ pub async fn select_drops_focus_channel(
     }
     let app_clone = app.clone();
     tokio::spawn(async move {
-        crate::engine::run_hls_heartbeat_tick(&app_clone).await;
-        crate::engine::send_immediate_spade_for_logins(&app_clone, active_logins).await;
+        let ctx = RuntimeContext::from_app(&app_clone);
+        crate::engine::run_hls_heartbeat_tick(&ctx).await;
+        crate::engine::send_immediate_spade_for_logins(&ctx, active_logins).await;
     });
 
     Ok(exact)
@@ -514,7 +516,7 @@ pub async fn update_watching_config(
     state.storage.save_config(&cfg)?;
     drop(cfg);
 
-    crate::engine::sync_all_sockets_and_slots(&app).await;
+    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
     Ok(watching)
 }
 
@@ -636,7 +638,7 @@ pub async fn refresh_drops_now(
         .clone()
         .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
-    let count = crate::engine::refresh_drops_and_autoclaim_forced(&app, &session).await;
+    let count = crate::engine::refresh_drops_and_autoclaim_forced(&RuntimeContext::from_app(&app), &session).await;
     Ok(count)
 }
 
@@ -660,7 +662,7 @@ pub async fn claim_drop_now(
         .await?;
 
     if claimed {
-        let _ = crate::engine::refresh_drops_and_autoclaim(&app, &session).await;
+        let _ = crate::engine::refresh_drops_and_autoclaim(&RuntimeContext::from_app(&app), &session).await;
     }
     Ok(claimed)
 }
@@ -670,10 +672,10 @@ pub async fn start_campaign_auto_farm(
     app: AppHandle,
     campaign_id: String,
 ) -> AppResult<crate::models::state::DropsAutoFarmState> {
-    crate::engine::start_campaign_auto_farm_internal(&app, &campaign_id).await
+    crate::engine::start_campaign_auto_farm_internal(&RuntimeContext::from_app(&app), &campaign_id).await
 }
 
 #[tauri::command]
 pub async fn stop_campaign_auto_farm(app: AppHandle) -> AppResult<()> {
-    crate::engine::stop_campaign_auto_farm_internal(&app, false).await
+    crate::engine::stop_campaign_auto_farm_internal(&RuntimeContext::from_app(&app), false).await
 }

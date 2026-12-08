@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod models;
 pub mod push_notify;
 pub mod radar;
+pub mod runtime;
 pub mod storage;
 pub mod system;
 pub mod twitch;
@@ -13,23 +14,42 @@ pub mod updater;
 pub mod web_ui;
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use chrono::Utc;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tracing_subscriber::EnvFilter;
 
+use crate::models::config::LanguageSetting;
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, LogCategory, LogEntry};
+use crate::runtime::{resolve_headless_data_dir, RuntimeContext};
 use crate::storage::json_store::JsonStorage;
 use crate::system::notifications::{register_windows_aumid, send_clickable_url_toast};
-use crate::system::tray::{emit_if_window_open, ensure_main_window, init_tray};
+use crate::system::tray::{ensure_main_window, init_tray};
 use crate::twitch::auth::restore_and_validate_session;
 use crate::twitch::gql::TwitchGqlClient;
+use crate::web_ui::CliOptions;
 
 const APP_ICON_128_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
 pub fn run() {
+    // Parse CLI flags BEFORE touching Tokio, Tauri, tao, GTK, or System Tray so
+    // `--help`, `--version`, and `--headless` never require X11 / Wayland / DISPLAY.
+    let cli_options = CliOptions::from_env();
+
+    if cli_options.help {
+        let lang = i18n::Lang::resolve(LanguageSetting::Auto);
+        print!("{}", i18n::cli_help_text(lang, env!("CARGO_PKG_VERSION")));
+        return;
+    }
+
+    if cli_options.version {
+        println!("TwitchViewer {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -42,9 +62,16 @@ pub fn run() {
         .enable_all()
         .build()
         .expect("Failed to initialize Tokio runtime");
+
+    if cli_options.headless {
+        run_headless(runtime, cli_options);
+        return;
+    }
+
     let _runtime_guard = runtime.enter();
     tauri::async_runtime::set(runtime.handle().clone());
 
+    let cli_for_setup = cli_options.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let is_headless = app
@@ -61,7 +88,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let app_handle = app.handle();
             let data_dir = app_handle
                 .path()
@@ -117,13 +144,11 @@ pub fn run() {
                 None
             };
 
-            let cli_options = crate::web_ui::CliOptions::from_env();
-            let start_minimized = config.system.start_minimized_to_tray
-                || cli_options.autostart
-                || cli_options.headless;
+            let start_minimized =
+                config.system.start_minimized_to_tray || cli_for_setup.autostart;
 
             let state = AppState::new(storage, http, config, cache, stats)
-                .with_cli_options(cli_options.clone());
+                .with_cli_options(cli_for_setup.clone());
             let initial_lang = state.lang();
             let app_handle_bg = app_handle.clone();
             tauri::async_runtime::block_on(async {
@@ -144,96 +169,34 @@ pub fn run() {
 
             app.manage(state);
 
-            if cli_options.headless {
-                if let Err(err) = init_tray(&app_handle_bg, initial_lang, false, 0, 0) {
-                    tracing::warn!("Running in --headless mode without System Tray: {err}");
-                }
-            } else {
-                init_tray(&app_handle_bg, initial_lang, false, 0, 0)?;
+            if let Err(err) = init_tray(&app_handle_bg, initial_lang, false, 0, 0) {
+                tracing::warn!("System Tray unavailable in this desktop session: {err}");
             }
 
+            let ctx = RuntimeContext::from_app(&app_handle_bg);
+
             // Launch background orchestrator (Hermes, multiplexed IRC, Spade, Scheduler, Giveaway detector)
-            crate::engine::spawn_background_engine(app_handle_bg.clone());
+            tauri::async_runtime::block_on(crate::engine::spawn_background_engine(ctx.clone()));
 
             // Launch independent anonymous Giveaways Radar engine (justinfan sharded IRC + public GQL)
-            crate::radar::spawn_radar_engine(app_handle_bg.clone());
+            crate::radar::spawn_radar_engine(ctx.clone());
 
             // Launch non-blocking background In-App Updater (5s after start + every 6h)
             crate::updater::spawn_updater_task(app_handle_bg.clone());
 
             // Launch non-blocking background Discord Webhooks dispatcher
-            crate::discord_webhook::spawn_discord_worker(app_handle_bg.clone());
+            crate::discord_webhook::spawn_discord_worker(ctx.clone());
 
             // Start opt-in embedded Web UI HTTP server ONLY if enabled via config or `--web-ui`
-            let app_web = app_handle_bg.clone();
-            tauri::async_runtime::spawn(async move {
-                crate::web_ui::sync_web_ui_server(&app_web).await;
+            let ctx_web = ctx.clone();
+            tokio::spawn(async move {
+                crate::web_ui::sync_web_ui_server(&ctx_web).await;
             });
 
             // Restore & validate saved Twitch session asynchronously without blocking UI startup
-            let app_auth = app_handle_bg.clone();
-            tauri::async_runtime::spawn(async move {
-                let state = app_auth.state::<AppState>();
-                match restore_and_validate_session(&state.http).await {
-                    Ok((session, summary)) => {
-                        let lang = state.lang();
-                        let expired = summary.token_expired;
-                        let login = summary.login.clone();
-                        *state.session.write().await = session.clone();
-                        *state.auth.write().await = summary;
-                        state.broadcast_session_to_sockets(session.clone()).await;
-
-                        if expired {
-                            let msg = i18n::toast_session_expired_body(lang);
-                            let entry = LogEntry {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                timestamp: Utc::now(),
-                                category: LogCategory::Error,
-                                channel_login: None,
-                                message: msg.to_string(),
-                                giveaway_command: None,
-                                giveaway_auto_sent: None,
-                                is_debug: false,
-                            };
-                            state.push_log(entry.clone()).await;
-                            emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
-                            let _ = send_clickable_url_toast(
-                                i18n::toast_session_expired_title(lang),
-                                msg,
-                                None,
-                                None,
-                            );
-                            let mut d_ev = crate::discord_webhook::DiscordDispatchEvent::new(
-                                crate::models::config::WebhookEventType::SystemAlert,
-                                crate::discord_webhook::DiscordEventSource::System,
-                            );
-                            d_ev.title_override =
-                                Some(i18n::toast_session_expired_title(lang).to_string());
-                            d_ev.description = Some(msg.to_string());
-                            state.dispatch_discord(d_ev);
-                        } else if let Some(user) = login {
-                            let entry = LogEntry {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                timestamp: Utc::now(),
-                                category: LogCategory::System,
-                                channel_login: None,
-                                message: i18n::log_session_restored(lang, &user),
-                                giveaway_command: None,
-                                giveaway_auto_sent: None,
-                                is_debug: false,
-                            };
-                            state.push_log(entry.clone()).await;
-                            emit_if_window_open(&app_auth, EVENT_LOG_ADDED, LogAddedPayload { entry });
-                            if let Some(ref sess) = session {
-                                crate::commands::auth::log_oauth_validation_diagnostic(&app_auth, sess).await;
-                            }
-                        }
-                        emit_if_window_open(&app_auth, EVENT_STATE_CHANGED, ());
-                    }
-                    Err(err) => {
-                        tracing::warn!("Session restore check failed: {err}");
-                    }
-                }
+            let ctx_auth = ctx.clone();
+            tokio::spawn(async move {
+                restore_twitch_session_on_startup(ctx_auth).await;
             });
 
             if !start_minimized {
@@ -316,4 +279,191 @@ pub fn run() {
             }
         }
     });
+}
+
+/// Pure Tokio `--headless` entry point (zero Tauri, zero GTK, zero X11 / Wayland / AppIndicator).
+fn run_headless(runtime: tokio::runtime::Runtime, cli_options: CliOptions) {
+    runtime.block_on(async move {
+        let data_dir = match resolve_headless_data_dir() {
+            Ok(d) => d,
+            Err(err) => {
+                tracing::error!("Failed to resolve data directory: {err}");
+                std::process::exit(1);
+            }
+        };
+
+        let storage = match JsonStorage::new(data_dir.clone()) {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!("Failed to initialize JSON storage in {:?}: {err}", data_dir);
+                std::process::exit(1);
+            }
+        };
+
+        let http = match TwitchGqlClient::build_http_client() {
+            Ok(c) => c,
+            Err(err) => {
+                tracing::error!("Failed to initialize HTTP/2 client: {err}");
+                std::process::exit(1);
+            }
+        };
+
+        let mut config = storage.load_config().unwrap_or_default();
+        for ch in &mut config.channels {
+            ch.normalize_legacy();
+        }
+        let cache = storage.load_state_cache().unwrap_or_default();
+        let stats = storage.load_stats().unwrap_or_default();
+
+        let state = Arc::new(
+            AppState::new(storage, http, config, cache, stats).with_cli_options(cli_options),
+        );
+        let initial_lang = state.lang();
+        let data_dir_str = data_dir.to_string_lossy().to_string();
+
+        let started_msg = i18n::log_headless_started(initial_lang, &data_dir_str);
+        tracing::info!("{started_msg}");
+        state
+            .push_log(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: None,
+                message: i18n::log_engine_started(initial_lang),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: false,
+            })
+            .await;
+        state
+            .push_log(LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: None,
+                message: started_msg,
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: false,
+            })
+            .await;
+
+        let ctx = RuntimeContext::from_headless(state);
+
+        // Start full background automation engine, Giveaways Radar, Discord & ntfy dispatchers
+        crate::engine::spawn_background_engine(ctx.clone()).await;
+        crate::radar::spawn_radar_engine(ctx.clone());
+        crate::discord_webhook::spawn_discord_worker(ctx.clone());
+
+        // Start embedded HTTP Web UI server if `--web-ui` or `web_ui_enabled` is active
+        crate::web_ui::sync_web_ui_server(&ctx).await;
+
+        // Restore & validate saved Twitch session asynchronously
+        let ctx_auth = ctx.clone();
+        tokio::spawn(async move {
+            restore_twitch_session_on_startup(ctx_auth).await;
+        });
+
+        wait_for_shutdown_signal().await;
+
+        let lang = ctx.state().lang();
+        tracing::info!("{}", i18n::log_headless_shutdown(lang));
+        ctx.state().is_quitting.store(true, Ordering::SeqCst);
+        crate::web_ui::stop_web_ui_server(&ctx).await;
+    });
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                tracing::warn!("Could not install SIGTERM handler: {err}");
+                None
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Restores & validates the saved Twitch OAuth session on startup (shared by Desktop & Headless).
+async fn restore_twitch_session_on_startup(ctx: RuntimeContext) {
+    let state = ctx.state();
+    match restore_and_validate_session(&state.http).await {
+        Ok((session, summary)) => {
+            let lang = state.lang();
+            let expired = summary.token_expired;
+            let login = summary.login.clone();
+            *state.session.write().await = session.clone();
+            *state.auth.write().await = summary;
+            state.broadcast_session_to_sockets(session.clone()).await;
+
+            if expired {
+                let msg = i18n::toast_session_expired_body(lang);
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Error,
+                    channel_login: None,
+                    message: msg.to_string(),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: false,
+                };
+                state.push_log(entry.clone()).await;
+                ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+                let _ = send_clickable_url_toast(
+                    i18n::toast_session_expired_title(lang),
+                    msg,
+                    None,
+                    None,
+                );
+                let mut d_ev = crate::discord_webhook::DiscordDispatchEvent::new(
+                    crate::models::config::WebhookEventType::SystemAlert,
+                    crate::discord_webhook::DiscordEventSource::System,
+                );
+                d_ev.title_override = Some(i18n::toast_session_expired_title(lang).to_string());
+                d_ev.description = Some(msg.to_string());
+                state.dispatch_discord(d_ev);
+            } else if let Some(user) = login {
+                let msg = i18n::log_session_restored(lang, &user);
+                tracing::info!("{msg}");
+                let entry = LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::System,
+                    channel_login: None,
+                    message: msg,
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: false,
+                };
+                state.push_log(entry.clone()).await;
+                ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+                if let Some(ref sess) = session {
+                    crate::commands::auth::log_oauth_validation_diagnostic(&ctx, sess).await;
+                }
+            }
+            ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
+        }
+        Err(err) => {
+            tracing::warn!("Session restore check failed: {err}");
+        }
+    }
 }

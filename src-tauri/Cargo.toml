@@ -15,6 +15,10 @@ InternalName = "TwitchViewer"
 CompanyName = "NKMSonny"
 LegalCopyright = "Copyright (c) 2026 NKMSonny"
 
+[features]
+# Enabled automatically by `tauri build` (embeds `frontendDist` via tauri:// custom protocol).
+custom-protocol = ["tauri/custom-protocol"]
+
 [lib]
 name = "twitch_viewer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -32,7 +36,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "http2", "stream"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

@@ -5,7 +5,6 @@ use chrono::Utc;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 use crate::engine::giveaway::GiveawayConfidence;
@@ -15,7 +14,7 @@ use crate::models::config::{
     DiscordWebhookConfig, WebhookEmbedFieldTemplate, WebhookEventRule, WebhookEventTemplate,
     WebhookEventType, WebhookLanguage, WebhookSourceFilter,
 };
-use crate::models::state::AppState;
+use crate::runtime::RuntimeContext;
 
 const MIN_SPACING_PER_WEBHOOK_MS: u64 = 500;
 const DEDUP_COOLDOWN_SECS: u64 = 30;
@@ -603,13 +602,13 @@ fn is_twitch_ident_byte(b: u8) -> bool {
 
 /// Spawns the 100% pure-Rust background Discord Webhook dispatcher worker.
 /// Runs continuously in Tokio even when WebView2 is destroyed in System Tray.
-pub fn spawn_discord_worker(app: AppHandle) {
+pub fn spawn_discord_worker(app: RuntimeContext) {
     let (tx, mut rx) = mpsc::channel::<DiscordDispatchEvent>(256);
 
     let app_init = app.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         {
-            let state = app_init.state::<AppState>();
+            let state = app_init.state();
             *state.discord_tx.write().await = Some(tx);
         }
 
@@ -623,7 +622,7 @@ pub fn spawn_discord_worker(app: AppHandle) {
             }
 
             let (webhooks, channels_cfg, http, app_lang) = {
-                let state = app_init.state::<AppState>();
+                let state = app_init.state();
                 let cfg = state.config.read().await;
                 (
                     cfg.discord_webhooks.clone(),

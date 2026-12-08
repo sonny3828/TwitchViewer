@@ -12,7 +12,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, RwLock};
 
 use crate::i18n;
-use crate::models::config::{ChannelConfig, WebUiConfig};
+use crate::models::config::{ChannelConfig, SlotSelectionMode, WebUiConfig};
 use crate::models::events::{LogAddedPayload, PausedChangedPayload, EVENT_LOG_ADDED, EVENT_PAUSED_CHANGED, EVENT_STATE_CHANGED};
 use crate::models::state::{AppState, ChannelRuntimeState, LogCategory, LogEntry};
 use crate::system::metrics::current_process_memory;
@@ -716,11 +716,15 @@ async fn handle_connection(
             write_json(&mut stream, "200 OK", &[], &json!({ "count": n })).await
         }
         ("GET", "/api/channels") => {
-            let channels = state.config.read().await.channels.clone();
+            let (channels, watching) = {
+                let cfg = state.config.read().await;
+                (cfg.channels.clone(), cfg.watching.clone())
+            };
             let channels_runtime = state.channels_runtime.read().await.clone();
             let slot_1 = state.slot_1.read().await.clone();
             let slot_2 = state.slot_2.read().await.clone();
             let selected_drops_channel = state.selected_drops_channel.read().await.clone();
+            let drops_auto_farm = state.auto_farm.read().await.clone();
             let recent_giveaways = state.stats.read().await.recent_giveaways.clone();
             write_json(
                 &mut stream,
@@ -731,11 +735,151 @@ async fn handle_connection(
                     "channels_runtime": channels_runtime,
                     "slot_1": slot_1,
                     "slot_2": slot_2,
+                    "slot_selection_mode": watching.slot_selection_mode,
+                    "max_active_watching_slots": watching.max_active_watching_slots,
+                    "manual_slot_1": watching.manual_slot_1,
+                    "manual_slot_2": watching.manual_slot_2,
                     "selected_drops_channel": selected_drops_channel,
+                    "drops_auto_farm": drops_auto_farm,
                     "recent_giveaways": recent_giveaways
                 }),
             )
             .await
+        }
+        ("POST", "/api/slots/mode") => {
+            #[derive(Deserialize)]
+            struct ModeBody {
+                mode: SlotSelectionMode,
+            }
+            let Ok(body) = serde_json::from_slice::<ModeBody>(&req.body) else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": "Invalid slot mode" }),
+                )
+                .await;
+            };
+            let cur_s1 = state.slot_1.read().await.clone();
+            let cur_s2 = state.slot_2.read().await.clone();
+            {
+                let mut cfg = state.config.write().await;
+                if body.mode == SlotSelectionMode::Manual
+                    && cfg.watching.slot_selection_mode != SlotSelectionMode::Manual
+                {
+                    if cfg.watching.manual_slot_1.is_none() {
+                        cfg.watching.manual_slot_1 = cur_s1;
+                    }
+                    if cfg.watching.manual_slot_2.is_none() {
+                        cfg.watching.manual_slot_2 = cur_s2;
+                    }
+                }
+                cfg.watching.slot_selection_mode = body.mode;
+                let _ = state.storage.save_config(&cfg);
+            }
+            crate::engine::sync_all_sockets_and_slots(&app).await;
+            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+            write_json(&mut stream, "200 OK", &[], &json!({ "mode": body.mode })).await
+        }
+        ("POST", "/api/slots/assign") => {
+            #[derive(Deserialize)]
+            struct AssignSlotBody {
+                slot: u8,
+                channel_login: Option<String>,
+            }
+            let Ok(body) = serde_json::from_slice::<AssignSlotBody>(&req.body) else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": "Missing slot" }),
+                )
+                .await;
+            };
+            let lang = state.lang();
+            if body.slot != 1 && body.slot != 2 {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": i18n::err_invalid_slot(lang) }),
+                )
+                .await;
+            }
+            let normalized = body
+                .channel_login
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty());
+            let cur_s1 = state.slot_1.read().await.clone();
+            let cur_s2 = state.slot_2.read().await.clone();
+            let err_msg: Option<String> = {
+                let mut cfg = state.config.write().await;
+                if cfg.watching.slot_selection_mode == SlotSelectionMode::Auto {
+                    cfg.watching.slot_selection_mode = SlotSelectionMode::Manual;
+                    cfg.watching.manual_slot_1 = cur_s1;
+                    cfg.watching.manual_slot_2 = cur_s2;
+                }
+                if let Some(ref target_login) = normalized {
+                    if let Some(ch) = cfg
+                        .channels
+                        .iter_mut()
+                        .find(|c| c.login.eq_ignore_ascii_case(target_login))
+                    {
+                        if !ch.is_enabled() {
+                            ch.enabled = true;
+                            ch.legacy_mode = None;
+                        }
+                        let exact = ch.login.to_lowercase();
+                        if body.slot == 1 {
+                            if cfg
+                                .watching
+                                .manual_slot_2
+                                .as_deref()
+                                .map(|s| s.eq_ignore_ascii_case(&exact))
+                                .unwrap_or(false)
+                            {
+                                cfg.watching.manual_slot_2 = None;
+                            }
+                            cfg.watching.manual_slot_1 = Some(exact);
+                        } else {
+                            if cfg
+                                .watching
+                                .manual_slot_1
+                                .as_deref()
+                                .map(|s| s.eq_ignore_ascii_case(&exact))
+                                .unwrap_or(false)
+                            {
+                                cfg.watching.manual_slot_1 = None;
+                            }
+                            cfg.watching.manual_slot_2 = Some(exact);
+                        }
+                        let _ = state.storage.save_config(&cfg);
+                        None
+                    } else {
+                        Some(i18n::err_channel_not_found(lang))
+                    }
+                } else {
+                    if body.slot == 1 {
+                        cfg.watching.manual_slot_1 = None;
+                    } else {
+                        cfg.watching.manual_slot_2 = None;
+                    }
+                    let _ = state.storage.save_config(&cfg);
+                    None
+                }
+            };
+            if let Some(err) = err_msg {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": err }),
+                )
+                .await;
+            }
+            crate::engine::sync_all_sockets_and_slots(&app).await;
+            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
         }
         ("POST", "/api/channels/add") => {
             #[derive(Deserialize)]

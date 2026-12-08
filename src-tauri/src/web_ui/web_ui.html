@@ -27,7 +27,7 @@
       font-size: 14px; line-height: 1.4;
       -webkit-tap-highlight-color: transparent;
     }
-    button, input {
+    button, input, select {
       font: inherit; color: inherit;
     }
     button {
@@ -46,11 +46,23 @@
       background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #fecaca;
     }
     button.small { padding: 5px 10px; font-size: 12px; }
-    input {
+    input, select {
       background: var(--bg); border: 1px solid var(--border);
       border-radius: 8px; padding: 9px 11px; width: 100%; outline: none;
     }
-    input:focus { border-color: var(--accent); }
+    input:focus, select:focus { border-color: var(--accent); }
+    select { padding: 7px 10px; font-size: 13px; }
+    .slots-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+    @media (min-width: 560px) { .slots-grid { grid-template-columns: repeat(2, 1fr); } }
+    .slot-box {
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .slot-box.occupied { border-color: rgba(145, 70, 255, 0.5); }
+    .slot-ctrl { display: flex; gap: 6px; align-items: center; }
+    .slot-ctrl select { flex: 1; min-width: 0; }
+    button.slot-active { border-color: var(--accent); background: var(--accent-soft); color: #fff; }
     a { color: #c4b5fd; text-decoration: none; }
     a:hover { text-decoration: underline; }
 
@@ -254,6 +266,14 @@
         "ch.giveaways_none": "No giveaways detected yet.",
         "ch.auto_sent": "Entered",
         "ch.manual": "Detected",
+        "ch.slots_title": "Watching Slots",
+        "ch.mode_auto": "Auto",
+        "ch.mode_manual": "Manual",
+        "ch.slot_select_ph": "— Free (select live channel) —",
+        "ch.slot_release": "Release",
+        "ch.slot_autofarm": "Auto-Farm",
+        "btn.slot1": "S1",
+        "btn.slot2": "S2",
         "logs.title": "Live Activity Log",
         "logs.debug_on": "Debug Mode ON",
         "logs.empty": "No log entries yet.",
@@ -263,7 +283,9 @@
         "toast.farm_stopped": "Auto-Farm stopped.",
         "toast.channel_added": "Channel added.",
         "toast.channel_removed": "Channel removed.",
-        "toast.focus_updated": "Drops focus updated."
+        "toast.focus_updated": "Drops focus updated.",
+        "toast.slot_updated": "Watching slot updated.",
+        "toast.mode_updated": "Slot mode updated."
       },
       fr: {
         "login.subtitle": "Saisis le mot de passe Web UI affiché dans les Paramètres de TwitchViewer.",
@@ -321,6 +343,14 @@
         "ch.giveaways_none": "Aucun giveaway détecté pour le moment.",
         "ch.auto_sent": "Rejoint",
         "ch.manual": "Détecté",
+        "ch.slots_title": "Slots de visionnage",
+        "ch.mode_auto": "Auto",
+        "ch.mode_manual": "Manuel",
+        "ch.slot_select_ph": "— Libre (choisir un live) —",
+        "ch.slot_release": "Libérer",
+        "ch.slot_autofarm": "Auto-Farm",
+        "btn.slot1": "S1",
+        "btn.slot2": "S2",
         "logs.title": "Journal d'activité en direct",
         "logs.debug_on": "Mode débogage actif",
         "logs.empty": "Aucun log pour le moment.",
@@ -330,7 +360,9 @@
         "toast.farm_stopped": "Auto-Farm arrêté.",
         "toast.channel_added": "Chaîne ajoutée.",
         "toast.channel_removed": "Chaîne supprimée.",
-        "toast.focus_updated": "Focus Drops mis à jour."
+        "toast.focus_updated": "Focus Drops mis à jour.",
+        "toast.slot_updated": "Slot de visionnage mis à jour.",
+        "toast.mode_updated": "Mode des slots mis à jour."
       }
     };
 
@@ -402,7 +434,11 @@
       applyStaticI18n();
       refreshActiveTab();
       if (pollTimer) clearInterval(pollTimer);
-      pollTimer = setInterval(refreshActiveTab, 5000);
+      pollTimer = setInterval(() => {
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === "INPUT" || ae.tagName === "SELECT")) return;
+        refreshActiveTab();
+      }, 5000);
     }
 
     function switchTab(tab) {
@@ -619,11 +655,80 @@
       const s1 = (data.slot_1 || "").toLowerCase();
       const s2 = (data.slot_2 || "").toLowerCase();
       const focus = (data.selected_drops_channel || "").toLowerCase();
+      const mode = data.slot_selection_mode === "manual" ? "manual" : "auto";
+      const maxSlots = data.max_active_watching_slots === 1 ? 1 : 2;
+      const af = data.drops_auto_farm || {};
+      const afTempSlot1 = Boolean(af.campaign_id && af.is_temporary_channel && af.channel_login);
       const channels = data.channels || [];
       const giveaways = data.recent_giveaways || [];
 
+      const liveChannels = channels.filter(ch => {
+        const r = rt[ch.channel_id] || {};
+        return r.is_live && ch.enabled !== false;
+      });
+
+      function buildSlotOptions(currentLogin) {
+        const opts = [`<option value="">${esc(t("ch.slot_select_ph"))}</option>`];
+        const seen = new Set();
+        for (const ch of liveChannels) {
+          const low = ch.login.toLowerCase();
+          seen.add(low);
+          const r = rt[ch.channel_id] || {};
+          const game = r.game_name ? ` (${r.game_name})` : "";
+          opts.push(`<option value="${esc(low)}" ${currentLogin === low ? "selected" : ""}>${esc(ch.display_name)}${esc(game)}</option>`);
+        }
+        if (currentLogin && !seen.has(currentLogin)) {
+          const found = channels.find(c => c.login.toLowerCase() === currentLogin);
+          const label = found ? found.display_name : currentLogin;
+          opts.push(`<option value="${esc(currentLogin)}" selected>${esc(label)}</option>`);
+        }
+        return opts.join("");
+      }
+
       const el = document.getElementById("tab-channels");
       el.innerHTML = `
+        <div class="card">
+          <div class="row">
+            <div style="font-weight:700;">${esc(t("ch.slots_title"))}</div>
+            <div class="filters">
+              <button class="small ${mode === "auto" ? "active" : ""}" data-smode="auto">${esc(t("ch.mode_auto"))}</button>
+              <button class="small ${mode === "manual" ? "active" : ""}" data-smode="manual">${esc(t("ch.mode_manual"))}</button>
+            </div>
+          </div>
+          <div class="slots-grid">
+            <div class="slot-box ${s1 ? "occupied" : ""}">
+              <div class="row">
+                <span class="pill ${s1 ? "accent" : ""}">${esc(t("ov.slot1"))}</span>
+                ${afTempSlot1 ? `<span class="pill ok">${esc(t("ch.slot_autofarm"))}</span>` : ""}
+              </div>
+              ${afTempSlot1 ? `
+                <div class="slot-ctrl">
+                  <div style="flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${esc(af.channel_display_name || af.channel_login)}
+                  </div>
+                  <button class="danger small" id="stopAfSlotBtn">${esc(t("btn.stop"))}</button>
+                </div>
+              ` : `
+                <div class="slot-ctrl">
+                  <select data-slot-select="1">${buildSlotOptions(s1)}</select>
+                  ${s1 ? `<button class="small" data-slot-clear="1" title="${esc(t("ch.slot_release"))}">×</button>` : ""}
+                </div>
+              `}
+            </div>
+            ${maxSlots >= 2 ? `
+              <div class="slot-box ${s2 ? "occupied" : ""}">
+                <div class="row">
+                  <span class="pill ${s2 ? "accent" : ""}">${esc(t("ov.slot2"))}</span>
+                </div>
+                <div class="slot-ctrl">
+                  <select data-slot-select="2">${buildSlotOptions(s2)}</select>
+                  ${s2 ? `<button class="small" data-slot-clear="2" title="${esc(t("ch.slot_release"))}">×</button>` : ""}
+                </div>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+
         <form id="addChForm" class="form-row">
           <input id="addChInput" placeholder="${esc(t("ch.add_placeholder"))}" required />
           <button type="submit" class="primary small">${esc(t("btn.add"))}</button>
@@ -634,7 +739,9 @@
           ${channels.length === 0 ? `<div class="muted">${esc(t("ch.none"))}</div>` : channels.map(ch => {
             const r = rt[ch.channel_id] || {};
             const low = ch.login.toLowerCase();
-            const inSlot = low === s1 ? "S1" : low === s2 ? "S2" : "";
+            const isS1 = low === s1;
+            const isS2 = low === s2;
+            const inSlot = isS1 ? "S1" : isS2 ? "S2" : "";
             const isFocus = focus === low;
             return `
               <div class="row" style="border-top:1px solid var(--border);padding-top:8px;">
@@ -647,7 +754,11 @@
                   </div>
                   <div class="muted">${r.game_name ? esc(r.game_name) + " · " : ""}${r.points_balance != null ? r.points_balance.toLocaleString() + " pts" : ""}</div>
                 </div>
-                <div style="display:flex;gap:5px;">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+                  ${r.is_live ? `
+                    <button class="small ${isS1 ? "slot-active" : ""}" data-assign-slot="1" data-login="${esc(low)}" data-occupied="${isS1 ? "1" : "0"}">${esc(t("btn.slot1"))}</button>
+                    ${maxSlots >= 2 ? `<button class="small ${isS2 ? "slot-active" : ""}" data-assign-slot="2" data-login="${esc(low)}" data-occupied="${isS2 ? "1" : "0"}">${esc(t("btn.slot2"))}</button>` : ""}
+                  ` : ""}
                   ${inSlot && !isFocus ? `<button class="small" data-focus="${esc(ch.login)}">${esc(t("btn.focus_drops"))}</button>` : ""}
                   <button class="danger small" data-rm="${esc(ch.channel_id)}">${esc(t("btn.remove"))}</button>
                 </div>
@@ -670,6 +781,47 @@
         </div>
       `;
 
+      el.querySelectorAll("[data-smode]").forEach(b => b.onclick = async () => {
+        try {
+          await apiFetch("/api/slots/mode", { method: "POST", body: JSON.stringify({ mode: b.dataset.smode }) });
+          showToast(t("toast.mode_updated"));
+          refreshActiveTab();
+        } catch (err) { showToast(err.message); }
+      });
+      el.querySelectorAll("[data-slot-select]").forEach(sel => sel.onchange = async () => {
+        try {
+          const slot = Number(sel.dataset.slotSelect);
+          const login = sel.value || null;
+          await apiFetch("/api/slots/assign", { method: "POST", body: JSON.stringify({ slot, channel_login: login }) });
+          showToast(t("toast.slot_updated"));
+          refreshActiveTab();
+        } catch (err) { showToast(err.message); }
+      });
+      el.querySelectorAll("[data-slot-clear]").forEach(b => b.onclick = async () => {
+        try {
+          const slot = Number(b.dataset.slotClear);
+          await apiFetch("/api/slots/assign", { method: "POST", body: JSON.stringify({ slot, channel_login: null }) });
+          showToast(t("toast.slot_updated"));
+          refreshActiveTab();
+        } catch (err) { showToast(err.message); }
+      });
+      el.querySelectorAll("[data-assign-slot]").forEach(b => b.onclick = async () => {
+        try {
+          const slot = Number(b.dataset.assignSlot);
+          const login = b.dataset.occupied === "1" ? null : b.dataset.login;
+          await apiFetch("/api/slots/assign", { method: "POST", body: JSON.stringify({ slot, channel_login: login }) });
+          showToast(t("toast.slot_updated"));
+          refreshActiveTab();
+        } catch (err) { showToast(err.message); }
+      });
+      const stopAfBtn = document.getElementById("stopAfSlotBtn");
+      if (stopAfBtn) {
+        stopAfBtn.onclick = async () => {
+          await apiFetch("/api/drops/stop", { method: "POST", body: "{}" });
+          showToast(t("toast.farm_stopped"));
+          refreshActiveTab();
+        };
+      }
       document.getElementById("addChForm").onsubmit = async e => {
         e.preventDefault();
         const inp = document.getElementById("addChInput");

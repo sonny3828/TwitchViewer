@@ -5,7 +5,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/sonny3828/TwitchViewer?style=flat&label=Release&color=9146ff)](https://github.com/sonny3828/TwitchViewer/releases/latest)
 [![Windows Build](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-Svelte%205-24292e?style=flat)](https://v2.tauri.app/)
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
+[![Platform](https://img.shields.io/badge/Windows%20%7C%20Linux-x86__64-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
 [![License All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-8b1e24?style=flat)](./LICENSE)
 
 Ultra-lightweight Windows desktop application built with **Rust + Tauri v2** to automate Twitch channel tracking, channel points harvesting, Twitch Drops, watch-time accumulation, and chat giveaway detection in the background.
@@ -61,6 +61,10 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 - **Multi-Channel Discord Webhooks, Visual Embed Editor & `@username` Chat Mentions**: route 10 event types (Giveaways, Drops, Bonus Chests, Watch Streaks, Raids, Moments, Live/Offline status, whole-word `@username` chat mentions, System alerts) to one or more Discord channels with **default English** templates (configurable per webhook: `English`, `Français`, or `Same as app`), a built-in **Visual Message & Embed Editor** with clickable dynamic `{variables}` and a **Live Discord Preview**, configurable role/user pings (`@here`, `@everyone`, `<@&ROLE_ID>`, `<@USER_ID>`), source & tag/category filters (e.g. `#giveaways-sot`), automatic HTTP `429` rate-limit handling, and 1-click template testing.
 - **Chat auto-send (`PRIVMSG`)**: **disabled by default** on main channels (and impossible on the anonymous Radar), with a separate opt-in toggle for plain words, randomized human delay (*jitter*, `2–7s`), IRC scope verification (`chat:read` / `chat:edit`), and clear logging of IRC server `NOTICE` responses.
 
+### Optional Mobile Push Notifications (`ntfy`) & Remote Web Interface (`--web-ui`)
+- **Mobile Push Notifications (disabled by default)**: optional collapsible **External Notifications** section in Settings supporting **[ntfy.sh](https://ntfy.sh)** (or self-hosted `ntfy` with optional Bearer token) and a quick **Discord Webhook** to push real-time phone alerts for Giveaway detections, Giveaway auto-participations, Giveaway win mentions, and claimed Twitch Drops — with clickable links straight to `https://www.twitch.tv/<channel>` and a 1-click **Test notification** button.
+- **Built-in Opt-In Mobile Web Dashboard (`--web-ui`, disabled by default)**: lightweight dark, mobile-friendly bilingual (EN/FR) HTTP interface served directly from the Rust binary with zero extra dependencies and **zero open ports when disabled**. Supports both running alongside the Windows desktop UI and running in **`--headless`** mode on a PC or Linux (`Ubuntu 24.04`) server, protected by an auto-generated random 16-character password and session cookie. Control Pause/Resume, search and launch 1-click Drops Auto-Farm (`Farm` / `Stop`), add/remove channels, switch Drops focus, inspect recent giveaways, and monitor the live Activity Log from your phone (e.g. over LAN, Tailscale, or WireGuard).
+
 ### Windows Integration, In-App Updater & Built-in Bilingual UI (EN / FR)
 - **Built-in In-App Updater & Post-Update Patch Notes**: checks GitHub Releases automatically on startup and every 6 hours, supports both **Installed** (silent NSIS) and **Portable** (seamless `.exe.old` swap) modes with mandatory **SHA-256** verification against `SHA256SUMS.txt`, enforces automatic updating when **3+ versions behind**, and automatically displays localized **What's New** patch notes after updating.
 - **Native English & French interface**: automatic Windows locale detection (`Auto (System)`, `English`, `Français`) with an instant language switcher in Settings (no restart required), translating 100% of the UI, System Tray menu, native Windows Toast notifications, and activity logs.
@@ -77,9 +81,9 @@ Unlike tools built on Electron or hidden browsers (Chromium/Puppeteer), **Twitch
 
 1. Open the **[Releases](https://github.com/sonny3828/TwitchViewer/releases/latest)** page (see [CHANGELOG.md](CHANGELOG.md) for detailed release notes).
 2. Download either:
-   - `TwitchViewer-<version>-x64-portable.exe`: standalone portable executable.
-   - `TwitchViewer_<version>_x64-setup.exe` or `.msi`: standard Windows installer.
-3. All published binaries are **built automatically by GitHub Actions** (`windows-latest`) directly from this public repository.
+   - **Windows**: `TwitchViewer-<version>-x64-portable.exe` (or `.zip`), `TwitchViewer_<version>_x64-setup.exe`, or `.msi`.
+   - **Linux (`x86_64` / Ubuntu 24.04)**: `TwitchViewer-<version>-linux-x86_64` or `TwitchViewer-<version>-linux-x86_64.tar.gz`.
+3. All published binaries are **built automatically by GitHub Actions** (`windows-latest` & `ubuntu-latest`) directly from this public repository.
 
 #### Security, Windows SmartScreen & Integrity Verification
 
@@ -146,6 +150,24 @@ Click **Connexion Twitch** in the top bar. Credentials are stored encrypted in *
   - Adjust unique-user threshold (`8` default), sliding window (`45s`), cooldown (`15 min`), human jitter range (`2000–7000 ms`), and editable command blacklist.
   - Toggle Windows clickable notifications and optional auto-send (globally or per channel via `GW: ON/OFF` and `Auto: ON/OFF/Global`).
   - Use the built-in **Simulate Detection + Notification** box to test the sliding window, blacklist, logs, and clickable Windows Toast without sending any real chat message.
+
+### 4. Remote Control from Your Phone (`ntfy` & `--web-ui`, Optional)
+Both features are **off by default** and open zero ports unless explicitly enabled:
+
+- **Mobile Push Alerts via `ntfy.sh`**:
+  1. Install the free **ntfy** app on Android or iOS and subscribe to a unique private topic name (e.g. `twitchviewer-my-secret-topic`).
+  2. In TwitchViewer **Settings → External Notifications (Mobile Push)**, enable **ntfy**, enter your topic (default server `https://ntfy.sh`, optional token if self-hosted), pick your events (Giveaway detected / participated / won, Drop claimed), save, and click **Test notification**.
+- **Built-in Web Interface (`--web-ui`) — Desktop or Linux Headless**:
+  - Enable **Settings → Remote Web Interface (`--web-ui`)** to start the local server (`127.0.0.1:8787` by default, or `0.0.0.0` over a private VPN like Tailscale/WireGuard) and copy the auto-generated 16-character password.
+  - Or launch directly from CLI (Windows or Ubuntu 24.04 Linux):
+    ```bash
+    # Desktop / background with Web UI on port 8787
+    ./twitch-viewer --web-ui --web-port 8787 --web-bind 127.0.0.1
+
+    # Headless Linux server (e.g. Ubuntu 24.04 over Tailscale/WireGuard; wrap with xvfb-run if no display server is running)
+    xvfb-run -a ./twitch-viewer --headless --web-ui --web-port 8787 --web-bind 0.0.0.0
+    ```
+    > On Linux, Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`, and the auto-generated Web UI password is saved in `~/.local/share/com.twitchviewer.app/config.json`.
 
 ---
 

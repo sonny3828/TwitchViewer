@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release Windows & Linux
 
 on:
   push:
@@ -289,7 +289,7 @@ jobs:
 
           ## Checksums (SHA-256) & VirusTotal
 
-          > **Transparent build / Compilation transparente**: All binaries attached to this release were compiled automatically on official **GitHub Actions** (`windows-latest`) servers directly from the public source code of tag `__TAG__`.
+          > **Transparent build / Compilation transparente**: All binaries attached to this release were compiled automatically on official **GitHub Actions** (`windows-latest` & `ubuntu-latest`) servers directly from the public source code of tag `__TAG__`.
 
           | File | SHA-256 | VirusTotal |
           | :--- | :--- | :--- |
@@ -317,3 +317,128 @@ jobs:
           files: release-assets/*
           draft: false
           prerelease: false
+
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v1.0.0"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux Tauri & WebKitGTK system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+          if apt-cache show libappindicator3-dev >/dev/null 2>&1; then
+            sudo apt-get install -y libappindicator3-dev || true
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies, type-check & build dist
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Verify Rust backend on Linux (cargo check & cargo test)
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Linux x86_64 release binary
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Package Linux x86_64 artifacts & SHA-256 sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          OUT_DIR="${PWD}/linux-release-assets"
+          mkdir -p "${OUT_DIR}"
+
+          BIN_SRC="${PWD}/src-tauri/target/release/twitch-viewer"
+          if [ ! -f "${BIN_SRC}" ]; then
+            echo "Linux binary not found: ${BIN_SRC}" >&2
+            exit 1
+          fi
+
+          chmod +x "${BIN_SRC}"
+          cp "${BIN_SRC}" "${OUT_DIR}/TwitchViewer-${VERSION}-linux-x86_64"
+          tar -C "${PWD}/src-tauri/target/release" -czf "${OUT_DIR}/TwitchViewer-${VERSION}-linux-x86_64.tar.gz" twitch-viewer
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum "TwitchViewer-${VERSION}-linux-x86_64" "TwitchViewer-${VERSION}-linux-x86_64.tar.gz" > SHA256SUMS-linux.txt
+          )
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload Linux x86_64 workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twitchviewer-linux-x86_64
+          path: linux-release-assets/*
+          if-no-files-found: error
+
+  attach-linux-release:
+    runs-on: ubuntu-latest
+    needs: [build-and-release, build-linux]
+
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v1.0.0"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Linux x86_64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: twitchviewer-linux-x86_64
+          path: linux-release-assets
+
+      - name: Attach Linux x86_64 binaries to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          files: linux-release-assets/*

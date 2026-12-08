@@ -573,6 +573,15 @@ async fn handle_anon_irc_event(
             d_ev.viewer_count = viewer_count;
             state.dispatch_discord(d_ev);
 
+            crate::push_notify::dispatch_push_notification(
+                app,
+                crate::push_notify::PushNotificationEvent::GiveawayDetected {
+                    channel: trig.channel_login.clone(),
+                    command: trig.command.clone(),
+                    unique_users: trig.unique_users,
+                },
+            );
+
             if radar_notifs {
                 let url = format!("https://twitch.tv/{}", trig.channel_login);
                 let title = i18n::toast_radar_title(lang, &trig.channel_login, &trig.command);

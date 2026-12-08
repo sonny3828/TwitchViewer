@@ -9,6 +9,7 @@ import type {
   DiscordTestResult,
   DiscordWebhookConfig,
   DropsAutoFarmState,
+  ExternalNotificationsConfig,
   GiveawayConfig,
   LanguageSetting,
   LogEntry,
@@ -26,6 +27,7 @@ import type {
   UpdaterStatusSnapshot,
   WatchGoalConfig,
   WatchingConfig,
+  WebUiConfig,
   WebhookEventType,
 } from "./types";
 
@@ -39,6 +41,16 @@ export const api = {
     invoke<ResolvedLanguage>("set_language", { language }),
   updateSystemConfig: (system: SystemConfig) =>
     invoke<SystemConfig>("update_system_config", { system }),
+  updateExternalNotificationsConfig: (config: ExternalNotificationsConfig) =>
+    invoke<ExternalNotificationsConfig>("update_external_notifications_config", {
+      config,
+    }),
+  testExternalNotifications: (config: ExternalNotificationsConfig) =>
+    invoke<string>("test_external_notifications", { config }),
+  updateWebUiConfig: (config: WebUiConfig) =>
+    invoke<WebUiConfig>("update_web_ui_config", { config }),
+  regenerateWebUiPassword: () =>
+    invoke<WebUiConfig>("regenerate_web_ui_password"),
   getAutostartStatus: () => invoke<boolean>("get_autostart_status"),
   sendTestGiveawayNotification: (
     channelLogin: string,

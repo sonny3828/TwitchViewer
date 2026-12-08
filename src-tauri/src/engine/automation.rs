@@ -204,6 +204,15 @@ pub async fn claim_ready_drops_if_enabled(app: &AppHandle, session: &StoredSessi
                 d_ev.url_override = Some("https://www.twitch.tv/drops/inventory".to_string());
                 state.dispatch_discord(d_ev);
 
+                crate::push_notify::dispatch_push_notification(
+                    app,
+                    crate::push_notify::PushNotificationEvent::DropClaimed {
+                        benefit_name: drop.benefit_name.clone(),
+                        game_name: game_label.clone(),
+                        channel: None,
+                    },
+                );
+
                 let notify_enabled = state.config.read().await.giveaways.windows_notifications;
                 if notify_enabled {
                     let _ = send_clickable_url_toast(

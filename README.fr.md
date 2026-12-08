@@ -5,7 +5,7 @@
 [![Dernière Release](https://img.shields.io/github/v/release/sonny3828/TwitchViewer?style=flat&label=Release&color=9146ff)](https://github.com/sonny3828/TwitchViewer/releases/latest)
 [![Build Windows](https://img.shields.io/github/actions/workflow/status/sonny3828/TwitchViewer/release.yml?style=flat&label=GitHub%20Actions)](https://github.com/sonny3828/TwitchViewer/actions/workflows/release.yml)
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-Svelte%205-24292e?style=flat)](https://v2.tauri.app/)
-[![Plateforme](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
+[![Plateforme](https://img.shields.io/badge/Windows%20%7C%20Linux-x86__64-0078d6?style=flat)](https://github.com/sonny3828/TwitchViewer/releases)
 [![License All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-8b1e24?style=flat)](./LICENSE)
 
 Application desktop Windows ultra-légère, écrite en **Rust + Tauri v2**, conçue pour automatiser en arrière-plan le suivi de vos chaînes Twitch, la récolte de points de chaîne, les Twitch Drops, le temps de visionnage et la détection de giveaways dans le chat.
@@ -61,6 +61,10 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 - **Webhooks Discord multi-salons, Éditeur visuel d'Embed & Mentions `@pseudo`** : route 10 types d'événements (Giveaways, Drops, Coffres bonus, Watch Streaks, Raids, Moments, Live/Hors ligne, mentions `@pseudo` dans le chat, Alertes système) vers un ou plusieurs salons Discord avec modèles en **Anglais par défaut** (configurable par webhook : `English`, `Français`, ou `Identique à l'application`), un **Éditeur visuel de Message & d'Embed** avec `{variables}` dynamiques cliquables et **aperçu Discord en direct**, pings de rôles/utilisateurs configurables (`@here`, `@everyone`, `<@&ROLE_ID>`, `<@USER_ID>`), filtres de source et tags/catégories (ex. `#giveaways-sot`), gestion automatique HTTP `429` et bouton de test du template en 1 clic.
 - **Envoi automatique dans le chat (`PRIVMSG`)** : **désactivé par défaut** sur les chaînes principales (et impossible sur le Radar anonyme), avec toggle séparé pour les mots sans `!`, délai aléatoire humain (*jitter* `2–7s`), vérification des scopes IRC (`chat:read` / `chat:edit`) et gestion détaillée des erreurs serveur `NOTICE`.
 
+### Notifications Push Mobiles (`ntfy`) & Interface Web distante (`--web-ui`) — Optionnels
+- **Notifications Push Mobiles (désactivées par défaut)** : section repliable et discrète **Notifications externes** dans les Paramètres compatible **[ntfy.sh](https://ntfy.sh)** (ou serveur `ntfy` auto-hébergé avec jeton Bearer optionnel) et **Webhook Discord** rapide pour recevoir des alertes en temps réel sur téléphone lors des détections, participations et victoires de Giveaways ainsi que des Drops Twitch réclamés — avec lien direct `https://www.twitch.tv/<chaine>` et bouton **Tester la notification**.
+- **Interface Web mobile intégrée (`--web-ui`, désactivée par défaut)** : tableau de bord web sombre responsive bilingue (EN/FR) servi directement par le binaire Rust sans dépendance lourde et avec **zéro port réseau ouvert tant que l'option est désactivée**. Fonctionne aussi bien en parallèle de l'interface bureau Windows qu'en mode **`--headless`** sur PC ou serveur Linux (`Ubuntu 24.04`), protégé par un mot de passe aléatoire de 16 caractères généré automatiquement et un cookie de session. Pilotez Pause/Reprendre, lancez l'Auto-Farm Drops en 1 clic (`Farmer` / `Stop`), ajoutez/supprimez des chaînes, changez le focus Drops et suivez les giveaways récents et logs en direct depuis votre smartphone (via LAN, Tailscale ou WireGuard).
+
 ### Intégration Windows, Mises à jour intégrées & Interface bilingue (EN / FR)
 - **Mises à jour intégrées (In-App Updater) & Patch Notes automatiques** : vérifie automatiquement les GitHub Releases au démarrage et toutes les 6 heures, gère les modes **Installé** (NSIS silencieux) et **Portable** (remplacement transparent `.exe.old`) avec vérification cryptographique **SHA-256** obligatoire contre `SHA256SUMS.txt`, déclenche une mise à jour automatique obligatoire dès **3 versions de retard**, et affiche automatiquement les **Nouveautés** traduites après chaque mise à jour.
 - **Interface native Anglais / Français** : détection automatique de la langue du système Windows (`Auto (Système)`, `English`, `Français`) avec sélecteur instantané dans les Paramètres (sans redémarrage), traduisant 100 % de l'interface, le menu du System Tray, les notifications Windows natives et les logs d'activité.
@@ -77,9 +81,9 @@ Contrairement aux outils basés sur Electron ou sur des navigateurs cachés (Chr
 
 1. Rendez-vous dans l'onglet **[Releases](https://github.com/sonny3828/TwitchViewer/releases/latest)** (consultez [CHANGELOG.fr.md](CHANGELOG.fr.md) pour le détail des changements).
 2. Téléchargez au choix :
-   - `TwitchViewer-<version>-x64-portable.exe` : exécutable autonome sans installation.
-   - `TwitchViewer_<version>_x64-setup.exe` ou `.msi` : installateur Windows classique.
-3. Tous les exécutables publiés sont **compilés automatiquement par GitHub Actions** (`windows-latest`) directement à partir du code source public de ce dépôt.
+   - **Windows** : `TwitchViewer-<version>-x64-portable.exe` (ou `.zip`), `TwitchViewer_<version>_x64-setup.exe` ou `.msi`.
+   - **Linux (`x86_64` / Ubuntu 24.04)** : `TwitchViewer-<version>-linux-x86_64` ou `TwitchViewer-<version>-linux-x86_64.tar.gz`.
+3. Tous les exécutables publiés sont **compilés automatiquement par GitHub Actions** (`windows-latest` & `ubuntu-latest`) directement à partir du code source public de ce dépôt.
 
 #### Sécurité, Windows SmartScreen & Vérification d'intégrité
 
@@ -146,6 +150,24 @@ Cliquez sur **Connexion Twitch** en haut à droite. Les identifiants sont chiffr
   - Ajustez le seuil d'utilisateurs uniques (`8` par défaut), la fenêtre glissante (`45s`), le cooldown (`15 min`), la plage de jitter (`2000–7000 ms`) et la blacklist de commandes ignorées.
   - Activez/désactivez les notifications Windows cliquables et, si vous le souhaitez, l'auto-envoi global ou par chaîne (`GW: ON/OFF` et `Auto: ON/OFF/Global`).
   - Utilisez le bloc intégré **Simuler détection + Notification** pour tester instantanément la fenêtre glissante, la blacklist, les logs et la notification Windows cliquable sans envoyer aucun message sur un chat réel.
+
+### 4. Pilotage à distance depuis un smartphone (`ntfy` & `--web-ui`, Optionnel)
+Ces deux fonctionnalités sont **strictement désactivées par défaut** et n'ouvrent aucun port réseau tant que vous ne les activez pas :
+
+- **Alertes Push mobiles via `ntfy.sh`** :
+  1. Installez l'application gratuite **ntfy** (Android / iOS) et abonnez-vous à un nom de topic privé unique (ex. `twitchviewer-mon-topic-prive`).
+  2. Dans TwitchViewer **Paramètres → Notifications externes (Push mobile)**, activez **ntfy**, renseignez votre topic (serveur `https://ntfy.sh` par défaut, jeton optionnel si auto-hébergé), choisissez vos événements (Giveaway détecté / participé / gagné, Drop réclamé), enregistrez puis cliquez sur **Tester la notification**.
+- **Interface Web intégrée (`--web-ui`) — Bureau ou Serveur Linux Headless** :
+  - Activez **Paramètres → Interface Web distante (`--web-ui`)** pour démarrer le serveur local (`127.0.0.1:8787` par défaut, ou `0.0.0.0` derrière un VPN privé type Tailscale/WireGuard) et copiez le mot de passe aléatoire de 16 caractères généré automatiquement.
+  - Ou lancez directement en ligne de commande (Windows ou Linux Ubuntu 24.04) :
+    ```bash
+    # Mode bureau / arrière-plan avec interface Web sur le port 8787
+    ./twitch-viewer --web-ui --web-port 8787 --web-bind 127.0.0.1
+
+    # Serveur Linux sans écran (ex. Ubuntu 24.04 via Tailscale/WireGuard ; utiliser xvfb-run si aucun serveur graphique ne tourne)
+    xvfb-run -a ./twitch-viewer --headless --web-ui --web-port 8787 --web-bind 0.0.0.0
+    ```
+    > Sous Linux, la session Twitch est stockée localement avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`, et le mot de passe généré automatiquement pour l'interface Web est enregistré dans `~/.local/share/com.twitchviewer.app/config.json`.
 
 ---
 

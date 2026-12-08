@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Opt-In Mobile Push Notifications (`ntfy` & Simple Discord Webhook)**:
+  - Added a discreet, collapsible **External Notifications (Mobile Push)** section in **Settings** (`ntfy_enabled: false` and `discord_webhook_enabled: false` by default, hiding all inputs while disabled) with per-event toggles (`Giveaway detected`, `Giveaway participated`, `Giveaway won`, `Twitch Drop claimed`) and a **Test notification** button with inline feedback.
+  - Added a non-blocking async Rust push dispatcher (`src-tauri/src/push_notify.rs`) supporting **ntfy** (`POST <server>/<topic>` with RFC 2047 UTF-8 `Title`, `Priority`, `Tags`, clickable `Click: https://www.twitch.tv/<channel>`, and optional `Authorization: Bearer <token>`) and sober Discord embeds, plus EN/FR chat giveaway-win mention detection (`detect_giveaway_win_message`).
+- **Opt-In Built-In Responsive Web Interface (`--web-ui` / `--web-port` / `--web-bind` / `--headless`)**:
+  - Added a zero-dependency Tokio HTTP/1.1 embedded mobile-first Web Dashboard (`src-tauri/src/web_ui/`) that is **strictly disabled by default** (`web_ui_enabled: false`, zero network port opened when off) and can be toggled in **Settings** or launched via CLI flags (`--web-ui`, `--web-port <port>`, `--web-bind <ip>`, `--headless`).
+  - Secured remote access with an auto-generated random 16-character password (viewable, copyable, and regeneratable in Settings), constant-time verification, and 24-hour HttpOnly session cookies, exposing Overview, Drops (search, filter, 1-click Farm/Stop), Channels & Giveaways (add/remove/Drops focus + recent giveaways), and Live Activity Log (respecting `debug_mode`) in native EN/FR.
+- **Linux `x86_64` Build in GitHub Actions & Cross-Platform Readiness**:
+  - Added a parallel `build-linux` (`ubuntu-latest`) job and `attach-linux-release` step to `.github/workflows/release.yml` that installs WebKitGTK/AppIndicator/patchelf dependencies, runs `npm run check`, `npm run build`, `cargo check`, and `cargo test`, compiles the Linux `x86_64` binary (`TwitchViewer-<version>-linux-x86_64`, `.tar.gz`, `SHA256SUMS-linux.txt`), uploads it to workflow artifacts, and attaches it to GitHub Releases.
+  - Scoped `keyring` (`windows-native`) to Windows targets, added `0600`-permissioned XDG session storage for Linux (`src-tauri/src/storage/secrets.rs`), and added `/proc/self/statm` process memory reporting on Linux (`src-tauri/src/system/metrics.rs`).
+
 ## [1.10.1] - 2026-12-08
 
 ### Fixed

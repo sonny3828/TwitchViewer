@@ -1729,6 +1729,162 @@ pub fn err_discord_invalid_url(lang: Lang) -> String {
     }
 }
 
+// ---------- External Mobile Push Notifications (ntfy & Discord) ----------
+
+pub fn push_giveaway_detected_title(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Giveaway detected on {channel}"),
+        Lang::Fr => format!("Giveaway détecté sur {channel}"),
+    }
+}
+
+pub fn push_giveaway_detected_body(
+    lang: Lang,
+    channel: &str,
+    command: &str,
+    unique_users: usize,
+) -> String {
+    match lang {
+        Lang::En => format!("{command} detected on {channel} ({unique_users} unique users)."),
+        Lang::Fr => format!("{command} détecté sur {channel} ({unique_users} utilisateurs uniques)."),
+    }
+}
+
+pub fn push_giveaway_joined_title(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Giveaway entered on {channel}"),
+        Lang::Fr => format!("Participation giveaway sur {channel}"),
+    }
+}
+
+pub fn push_giveaway_joined_body(lang: Lang, channel: &str, command: &str) -> String {
+    match lang {
+        Lang::En => format!("Sent \"{command}\" in #{channel} chat."),
+        Lang::Fr => format!("Commande « {command} » envoyée dans le chat #{channel}."),
+    }
+}
+
+pub fn push_giveaway_won_title(lang: Lang, channel: &str) -> String {
+    match lang {
+        Lang::En => format!("Giveaway win detected on {channel}!"),
+        Lang::Fr => format!("Gain de giveaway détecté sur {channel} !"),
+    }
+}
+
+pub fn push_giveaway_won_body(lang: Lang, channel: &str, sender: &str, message: &str) -> String {
+    match lang {
+        Lang::En => format!("#{channel} — {sender}: {message}"),
+        Lang::Fr => format!("#{channel} — {sender} : {message}"),
+    }
+}
+
+pub fn push_drop_claimed_title(lang: Lang, game_name: &str) -> String {
+    match lang {
+        Lang::En => format!("Twitch Drop claimed — {game_name}"),
+        Lang::Fr => format!("Twitch Drop réclamé — {game_name}"),
+    }
+}
+
+pub fn push_drop_claimed_body(lang: Lang, benefit_name: &str, game_name: &str) -> String {
+    match lang {
+        Lang::En => format!("Reward claimed: {benefit_name} ({game_name})."),
+        Lang::Fr => format!("Récompense réclamée : {benefit_name} ({game_name})."),
+    }
+}
+
+pub fn push_test_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "TwitchViewer — Test Notification",
+        Lang::Fr => "TwitchViewer — Notification test",
+    }
+}
+
+pub fn push_test_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Push notifications are active! You will receive live Giveaway and Drop alerts here.",
+        Lang::Fr => "Les notifications push sont actives ! Tu recevras ici tes alertes Giveaways et Drops en temps réel.",
+    }
+}
+
+pub fn push_field_channel(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Channel",
+        Lang::Fr => "Chaîne",
+    }
+}
+
+pub fn push_field_command(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Keyword",
+        Lang::Fr => "Mot-clé",
+    }
+}
+
+pub fn push_field_reward(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Reward",
+        Lang::Fr => "Récompense",
+    }
+}
+
+pub fn push_field_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Message",
+        Lang::Fr => "Message",
+    }
+}
+
+pub fn push_field_status(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Status",
+        Lang::Fr => "Statut",
+    }
+}
+
+pub fn err_push_none_enabled(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Enable ntfy or Discord Webhook first before sending a test notification.",
+        Lang::Fr => "Active d'abord ntfy ou le Webhook Discord avant d'envoyer une notification test.",
+    }
+}
+
+pub fn push_test_success(lang: Lang, targets: &str) -> String {
+    match lang {
+        Lang::En => format!("Test notification sent via {targets}."),
+        Lang::Fr => format!("Notification test envoyée via {targets}."),
+    }
+}
+
+pub fn push_test_partial(lang: Lang, ok_targets: &str, errors: &str) -> String {
+    match lang {
+        Lang::En => format!("Sent via {ok_targets}, failed for: {errors}"),
+        Lang::Fr => format!("Envoyée via {ok_targets}, échec pour : {errors}"),
+    }
+}
+
+// ---------- Built-in Web UI Server Logs ----------
+
+pub fn log_web_ui_started(lang: Lang, url: &str) -> String {
+    match lang {
+        Lang::En => format!("[Web UI] Remote dashboard listening on {url} (password-protected)."),
+        Lang::Fr => format!("[Web UI] Interface distante active sur {url} (protégée par mot de passe)."),
+    }
+}
+
+pub fn log_web_ui_stopped(lang: Lang) -> String {
+    match lang {
+        Lang::En => "[Web UI] Remote dashboard stopped (port closed).".to_string(),
+        Lang::Fr => "[Web UI] Interface distante arrêtée (port fermé).".to_string(),
+    }
+}
+
+pub fn log_web_ui_bind_error(lang: Lang, addr: &str, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Web UI] Failed to bind {addr}: {err}"),
+        Lang::Fr => format!("[Web UI] Impossible d'ouvrir le port {addr} : {err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

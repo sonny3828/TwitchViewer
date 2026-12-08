@@ -7,10 +7,12 @@
   import type {
     DiscordWebhookConfig,
     DropsConflictPolicy,
+    ExternalNotificationsConfig,
     GiveawayConfig,
     LanguageSetting,
     SystemConfig,
     WatchingConfig,
+    WebUiConfig,
     WebhookEventType,
   } from "../lib/types";
   import type { TranslationKey } from "../i18n/en";
@@ -34,6 +36,150 @@
   let webhookTestResult = $state<Record<string, { ok: boolean; msg: string }>>(
     {},
   );
+
+  // External Mobile Push Notifications (ntfy & Discord) UI state
+  const DEFAULT_PUSH_CFG: ExternalNotificationsConfig = {
+    ntfy_enabled: false,
+    ntfy_server_url: "https://ntfy.sh",
+    ntfy_topic: "",
+    ntfy_token: null,
+    discord_webhook_enabled: false,
+    discord_webhook_url: "",
+    notify_giveaway_detected: true,
+    notify_giveaway_joined: true,
+    notify_giveaway_won: true,
+    notify_drop_claimed: true,
+  };
+  let pushOpen = $state(false);
+  let pushDirty = $state(false);
+  let pushDraft = $state<ExternalNotificationsConfig>({ ...DEFAULT_PUSH_CFG });
+  let pushShowToken = $state(false);
+  let pushShowDiscordUrl = $state(false);
+  let pushSaving = $state(false);
+  let pushTesting = $state(false);
+  let pushFeedback = $state<{ ok: boolean; msg: string } | null>(null);
+
+  // Built-in Remote Web Interface (--web-ui) UI state
+  const DEFAULT_WEB_UI_CFG: WebUiConfig = {
+    web_ui_enabled: false,
+    web_ui_port: 8787,
+    web_ui_bind: "127.0.0.1",
+    web_ui_password: "",
+  };
+  let webUiOpen = $state(false);
+  let webUiDirty = $state(false);
+  let webUiDraft = $state<WebUiConfig>({ ...DEFAULT_WEB_UI_CFG });
+  let webUiShowPassword = $state(false);
+  let webUiSaving = $state(false);
+  let webUiRegenerating = $state(false);
+
+  $effect(() => {
+    const ext = snapshot?.config.external_notifications;
+    if (ext && !pushDirty) {
+      pushDraft = { ...DEFAULT_PUSH_CFG, ...ext };
+      if (ext.ntfy_enabled || ext.discord_webhook_enabled) {
+        pushOpen = true;
+      }
+    }
+  });
+
+  $effect(() => {
+    const w = snapshot?.config.web_ui;
+    if (w && !webUiDirty) {
+      webUiDraft = { ...DEFAULT_WEB_UI_CFG, ...w };
+      if (w.web_ui_enabled) {
+        webUiOpen = true;
+      }
+    }
+  });
+
+  const pushAnyEnabled = $derived(
+    pushDraft.ntfy_enabled || pushDraft.discord_webhook_enabled,
+  );
+  const webUiUrl = $derived(
+    `http://${webUiDraft.web_ui_bind || "127.0.0.1"}:${webUiDraft.web_ui_port || 8787}`,
+  );
+
+  async function savePushConfig(next: ExternalNotificationsConfig = pushDraft) {
+    pushSaving = true;
+    pushFeedback = null;
+    try {
+      const saved = await api.updateExternalNotificationsConfig({
+        ...next,
+        ntfy_token: next.ntfy_token?.trim() ? next.ntfy_token.trim() : null,
+      });
+      pushDraft = { ...DEFAULT_PUSH_CFG, ...saved };
+      pushDirty = false;
+      await appStore.refresh();
+      appStore.notify(t("settings.push.toast_saved"));
+    } catch (e) {
+      appStore.setError(e);
+    } finally {
+      pushSaving = false;
+    }
+  }
+
+  async function testPushConfig() {
+    pushTesting = true;
+    pushFeedback = null;
+    try {
+      const msg = await api.testExternalNotifications({
+        ...pushDraft,
+        ntfy_token: pushDraft.ntfy_token?.trim()
+          ? pushDraft.ntfy_token.trim()
+          : null,
+      });
+      pushFeedback = { ok: true, msg };
+    } catch (e) {
+      pushFeedback = { ok: false, msg: String(e) };
+    } finally {
+      pushTesting = false;
+    }
+  }
+
+  async function saveWebUiConfig(next: WebUiConfig = webUiDraft) {
+    webUiSaving = true;
+    try {
+      const saved = await api.updateWebUiConfig({
+        ...next,
+        web_ui_port: Math.min(65535, Math.max(1024, Number(next.web_ui_port) || 8787)),
+      });
+      webUiDraft = { ...DEFAULT_WEB_UI_CFG, ...saved };
+      webUiDirty = false;
+      if (saved.web_ui_enabled) webUiOpen = true;
+      await appStore.refresh();
+      appStore.notify(t("settings.webui.toast_saved"));
+    } catch (e) {
+      appStore.setError(e);
+    } finally {
+      webUiSaving = false;
+    }
+  }
+
+  async function handleRegenerateWebUiPassword() {
+    webUiRegenerating = true;
+    try {
+      const saved = await api.regenerateWebUiPassword();
+      webUiDraft = { ...DEFAULT_WEB_UI_CFG, ...saved };
+      webUiDirty = false;
+      webUiShowPassword = true;
+      await appStore.refresh();
+      appStore.notify(t("settings.webui.toast_regen"));
+    } catch (e) {
+      appStore.setError(e);
+    } finally {
+      webUiRegenerating = false;
+    }
+  }
+
+  async function copyToClipboard(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      appStore.notify(t("settings.webui.toast_copied"));
+    } catch (e) {
+      appStore.setError(e);
+    }
+  }
 
   function maskWebhookUrl(url: string): string {
     const idx = url.indexOf("/webhooks/");
@@ -824,7 +970,412 @@
       </div>
     </div>
 
-    <!-- 4. Multi-Channel Discord Webhooks -->
+    <!-- 4. External Mobile Push Notifications (ntfy & Simple Discord Webhook — Opt-In) -->
+    <div class="card">
+      <div class="card-head-row">
+        <div>
+          <div class="title-with-pill">
+            <h2>{t("settings.push.title")}</h2>
+            <span class="opt-pill" class:active={pushAnyEnabled}>
+              {pushAnyEnabled
+                ? t("settings.push.status_on")
+                : t("settings.push.status_off")}
+            </span>
+          </div>
+          <p class="sub">{t("settings.push.desc")}</p>
+        </div>
+        <button class="small" onclick={() => (pushOpen = !pushOpen)}>
+          {pushOpen ? t("settings.push.collapse") : t("settings.push.expand")}
+        </button>
+      </div>
+
+      {#if pushOpen}
+        <div class="opt-section">
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={pushDraft.ntfy_enabled}
+              onchange={(e) => {
+                pushDraft = {
+                  ...pushDraft,
+                  ntfy_enabled: e.currentTarget.checked,
+                };
+                savePushConfig(pushDraft);
+              }}
+            />
+            <span>{t("settings.push.ntfy_enable")}</span>
+          </label>
+
+          {#if pushDraft.ntfy_enabled}
+            <div class="opt-subbox">
+              <div class="field-row">
+                <label>
+                  <span>{t("settings.push.ntfy_server")}</span>
+                  <input
+                    type="url"
+                    placeholder="https://ntfy.sh"
+                    value={pushDraft.ntfy_server_url}
+                    oninput={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        ntfy_server_url: e.currentTarget.value,
+                      };
+                      pushDirty = true;
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>{t("settings.push.ntfy_topic")}</span>
+                  <input
+                    type="text"
+                    placeholder={t("settings.push.ntfy_topic_ph")}
+                    value={pushDraft.ntfy_topic}
+                    oninput={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        ntfy_topic: e.currentTarget.value,
+                      };
+                      pushDirty = true;
+                    }}
+                  />
+                </label>
+              </div>
+              <div class="field-row">
+                <label>
+                  <span>{t("settings.push.ntfy_token")}</span>
+                  <div class="secret-row">
+                    <input
+                      type={pushShowToken ? "text" : "password"}
+                      placeholder={t("settings.push.ntfy_token_ph")}
+                      value={pushDraft.ntfy_token ?? ""}
+                      oninput={(e) => {
+                        pushDraft = {
+                          ...pushDraft,
+                          ntfy_token: e.currentTarget.value || null,
+                        };
+                        pushDirty = true;
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="small"
+                      onclick={() => (pushShowToken = !pushShowToken)}
+                    >
+                      {pushShowToken
+                        ? t("settings.webui.btn_hide")
+                        : t("settings.webui.btn_show")}
+                    </button>
+                  </div>
+                </label>
+              </div>
+            </div>
+          {/if}
+
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={pushDraft.discord_webhook_enabled}
+              onchange={(e) => {
+                pushDraft = {
+                  ...pushDraft,
+                  discord_webhook_enabled: e.currentTarget.checked,
+                };
+                savePushConfig(pushDraft);
+              }}
+            />
+            <span>{t("settings.push.discord_enable")}</span>
+          </label>
+
+          {#if pushDraft.discord_webhook_enabled}
+            <div class="opt-subbox">
+              <div class="field-row">
+                <label>
+                  <span>{t("settings.push.discord_url")}</span>
+                  <div class="secret-row">
+                    <input
+                      type={pushShowDiscordUrl ? "text" : "password"}
+                      placeholder={t("settings.push.discord_url_ph")}
+                      value={pushDraft.discord_webhook_url}
+                      oninput={(e) => {
+                        pushDraft = {
+                          ...pushDraft,
+                          discord_webhook_url: e.currentTarget.value,
+                        };
+                        pushDirty = true;
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="small"
+                      onclick={() => (pushShowDiscordUrl = !pushShowDiscordUrl)}
+                    >
+                      {pushShowDiscordUrl
+                        ? t("settings.webui.btn_hide")
+                        : t("settings.webui.btn_show")}
+                    </button>
+                  </div>
+                </label>
+              </div>
+            </div>
+          {/if}
+
+          {#if pushAnyEnabled}
+            <div class="opt-subbox">
+              <span class="sub"><strong>{t("settings.push.events_title")}</strong></span>
+              <div class="toggle-grid">
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={pushDraft.notify_giveaway_detected}
+                    onchange={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        notify_giveaway_detected: e.currentTarget.checked,
+                      };
+                      savePushConfig(pushDraft);
+                    }}
+                  />
+                  <span>{t("settings.push.ev_gw_detected")}</span>
+                </label>
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={pushDraft.notify_giveaway_joined}
+                    onchange={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        notify_giveaway_joined: e.currentTarget.checked,
+                      };
+                      savePushConfig(pushDraft);
+                    }}
+                  />
+                  <span>{t("settings.push.ev_gw_joined")}</span>
+                </label>
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={pushDraft.notify_giveaway_won}
+                    onchange={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        notify_giveaway_won: e.currentTarget.checked,
+                      };
+                      savePushConfig(pushDraft);
+                    }}
+                  />
+                  <span>{t("settings.push.ev_gw_won")}</span>
+                </label>
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={pushDraft.notify_drop_claimed}
+                    onchange={(e) => {
+                      pushDraft = {
+                        ...pushDraft,
+                        notify_drop_claimed: e.currentTarget.checked,
+                      };
+                      savePushConfig(pushDraft);
+                    }}
+                  />
+                  <span>{t("settings.push.ev_drop_claimed")}</span>
+                </label>
+              </div>
+
+              <div class="btn-row">
+                <button
+                  class="primary"
+                  disabled={pushSaving}
+                  onclick={() => savePushConfig(pushDraft)}
+                >
+                  {t("settings.push.btn_save")}
+                </button>
+                <button
+                  disabled={pushTesting}
+                  onclick={testPushConfig}
+                >
+                  {pushTesting
+                    ? t("settings.push.btn_testing")
+                    : t("settings.push.btn_test")}
+                </button>
+              </div>
+
+              {#if pushFeedback}
+                <div
+                  class="wh-feedback"
+                  class:ok={pushFeedback.ok}
+                  class:err={!pushFeedback.ok}
+                >
+                  {pushFeedback.msg}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <!-- 5. Remote Web Interface (--web-ui — Opt-In) -->
+    <div class="card">
+      <div class="card-head-row">
+        <div>
+          <div class="title-with-pill">
+            <h2>{t("settings.webui.title")}</h2>
+            <span class="opt-pill" class:active={webUiDraft.web_ui_enabled}>
+              {webUiDraft.web_ui_enabled
+                ? t("settings.webui.status_on", { url: webUiUrl })
+                : t("settings.webui.status_off")}
+            </span>
+          </div>
+          <p class="sub">{t("settings.webui.desc")}</p>
+        </div>
+        <button class="small" onclick={() => (webUiOpen = !webUiOpen)}>
+          {webUiOpen ? t("settings.push.collapse") : t("settings.push.expand")}
+        </button>
+      </div>
+
+      {#if webUiOpen}
+        <div class="opt-section">
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={webUiDraft.web_ui_enabled}
+              onchange={(e) => {
+                webUiDraft = {
+                  ...webUiDraft,
+                  web_ui_enabled: e.currentTarget.checked,
+                };
+                saveWebUiConfig(webUiDraft);
+              }}
+            />
+            <span>{t("settings.webui.enable")}</span>
+          </label>
+
+          {#if !webUiDraft.web_ui_enabled}
+            <p class="sub">{t("settings.webui.off_note")}</p>
+          {:else}
+            <div class="opt-subbox">
+              <div class="webui-url-bar">
+                <code class="webui-url">{webUiUrl}</code>
+                <button
+                  type="button"
+                  class="small"
+                  onclick={() => copyToClipboard(webUiUrl)}
+                >
+                  {t("settings.webui.btn_copy_url")}
+                </button>
+              </div>
+
+              <div class="field-row">
+                <label>
+                  <span>{t("settings.webui.bind_label")}</span>
+                  <select
+                    value={webUiDraft.web_ui_bind === "0.0.0.0"
+                      ? "0.0.0.0"
+                      : "127.0.0.1"}
+                    onchange={(e) => {
+                      webUiDraft = {
+                        ...webUiDraft,
+                        web_ui_bind: e.currentTarget.value,
+                      };
+                      webUiDirty = true;
+                    }}
+                  >
+                    <option value="127.0.0.1">
+                      {t("settings.webui.bind_local")}
+                    </option>
+                    <option value="0.0.0.0">
+                      {t("settings.webui.bind_all")}
+                    </option>
+                  </select>
+                </label>
+
+                <label>
+                  <span>{t("settings.webui.port_label")}</span>
+                  <input
+                    type="number"
+                    min="1024"
+                    max="65535"
+                    value={webUiDraft.web_ui_port}
+                    oninput={(e) => {
+                      webUiDraft = {
+                        ...webUiDraft,
+                        web_ui_port: Number(e.currentTarget.value) || 8787,
+                      };
+                      webUiDirty = true;
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label>
+                  <span>{t("settings.webui.password_label")}</span>
+                  <div class="secret-row">
+                    <input
+                      type={webUiShowPassword ? "text" : "password"}
+                      value={webUiDraft.web_ui_password}
+                      oninput={(e) => {
+                        webUiDraft = {
+                          ...webUiDraft,
+                          web_ui_password: e.currentTarget.value,
+                        };
+                        webUiDirty = true;
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="small"
+                      onclick={() => (webUiShowPassword = !webUiShowPassword)}
+                    >
+                      {webUiShowPassword
+                        ? t("settings.webui.btn_hide")
+                        : t("settings.webui.btn_show")}
+                    </button>
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={!webUiDraft.web_ui_password}
+                      onclick={() => copyToClipboard(webUiDraft.web_ui_password)}
+                    >
+                      {t("settings.webui.btn_copy")}
+                    </button>
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={webUiRegenerating}
+                      onclick={handleRegenerateWebUiPassword}
+                    >
+                      {t("settings.webui.btn_regen")}
+                    </button>
+                  </div>
+                </label>
+              </div>
+
+              <div class="btn-row">
+                <button
+                  class="primary"
+                  disabled={webUiSaving}
+                  onclick={() => saveWebUiConfig(webUiDraft)}
+                >
+                  {t("settings.webui.btn_save")}
+                </button>
+              </div>
+
+              <p class="sub cli-hint">
+                <code>
+                  {t("settings.webui.cli_hint", {
+                    port: webUiDraft.web_ui_port,
+                    bind: webUiDraft.web_ui_bind || "127.0.0.1",
+                  })}
+                </code>
+              </p>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <!-- 6. Multi-Channel Discord Webhooks -->
     <div class="card">
       <div class="card-head-row">
         <div>
@@ -1300,5 +1851,83 @@
   .wh-feedback.err {
     background: rgba(239, 68, 68, 0.14);
     color: #fca5a5;
+  }
+
+  .title-with-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 2px;
+  }
+
+  .opt-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+  }
+
+  .opt-pill.active {
+    color: #86efac;
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.45);
+  }
+
+  .opt-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .opt-subbox {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .secret-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .secret-row input {
+    flex: 1;
+    min-width: 180px;
+  }
+
+  .webui-url-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+  }
+
+  .webui-url {
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    color: #c4b5fd;
+  }
+
+  .cli-hint code {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-muted);
   }
 </style>

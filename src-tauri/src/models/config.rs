@@ -12,6 +12,10 @@ pub struct AppConfig {
     pub channels: Vec<ChannelConfig>,
     pub radar: RadarConfig,
     pub discord_webhooks: Vec<DiscordWebhookConfig>,
+    /// Opt-in mobile push notifications via ntfy and/or simple Discord Webhook (all disabled by default).
+    pub external_notifications: ExternalNotificationsConfig,
+    /// Opt-in built-in lightweight HTTP Web dashboard for remote phone/browser control (disabled by default).
+    pub web_ui: WebUiConfig,
 }
 
 impl Default for AppConfig {
@@ -24,6 +28,64 @@ impl Default for AppConfig {
             channels: Vec::new(),
             radar: RadarConfig::default(),
             discord_webhooks: Vec::new(),
+            external_notifications: ExternalNotificationsConfig::default(),
+            web_ui: WebUiConfig::default(),
+        }
+    }
+}
+
+/// Opt-in external mobile push notifications (ntfy & Discord Webhook).
+/// Strictly disabled by default (`ntfy_enabled = false`, `discord_webhook_enabled = false`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalNotificationsConfig {
+    pub ntfy_enabled: bool,
+    pub ntfy_server_url: String,
+    pub ntfy_topic: String,
+    pub ntfy_token: Option<String>,
+    pub discord_webhook_enabled: bool,
+    pub discord_webhook_url: String,
+    pub notify_giveaway_detected: bool,
+    pub notify_giveaway_joined: bool,
+    pub notify_giveaway_won: bool,
+    pub notify_drop_claimed: bool,
+}
+
+impl Default for ExternalNotificationsConfig {
+    fn default() -> Self {
+        Self {
+            ntfy_enabled: false,
+            ntfy_server_url: "https://ntfy.sh".to_string(),
+            ntfy_topic: String::new(),
+            ntfy_token: None,
+            discord_webhook_enabled: false,
+            discord_webhook_url: String::new(),
+            notify_giveaway_detected: true,
+            notify_giveaway_joined: true,
+            notify_giveaway_won: true,
+            notify_drop_claimed: true,
+        }
+    }
+}
+
+/// Opt-in built-in lightweight Web dashboard (`--web-ui` / `--web-port` / `--web-bind`).
+/// Strictly disabled by default (`web_ui_enabled = false` — no port opened unless explicitly enabled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebUiConfig {
+    pub web_ui_enabled: bool,
+    pub web_ui_port: u16,
+    pub web_ui_bind: String,
+    pub web_ui_password: String,
+}
+
+impl Default for WebUiConfig {
+    fn default() -> Self {
+        Self {
+            web_ui_enabled: false,
+            web_ui_port: 8787,
+            web_ui_bind: "127.0.0.1".to_string(),
+            web_ui_password: String::new(),
         }
     }
 }

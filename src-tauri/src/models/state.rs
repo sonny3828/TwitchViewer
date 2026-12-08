@@ -20,6 +20,7 @@ use crate::twitch::irc::IrcCommand;
 use crate::twitch::realtime::RealtimeCommand;
 use crate::twitch::spade::SpadeClient;
 use crate::updater::{PatchNotesPayload, UpdateInfo};
+use crate::web_ui::{CliOptions, WebUiServerHandle};
 
 pub const MAX_LOG_ENTRIES: usize = 500;
 pub const MAX_RECENT_GIVEAWAYS: usize = 200;
@@ -387,6 +388,8 @@ pub struct AppState {
     pub hermes_cmd_tx: RwLock<Option<mpsc::Sender<RealtimeCommand>>>,
     pub irc_cmd_tx: RwLock<Option<mpsc::Sender<IrcCommand>>>,
     pub discord_tx: RwLock<Option<mpsc::Sender<DiscordDispatchEvent>>>,
+    pub cli_options: CliOptions,
+    pub web_ui_server: RwLock<Option<WebUiServerHandle>>,
     pub engine_notify: Arc<Notify>,
 }
 
@@ -487,8 +490,15 @@ impl AppState {
             hermes_cmd_tx: RwLock::new(None),
             irc_cmd_tx: RwLock::new(None),
             discord_tx: RwLock::new(None),
+            cli_options: CliOptions::default(),
+            web_ui_server: RwLock::new(None),
             engine_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn with_cli_options(mut self, cli_options: CliOptions) -> Self {
+        self.cli_options = cli_options;
+        self
     }
 
     pub fn lang(&self) -> Lang {

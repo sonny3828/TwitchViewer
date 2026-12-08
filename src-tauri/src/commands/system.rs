@@ -7,7 +7,9 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
-use crate::models::config::{AppConfig, LanguageSetting, SystemConfig};
+use crate::models::config::{
+    AppConfig, ExternalNotificationsConfig, LanguageSetting, SystemConfig, WebUiConfig,
+};
 use crate::models::events::{
     LogAddedPayload, PausedChangedPayload, EVENT_LOG_ADDED, EVENT_PAUSED_CHANGED,
     EVENT_STATE_CHANGED,
@@ -212,6 +214,108 @@ pub async fn update_system_config(
 }
 
 #[tauri::command]
+pub async fn update_external_notifications_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut config: ExternalNotificationsConfig,
+) -> AppResult<ExternalNotificationsConfig> {
+    config.ntfy_server_url = config.ntfy_server_url.trim().to_string();
+    if config.ntfy_server_url.is_empty() {
+        config.ntfy_server_url = "https://ntfy.sh".to_string();
+    }
+    config.ntfy_topic = config.ntfy_topic.trim().to_string();
+    config.ntfy_token = config
+        .ntfy_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    config.discord_webhook_url = config.discord_webhook_url.trim().to_string();
+
+    {
+        let mut app_cfg = state.config.write().await;
+        app_cfg.external_notifications = config.clone();
+        state.storage.save_config(&app_cfg)?;
+    }
+
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn test_external_notifications(
+    state: State<'_, AppState>,
+    mut config: ExternalNotificationsConfig,
+) -> AppResult<String> {
+    config.ntfy_server_url = config.ntfy_server_url.trim().to_string();
+    if config.ntfy_server_url.is_empty() {
+        config.ntfy_server_url = "https://ntfy.sh".to_string();
+    }
+    config.ntfy_topic = config.ntfy_topic.trim().to_string();
+    config.ntfy_token = config
+        .ntfy_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    config.discord_webhook_url = config.discord_webhook_url.trim().to_string();
+
+    let lang = state.lang();
+    crate::push_notify::send_push_to_enabled_targets(
+        &state.http,
+        &config,
+        lang,
+        &crate::push_notify::PushNotificationEvent::Test,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_web_ui_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut config: WebUiConfig,
+) -> AppResult<WebUiConfig> {
+    config.web_ui_bind = config.web_ui_bind.trim().to_string();
+    if config.web_ui_bind.is_empty() {
+        config.web_ui_bind = "127.0.0.1".to_string();
+    }
+    if config.web_ui_port == 0 {
+        config.web_ui_port = 8787;
+    }
+    config.web_ui_password = config.web_ui_password.trim().to_string();
+    if config.web_ui_enabled && config.web_ui_password.is_empty() {
+        config.web_ui_password = crate::web_ui::generate_web_ui_password();
+    }
+
+    {
+        let mut app_cfg = state.config.write().await;
+        app_cfg.web_ui = config.clone();
+        state.storage.save_config(&app_cfg)?;
+    }
+
+    crate::web_ui::sync_web_ui_server(&app).await;
+
+    let final_cfg = state.config.read().await.web_ui.clone();
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    Ok(final_cfg)
+}
+
+#[tauri::command]
+pub async fn regenerate_web_ui_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<WebUiConfig> {
+    let new_pwd = crate::web_ui::generate_web_ui_password();
+    let updated = {
+        let mut app_cfg = state.config.write().await;
+        app_cfg.web_ui.web_ui_password = new_pwd;
+        state.storage.save_config(&app_cfg)?;
+        app_cfg.web_ui.clone()
+    };
+
+    crate::web_ui::sync_web_ui_server(&app).await;
+    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    Ok(updated)
+}
+
+#[tauri::command]
 pub async fn get_autostart_status(app: AppHandle) -> AppResult<bool> {
     app.autolaunch()
         .is_enabled()
@@ -400,6 +504,7 @@ pub async fn import_config_json(
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
     let _ = refresh_tray_state(&app, resolved, paused, watching, chats);
+    crate::web_ui::sync_web_ui_server(&app).await;
     state.engine_notify.notify_one();
     state.radar_notify.notify_one();
     emit_if_window_open(&app, crate::models::events::EVENT_RADAR_UPDATED, ());

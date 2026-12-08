@@ -11,6 +11,17 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Notifications Push Mobiles optionnelles (`ntfy` & Webhook Discord simple)** :
+  - Ajout d'une section repliable et discrète **Notifications externes (Push mobile)** dans les **Paramètres** (`ntfy_enabled: false` et `discord_webhook_enabled: false` par défaut, champs masqués tant que l'option est désactivée) avec filtres par événement (`Giveaway détecté`, `Giveaway participé`, `Giveaway gagné`, `Drop Twitch réclamé`) et bouton **Tester la notification** avec retour immédiat.
+  - Ajout d'un module asynchrone non bloquant (`src-tauri/src/push_notify.rs`) compatible **ntfy** (`POST <serveur>/<topic>` avec `Title` UTF-8 RFC 2047, `Priority`, `Tags`, lien cliquable `Click: https://www.twitch.tv/<chaine>` et `Authorization: Bearer <token>` optionnel) et embeds Discord sobres, complété par une détection EN/FR des annonces de victoire de giveaway dans le chat (`detect_giveaway_win_message`).
+- **Interface Web légère intégrée optionnelle (`--web-ui` / `--web-port` / `--web-bind` / `--headless`)** :
+  - Ajout d'un serveur HTTP/1.1 Tokio sans dépendance externe hébergeant un tableau de bord web sombre responsive mobile-first (`src-tauri/src/web_ui/`), **strictement désactivé par défaut** (`web_ui_enabled: false`, aucun port ouvert tant que l'option est inactive), activable depuis les **Paramètres** ou par ligne de commande (`--web-ui`, `--web-port <port>`, `--web-bind <ip>`, `--headless`).
+  - Accès protégé par un mot de passe aléatoire de 16 caractères généré automatiquement (affichable, copiable et régénérable dans les Paramètres), vérification en temps constant et cookies de session HttpOnly (24 h), offrant Vue d'ensemble, Drops (recherche, filtres, `Farmer` / `Stop` en 1 clic), Chaînes & Giveaways (ajout/suppression/focus Drops + giveaways récents) et Journal d'activité en direct (respectant `debug_mode`) en EN/FR natif.
+- **Compilation Linux `x86_64` dans GitHub Actions & compatibilité serveur Linux** :
+  - Ajout d'un job parallèle `build-linux` (`ubuntu-latest`) et de l'étape `attach-linux-release` dans `.github/workflows/release.yml` installant les dépendances WebKitGTK/AppIndicator/patchelf, exécutant `npm run check`, `npm run build`, `cargo check` et `cargo test`, compilant le binaire Linux `x86_64` (`TwitchViewer-<version>-linux-x86_64`, `.tar.gz`, `SHA256SUMS-linux.txt`), l'uploadant en artifact et l'attachant aux GitHub Releases.
+  - Restriction de `keyring` (`windows-native`) à Windows, ajout d'un stockage de session XDG protégé (`chmod 600`) pour Linux (`src-tauri/src/storage/secrets.rs`) et lecture native de la mémoire RAM via `/proc/self/statm` sur Linux (`src-tauri/src/system/metrics.rs`).
+
 ## [1.10.1] - 2026-12-08
 
 ### Corrections

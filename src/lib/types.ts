@@ -284,6 +284,26 @@ export interface DiscordTestResult {
   message: string;
 }
 
+export interface ExternalNotificationsConfig {
+  ntfy_enabled: boolean;
+  ntfy_server_url: string;
+  ntfy_topic: string;
+  ntfy_token: string | null;
+  discord_webhook_enabled: boolean;
+  discord_webhook_url: string;
+  notify_giveaway_detected: boolean;
+  notify_giveaway_joined: boolean;
+  notify_giveaway_won: boolean;
+  notify_drop_claimed: boolean;
+}
+
+export interface WebUiConfig {
+  web_ui_enabled: boolean;
+  web_ui_port: number;
+  web_ui_bind: string;
+  web_ui_password: string;
+}
+
 export interface AppConfig {
   schema_version: number;
   system: SystemConfig;
@@ -292,6 +312,8 @@ export interface AppConfig {
   channels: ChannelConfig[];
   radar: RadarConfig;
   discord_webhooks: DiscordWebhookConfig[];
+  external_notifications: ExternalNotificationsConfig;
+  web_ui: WebUiConfig;
 }
 
 export interface AuthSummary {

@@ -4,11 +4,13 @@ pub mod engine;
 pub mod error;
 pub mod i18n;
 pub mod models;
+pub mod push_notify;
 pub mod radar;
 pub mod storage;
 pub mod system;
 pub mod twitch;
 pub mod updater;
+pub mod web_ui;
 
 use std::sync::atomic::Ordering;
 
@@ -45,7 +47,13 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = ensure_main_window(app);
+            let is_headless = app
+                .try_state::<AppState>()
+                .map(|s| s.cli_options.headless)
+                .unwrap_or(false);
+            if !is_headless {
+                let _ = ensure_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -109,10 +117,13 @@ pub fn run() {
                 None
             };
 
+            let cli_options = crate::web_ui::CliOptions::from_env();
             let start_minimized = config.system.start_minimized_to_tray
-                || std::env::args().any(|a| a == "--autostart");
+                || cli_options.autostart
+                || cli_options.headless;
 
-            let state = AppState::new(storage, http, config, cache, stats);
+            let state = AppState::new(storage, http, config, cache, stats)
+                .with_cli_options(cli_options.clone());
             let initial_lang = state.lang();
             let app_handle_bg = app_handle.clone();
             tauri::async_runtime::block_on(async {
@@ -133,7 +144,13 @@ pub fn run() {
 
             app.manage(state);
 
-            init_tray(&app_handle_bg, initial_lang, false, 0, 0)?;
+            if cli_options.headless {
+                if let Err(err) = init_tray(&app_handle_bg, initial_lang, false, 0, 0) {
+                    tracing::warn!("Running in --headless mode without System Tray: {err}");
+                }
+            } else {
+                init_tray(&app_handle_bg, initial_lang, false, 0, 0)?;
+            }
 
             // Launch background orchestrator (Hermes, multiplexed IRC, Spade, Scheduler, Giveaway detector)
             crate::engine::spawn_background_engine(app_handle_bg.clone());
@@ -146,6 +163,12 @@ pub fn run() {
 
             // Launch non-blocking background Discord Webhooks dispatcher
             crate::discord_webhook::spawn_discord_worker(app_handle_bg.clone());
+
+            // Start opt-in embedded Web UI HTTP server ONLY if enabled via config or `--web-ui`
+            let app_web = app_handle_bg.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::web_ui::sync_web_ui_server(&app_web).await;
+            });
 
             // Restore & validate saved Twitch session asynchronously without blocking UI startup
             let app_auth = app_handle_bg.clone();
@@ -228,6 +251,10 @@ pub fn run() {
             commands::system::set_paused,
             commands::system::set_language,
             commands::system::update_system_config,
+            commands::system::update_external_notifications_config,
+            commands::system::test_external_notifications,
+            commands::system::update_web_ui_config,
+            commands::system::regenerate_web_ui_password,
             commands::system::get_autostart_status,
             commands::system::send_test_giveaway_notification,
             commands::system::simulate_giveaway_detection,

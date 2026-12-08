@@ -431,7 +431,7 @@ pub async fn refresh_drops_and_autoclaim_forced(
     refresh_drops_and_autoclaim_with_force(app, session, true).await
 }
 
-async fn refresh_drops_and_autoclaim_with_force(
+pub async fn refresh_drops_and_autoclaim_with_force(
     app: &AppHandle,
     session: &StoredSession,
     force: bool,
@@ -3302,6 +3302,14 @@ async fn handle_hermes_event(app: &AppHandle, event: RealtimeEvent) {
                                 };
                                 state.push_log(entry.clone()).await;
                                 emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+                                crate::push_notify::dispatch_push_notification(
+                                    app,
+                                    crate::push_notify::PushNotificationEvent::DropClaimed {
+                                        benefit_name: drop_id.clone(),
+                                        game_name: i18n::drop_fallback_game(lang).to_string(),
+                                        channel: None,
+                                    },
+                                );
                                 refresh_drops_and_autoclaim(app, &session).await;
                             }
                             Ok(false) => {}
@@ -3608,6 +3616,21 @@ async fn handle_irc_event(
                     d_ev.mention_sender = Some(username.clone());
                     d_ev.mention_message = Some(text.clone());
                     state.dispatch_discord(d_ev);
+
+                    if crate::push_notify::detect_giveaway_win_message(
+                        &text,
+                        &own_login,
+                        &username,
+                    ) {
+                        crate::push_notify::dispatch_push_notification(
+                            app,
+                            crate::push_notify::PushNotificationEvent::GiveawayWon {
+                                channel: channel.clone(),
+                                sender: username.clone(),
+                                message: text.clone(),
+                            },
+                        );
+                    }
                 }
             }
 
@@ -3665,6 +3688,15 @@ async fn handle_irc_event(
                 d_ev.mention_sender = Some(username.clone());
                 d_ev.mention_message = Some(text.clone());
                 state.dispatch_discord(d_ev);
+
+                crate::push_notify::dispatch_push_notification(
+                    app,
+                    crate::push_notify::PushNotificationEvent::GiveawayDetected {
+                        channel: trig.channel_login.clone(),
+                        command: trig.command.clone(),
+                        unique_users: trig.unique_users,
+                    },
+                );
             }
 
             let lang = state.lang();
@@ -3832,12 +3864,19 @@ async fn handle_irc_event(
                 category: LogCategory::Giveaways,
                 channel_login: Some(channel.clone()),
                 message: i18n::log_giveaway_privmsg_sent(lang, &message, &channel),
-                giveaway_command: Some(message),
+                giveaway_command: Some(message.clone()),
                 giveaway_auto_sent: Some(true),
                 is_debug: false,
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            crate::push_notify::dispatch_push_notification(
+                app,
+                crate::push_notify::PushNotificationEvent::GiveawayJoined {
+                    channel,
+                    command: message,
+                },
+            );
         }
         IrcEvent::UserState {
             channel,

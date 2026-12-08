@@ -22,7 +22,7 @@ const MAX_HTTP_REQ_BYTES: usize = 65_536;
 const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 const SESSION_COOKIE_NAME: &str = "tv_session";
 
-/// CLI overrides parsed at process startup (`--help`, `--version`, `--headless`, `--web-ui`, `--web-port`, `--web-host` / `--web-bind`).
+/// CLI overrides parsed at process startup (`--help`, `--version`, `--headless`, `--web-ui`, `--web-port`, `--web-host` / `--web-bind`, `--web-password`, `--set-web-password`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliOptions {
     pub help: bool,
@@ -32,6 +32,8 @@ pub struct CliOptions {
     pub web_ui: bool,
     pub web_port: Option<u16>,
     pub web_bind: Option<String>,
+    pub web_password: Option<String>,
+    pub set_web_password: Option<String>,
 }
 
 impl CliOptions {
@@ -83,13 +85,40 @@ impl CliOptions {
                 if !trimmed.is_empty() {
                     opts.web_bind = Some(trimmed.to_string());
                 }
+            } else if arg == "--web-password" {
+                if let Some(val) = iter.next() {
+                    let trimmed = val.as_ref().trim();
+                    if !trimmed.is_empty() {
+                        opts.web_password = Some(trimmed.to_string());
+                    }
+                }
+            } else if let Some(val) = arg.strip_prefix("--web-password=") {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    opts.web_password = Some(trimmed.to_string());
+                }
+            } else if arg == "--set-web-password" {
+                if let Some(val) = iter.next() {
+                    opts.set_web_password = Some(val.as_ref().trim().to_string());
+                }
+            } else if let Some(val) = arg.strip_prefix("--set-web-password=") {
+                opts.set_web_password = Some(val.trim().to_string());
             }
         }
         opts
     }
 
     pub fn from_env() -> Self {
-        Self::from_iter(std::env::args().skip(1))
+        let mut opts = Self::from_iter(std::env::args().skip(1));
+        if opts.web_password.is_none() {
+            if let Ok(env_pw) = std::env::var("TWITCHVIEWER_WEB_PASSWORD") {
+                let trimmed = env_pw.trim();
+                if !trimmed.is_empty() {
+                    opts.web_password = Some(trimmed.to_string());
+                }
+            }
+        }
+        opts
     }
 }
 
@@ -97,7 +126,7 @@ impl CliOptions {
 pub struct WebUiServerHandle {
     pub shutdown_tx: watch::Sender<bool>,
     pub bind_addr: String,
-    pub password: String,
+    pub password: Arc<RwLock<String>>,
 }
 
 /// Generates a random 16-character alphanumeric password for the opt-in Web UI.
@@ -146,7 +175,12 @@ pub fn resolve_effective_web_ui(cfg: &WebUiConfig, cli: &CliOptions) -> (bool, S
     let port = cli
         .web_port
         .unwrap_or(if cfg.web_ui_port == 0 { 8787 } else { cfg.web_ui_port });
-    (enabled, bind, port, cfg.web_ui_password.clone())
+    let password = cli
+        .web_password
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| cfg.web_ui_password.clone());
+    (enabled, bind, port, password)
 }
 
 /// Stops the embedded HTTP Web UI server if currently running (used on headless shutdown).
@@ -187,9 +221,18 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
         return;
     }
 
-    // Ensure a random password is generated and persisted on first enable if empty
+    // If `--web-password` / `TWITCHVIEWER_WEB_PASSWORD` was supplied, persist it if different;
+    // otherwise auto-generate a random 16-character password on first enable if empty.
+    let config_path = state
+        .storage
+        .base_dir()
+        .join(crate::storage::json_store::CONFIG_FILE);
+    let mut freshly_generated = false;
     if password.trim().is_empty() {
         password = generate_web_ui_password();
+        freshly_generated = true;
+    }
+    if web_cfg.web_ui_password != password {
         web_cfg.web_ui_password = password.clone();
         let mut cfg = state.config.write().await;
         cfg.web_ui.web_ui_password = password.clone();
@@ -200,7 +243,13 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
     {
         let cur = state.web_ui_server.read().await;
         if let Some(ref existing) = *cur {
-            if existing.bind_addr == addr && ct_eq(&existing.password, &password) {
+            if existing.bind_addr == addr {
+                let mut cur_pw = existing.password.write().await;
+                if ct_eq(cur_pw.as_str(), &password) {
+                    return;
+                }
+                // Update password in-place without dropping the listener
+                *cur_pw = password.clone();
                 return;
             }
         }
@@ -235,17 +284,22 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
     };
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let password_arc = Arc::new(RwLock::new(password.clone()));
     *state.web_ui_server.write().await = Some(WebUiServerHandle {
         shutdown_tx,
         bind_addr: addr.clone(),
-        password: password.clone(),
+        password: password_arc.clone(),
     });
 
     let display_url = format!("http://{addr}");
-    let config_path = state
-        .storage
-        .base_dir()
-        .join(crate::storage::json_store::CONFIG_FILE);
+    if freshly_generated && app.is_headless() {
+        let gen_msg = i18n::log_web_ui_password_generated(
+            lang,
+            &password,
+            &config_path.to_string_lossy(),
+        );
+        tracing::info!("{gen_msg}");
+    }
     tracing::info!(
         "[Web UI] Listening on {display_url} (password-protected; password stored in {})",
         config_path.display()
@@ -266,7 +320,6 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
 
     let app_clone = app.clone();
     let sessions: Arc<RwLock<HashMap<String, Instant>>> = Arc::new(RwLock::new(HashMap::new()));
-    let password_arc = Arc::new(password);
 
     tokio::spawn(async move {
         loop {
@@ -420,7 +473,7 @@ async fn handle_connection(
     mut stream: TcpStream,
     app: RuntimeContext,
     sessions: Arc<RwLock<HashMap<String, Instant>>>,
-    expected_password: Arc<String>,
+    expected_password: Arc<RwLock<String>>,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
@@ -529,7 +582,8 @@ async fn handle_connection(
             )
             .await;
         };
-        if !ct_eq(body.password.trim(), expected_password.as_str()) {
+        let expected_now = expected_password.read().await.clone();
+        if !ct_eq(body.password.trim(), expected_now.as_str()) {
             return write_json(
                 &mut stream,
                 "401 Unauthorized",
@@ -585,6 +639,76 @@ async fn handle_connection(
     }
 
     match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/auth/password") => {
+            #[derive(Deserialize)]
+            struct ChangePwBody {
+                current_password: String,
+                new_password: String,
+            }
+            let Ok(body) = serde_json::from_slice::<ChangePwBody>(&req.body) else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": "Invalid password payload" }),
+                )
+                .await;
+            };
+            let lang = state.lang();
+            let current_expected = expected_password.read().await.clone();
+            if !ct_eq(body.current_password.trim(), current_expected.as_str()) {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": i18n::err_web_password_wrong_current(lang) }),
+                )
+                .await;
+            }
+            let new_pw = body.new_password.trim().to_string();
+            if new_pw.chars().count() < 4 {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": i18n::err_web_password_too_short(lang) }),
+                )
+                .await;
+            }
+            {
+                let mut cfg = state.config.write().await;
+                cfg.web_ui.web_ui_password = new_pw.clone();
+                if let Err(err) = state.storage.save_config(&cfg) {
+                    return write_json(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &[],
+                        &json!({ "error": err.to_string() }),
+                    )
+                    .await;
+                }
+            }
+            *expected_password.write().await = new_pw;
+            if let Some(caller_tok) = extract_session_token(&req.headers) {
+                let mut map = sessions.write().await;
+                map.retain(|k, _| ct_eq(k, &caller_tok));
+            }
+            let entry = LogEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: Utc::now(),
+                category: LogCategory::System,
+                channel_login: None,
+                message: i18n::log_web_ui_password_changed(lang),
+                giveaway_command: None,
+                giveaway_auto_sent: None,
+                is_debug: false,
+            };
+            if state.push_log(entry.clone()).await {
+                emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            }
+            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
+        }
         ("GET", "/api/overview") => {
             let auth = state.auth.read().await.clone();
             let paused = state.paused.load(std::sync::atomic::Ordering::Relaxed);
@@ -1137,6 +1261,20 @@ mod tests {
         assert!(CliOptions::from_iter(["-h"]).help);
         assert!(CliOptions::from_iter(["--version"]).version);
         assert!(CliOptions::from_iter(["-V"]).version);
+
+        let pw_opts = CliOptions::from_iter([
+            "--headless",
+            "--web-ui",
+            "--web-password",
+            "MyCustomPass99",
+        ]);
+        assert_eq!(pw_opts.web_password.as_deref(), Some("MyCustomPass99"));
+
+        let set_pw_opts = CliOptions::from_iter(["--set-web-password=AnotherPass42"]);
+        assert_eq!(
+            set_pw_opts.set_web_password.as_deref(),
+            Some("AnotherPass42")
+        );
 
         let default_opts = CliOptions::from_iter::<[&str; 0], _>([]);
         let (enabled, bind, port, _) =

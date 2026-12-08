@@ -1858,18 +1858,21 @@ pub fn cli_help_text(lang: Lang, version: &str) -> String {
                twitch-viewer [OPTIONS]\n\
              \n\
              OPTIONS:\n\
-               -h, --help                Print this help message and exit (no display/GTK required)\n\
-               -V, --version             Print version and exit\n\
-               --headless                Run pure Tokio engine without GUI, GTK, X11, or System Tray\n\
-               --web-ui                  Enable built-in mobile-friendly HTTP Web Dashboard\n\
-               --web-host <IP>           Bind address for Web UI (alias: --web-bind, default: 127.0.0.1)\n\
-               --web-bind <IP>           Alias for --web-host\n\
-               --web-port <PORT>         HTTP port for Web UI (default: 8787)\n\
-               --autostart               Start minimized directly in System Tray (desktop mode)\n\
+               -h, --help                 Print this help message and exit (no display/GTK required)\n\
+               -V, --version              Print version and exit\n\
+               --headless                 Run pure Tokio engine without GUI, GTK, X11, or System Tray\n\
+               --web-ui                   Enable built-in mobile-friendly HTTP Web Dashboard\n\
+               --web-host <IP>            Bind address for Web UI (alias: --web-bind, default: 127.0.0.1)\n\
+               --web-bind <IP>            Alias for --web-host\n\
+               --web-port <PORT>          HTTP port for Web UI (default: 8787)\n\
+               --web-password <PASS>      Set custom Web UI password on launch (env: TWITCHVIEWER_WEB_PASSWORD)\n\
+               --set-web-password <PASS>  Save a custom Web UI password to config.json and exit\n\
+               --autostart                Start minimized directly in System Tray (desktop mode)\n\
              \n\
              EXAMPLES:\n\
+               twitch-viewer --set-web-password \"MySecretPass123\"\n\
                twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787\n\
-               twitch-viewer --web-ui --web-port 8787\n"
+               TWITCHVIEWER_WEB_PASSWORD=\"MySecretPass123\" twitch-viewer --headless --web-ui --web-host 0.0.0.0\n"
         ),
         Lang::Fr => format!(
             "TwitchViewer v{version} — Moteur léger Twitch Drops, Points de chaîne & Giveaways\n\
@@ -1878,19 +1881,61 @@ pub fn cli_help_text(lang: Lang, version: &str) -> String {
                twitch-viewer [OPTIONS]\n\
              \n\
              OPTIONS :\n\
-               -h, --help                Afficher cette aide et quitter (sans écran ni GTK)\n\
-               -V, --version             Afficher la version et quitter\n\
-               --headless                Lancer le moteur pur Tokio sans GUI, GTK, X11 ni System Tray\n\
-               --web-ui                  Activer l'interface Web mobile intégrée\n\
-               --web-host <IP>           Adresse d'écoute de l'interface Web (alias : --web-bind, défaut : 127.0.0.1)\n\
-               --web-bind <IP>           Alias de --web-host\n\
-               --web-port <PORT>         Port HTTP de l'interface Web (défaut : 8787)\n\
-               --autostart               Démarrer minimisé dans le System Tray (mode bureau)\n\
+               -h, --help                 Afficher cette aide et quitter (sans écran ni GTK)\n\
+               -V, --version              Afficher la version et quitter\n\
+               --headless                 Lancer le moteur pur Tokio sans GUI, GTK, X11 ni System Tray\n\
+               --web-ui                   Activer l'interface Web mobile intégrée\n\
+               --web-host <IP>            Adresse d'écoute de l'interface Web (alias : --web-bind, défaut : 127.0.0.1)\n\
+               --web-bind <IP>            Alias de --web-host\n\
+               --web-port <PORT>          Port HTTP de l'interface Web (défaut : 8787)\n\
+               --web-password <MDP>       Définir un mot de passe Web UI au lancement (env : TWITCHVIEWER_WEB_PASSWORD)\n\
+               --set-web-password <MDP>   Enregistrer un nouveau mot de passe Web UI dans config.json et quitter\n\
+               --autostart                Démarrer minimisé dans le System Tray (mode bureau)\n\
              \n\
              EXEMPLES :\n\
+               twitch-viewer --set-web-password \"MonSuperMdp123\"\n\
                twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787\n\
-               twitch-viewer --web-ui --web-port 8787\n"
+               TWITCHVIEWER_WEB_PASSWORD=\"MonSuperMdp123\" twitch-viewer --headless --web-ui --web-host 0.0.0.0\n"
         ),
+    }
+}
+
+pub fn cli_web_password_updated(lang: Lang, config_path: &str) -> String {
+    match lang {
+        Lang::En => format!("Web UI password updated and saved to {config_path}"),
+        Lang::Fr => format!("Mot de passe Web UI mis à jour et enregistré dans {config_path}"),
+    }
+}
+
+pub fn err_web_password_too_short(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Password must be at least 4 characters long.",
+        Lang::Fr => "Le mot de passe doit contenir au moins 4 caractères.",
+    }
+}
+
+pub fn err_web_password_wrong_current(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Current password is incorrect.",
+        Lang::Fr => "Le mot de passe actuel est incorrect.",
+    }
+}
+
+pub fn log_web_ui_password_generated(lang: Lang, password: &str, config_path: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "[Web UI] First-time random password generated: {password} (saved in {config_path} — you can change it via --set-web-password or inside the Web UI)"
+        ),
+        Lang::Fr => format!(
+            "[Web UI] Mot de passe aléatoire généré au premier lancement : {password} (enregistré dans {config_path} — modifiable via --set-web-password ou depuis l'interface Web)"
+        ),
+    }
+}
+
+pub fn log_web_ui_password_changed(lang: Lang) -> String {
+    match lang {
+        Lang::En => "[Web UI] Access password updated.".to_string(),
+        Lang::Fr => "[Web UI] Mot de passe d'accès mis à jour.".to_string(),
     }
 }
 

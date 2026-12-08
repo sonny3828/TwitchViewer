@@ -244,6 +244,16 @@
         "ov.drops": "Drops Claimed",
         "ov.giveaways": "Giveaways",
         "ov.ram": "Engine RAM",
+        "pw.title": "Web UI Password",
+        "pw.toggle_open": "Change",
+        "pw.toggle_close": "Hide",
+        "pw.current_ph": "Current password",
+        "pw.new_ph": "New password (min 4 chars)",
+        "pw.confirm_ph": "Confirm new password",
+        "pw.save": "Save password",
+        "pw.mismatch": "New passwords do not match.",
+        "pw.too_short": "Password must be at least 4 characters.",
+        "pw.saved": "Web UI password updated.",
         "drops.search": "Search game, campaign, reward...",
         "drops.filter.farmable": "Farmable",
         "drops.filter.all": "All",
@@ -321,6 +331,16 @@
         "ov.drops": "Drops réclamés",
         "ov.giveaways": "Giveaways",
         "ov.ram": "RAM Moteur",
+        "pw.title": "Mot de passe Web UI",
+        "pw.toggle_open": "Modifier",
+        "pw.toggle_close": "Masquer",
+        "pw.current_ph": "Mot de passe actuel",
+        "pw.new_ph": "Nouveau mot de passe (min 4 car.)",
+        "pw.confirm_ph": "Confirmer le nouveau mot de passe",
+        "pw.save": "Enregistrer",
+        "pw.mismatch": "Les nouveaux mots de passe ne correspondent pas.",
+        "pw.too_short": "Le mot de passe doit contenir au moins 4 caractères.",
+        "pw.saved": "Mot de passe Web UI mis à jour.",
         "drops.search": "Rechercher un jeu, une campagne...",
         "drops.filter.farmable": "Farmables",
         "drops.filter.all": "Toutes",
@@ -371,6 +391,7 @@
     let dropsFilter = "farmable";
     let dropsSearch = "";
     let logsCat = "all";
+    let pwPanelOpen = false;
     let pollTimer = null;
     let lastData = { overview: null, drops: null, channels: null, logs: null };
 
@@ -529,7 +550,48 @@
           <div class="stat-box"><div class="muted">${esc(t("ov.giveaways"))}</div><div class="stat-val">${ov.stats?.totals?.giveaways_detected || 0} / ${ov.stats?.totals?.giveaways_participated || 0}</div></div>
           <div class="stat-box"><div class="muted">${esc(t("ov.ram"))}</div><div class="stat-val">${(ov.memory?.working_set_mb || 0).toFixed(1)} MB</div></div>
         </div>
+
+        <div class="card">
+          <div class="row">
+            <div style="font-weight:700;">${esc(t("pw.title"))}</div>
+            <button class="small" id="togglePwPanelBtn">${esc(pwPanelOpen ? t("pw.toggle_close") : t("pw.toggle_open"))}</button>
+          </div>
+          ${pwPanelOpen ? `
+            <form id="changePwForm" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+              <input id="curPwInput" type="password" autocomplete="current-password" placeholder="${esc(t("pw.current_ph"))}" required />
+              <input id="newPwInput" type="password" autocomplete="new-password" minlength="4" placeholder="${esc(t("pw.new_ph"))}" required />
+              <input id="confirmPwInput" type="password" autocomplete="new-password" minlength="4" placeholder="${esc(t("pw.confirm_ph"))}" required />
+              <button type="submit" class="primary small">${esc(t("pw.save"))}</button>
+            </form>
+          ` : ""}
+        </div>
       `;
+      const togglePwBtn = document.getElementById("togglePwPanelBtn");
+      if (togglePwBtn) {
+        togglePwBtn.onclick = () => { pwPanelOpen = !pwPanelOpen; renderOverview(ov); };
+      }
+      const changePwForm = document.getElementById("changePwForm");
+      if (changePwForm) {
+        changePwForm.onsubmit = async e => {
+          e.preventDefault();
+          const cur = document.getElementById("curPwInput").value.trim();
+          const next = document.getElementById("newPwInput").value.trim();
+          const conf = document.getElementById("confirmPwInput").value.trim();
+          if (next.length < 4) { showToast(t("pw.too_short")); return; }
+          if (next !== conf) { showToast(t("pw.mismatch")); return; }
+          try {
+            await apiFetch("/api/auth/password", {
+              method: "POST",
+              body: JSON.stringify({ current_password: cur, new_password: next })
+            });
+            pwPanelOpen = false;
+            showToast(t("pw.saved"));
+            renderOverview(ov);
+          } catch (err) {
+            showToast(err.message);
+          }
+        };
+      }
       const stopBtn = document.getElementById("ovStopFarm");
       if (stopBtn) {
         stopBtn.onclick = async () => {

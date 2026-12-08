@@ -169,8 +169,12 @@ Ces deux fonctionnalités sont **strictement désactivées par défaut** et n'ou
 
     # Serveur Linux headless pur en SSH (zéro GTK / zéro X11 / sans xvfb, arrêt propre SIGINT/SIGTERM)
     ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
+
+    # Définir votre propre mot de passe Web UI via CLI ou variable d'environnement
+    ./twitch-viewer --set-web-password "MonMotDePasse"
+    TWITCHVIEWER_WEB_PASSWORD="MonMotDePasse" ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > Sous Linux, la session Twitch est stockée localement avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`, et le mot de passe généré automatiquement pour l'interface Web est enregistré dans `~/.local/share/com.twitchviewer.app/config.json`. (`--web-bind` est accepté comme alias de `--web-host`.)
+    > Au tout premier lancement `--headless`, le mot de passe aléatoire de 16 caractères est affiché une fois dans le terminal SSH et enregistré dans `~/.local/share/com.twitchviewer.app/config.json`. Vous pouvez le modifier à tout moment via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, la carte **Mot de passe Web UI** dans l'interface Web, ou les **Paramètres** bureau. La session Twitch est stockée avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` est accepté comme alias de `--web-host`.)
 
 ---
 

@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Ajouts
+- **Gestion complète du mot de passe Web UI en mode serveur (CLI, variable d'environnement, affichage au 1er lancement & modification dans l'interface Web)** :
+  - Affichage unique dans le terminal SSH du mot de passe aléatoire de 16 caractères lors de sa première génération en mode `--headless` (avec le chemin vers `config.json`).
+  - Ajout des options `--web-password <MDP>` (et variable d'environnement `TWITCHVIEWER_WEB_PASSWORD`) pour définir son propre mot de passe au lancement, ainsi que `--set-web-password <MDP>` pour le modifier directement dans `config.json` et quitter proprement.
+  - Ajout de la route authentifiée `POST /api/auth/password` (vérification en temps constant, mise à jour à chaud sans redémarrer le serveur, révocation des autres sessions) et d'une carte repliable **Mot de passe Web UI** dans l'onglet **Vue** de l'interface Web mobile (EN/FR).
+
 ### Corrections
 - **Vrai mode serveur Linux `--headless` / `--help` / `--version` sans GTK & embarquement des assets GUI Linux (`custom-protocol`)** :
   - Analyse de tous les flags CLI (`-h`/`--help`, `-V`/`--version`, `--headless`, `--web-ui`, `--web-host` / `--web-bind`, `--web-port`, `--autostart`) tout en haut de `run()` avant toute création de `tauri::Builder`, `tao`, GTK ou System Tray afin d'éviter toute panique `gtk::rt::init` en SSH sans `DISPLAY`.

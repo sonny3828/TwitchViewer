@@ -169,8 +169,12 @@ Both features are **off by default** and open zero ports unless explicitly enabl
 
     # Pure headless Linux server over SSH (zero GTK / zero X11 / no xvfb needed, clean SIGINT/SIGTERM stop)
     ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
+
+    # Set your own custom Web UI password directly via CLI or environment variable
+    ./twitch-viewer --set-web-password "MyCustomPassword"
+    TWITCHVIEWER_WEB_PASSWORD="MyCustomPassword" ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > On Linux, Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`, and the auto-generated Web UI password is saved in `~/.local/share/com.twitchviewer.app/config.json`. (`--web-bind` is accepted as an alias for `--web-host`.)
+    > On first `--headless` launch, the auto-generated 16-character Web UI password is printed once in the terminal and saved in `~/.local/share/com.twitchviewer.app/config.json`. You can change it at any time via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, the **Web UI Password** card inside the Web UI, or desktop **Settings**. Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` is accepted as an alias for `--web-host`.)
 
 ---
 

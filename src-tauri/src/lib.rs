@@ -50,6 +50,41 @@ pub fn run() {
         return;
     }
 
+    if let Some(ref new_password) = cli_options.set_web_password {
+        let lang = i18n::Lang::resolve(LanguageSetting::Auto);
+        let trimmed = new_password.trim();
+        if trimmed.chars().count() < 4 {
+            eprintln!("{}", i18n::err_web_password_too_short(lang));
+            std::process::exit(1);
+        }
+        let data_dir = match resolve_headless_data_dir() {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+        };
+        let storage = match JsonStorage::new(data_dir.clone()) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+        };
+        let mut config = storage.load_config().unwrap_or_default();
+        config.web_ui.web_ui_password = trimmed.to_string();
+        if let Err(err) = storage.save_config(&config) {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+        let cfg_path = data_dir.join(crate::storage::json_store::CONFIG_FILE);
+        println!(
+            "{}",
+            i18n::cli_web_password_updated(lang, &cfg_path.to_string_lossy())
+        );
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

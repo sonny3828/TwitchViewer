@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Headless Web UI Password Management (CLI, Env Var, First-Boot Display & In-Web-UI Change)**:
+  - Displayed the freshly auto-generated 16-character Web UI password once in the terminal on first `--headless` launch (alongside the `config.json` path).
+  - Added `--web-password <PASS>` (and `TWITCHVIEWER_WEB_PASSWORD` environment variable) to set a custom Web UI password at startup, plus `--set-web-password <PASS>` to update `config.json` directly from CLI without starting the server.
+  - Added a protected `POST /api/auth/password` endpoint (constant-time verification, hot password update without restarting the server, revoking other sessions) and a collapsible **Web UI Password** card in the mobile Web UI **Overview** tab (EN/FR).
+
 ### Fixed
 - **True GTK-Free Linux `--headless` / `--help` / `--version` CLI Mode & Embedded Linux GUI Assets (`custom-protocol`)**:
   - Parsed all CLI flags (`-h`/`--help`, `-V`/`--version`, `--headless`, `--web-ui`, `--web-host` / `--web-bind`, `--web-port`, `--autostart`) at the very top of `run()` before initializing `tauri::Builder`, `tao`, GTK, or System Tray so running over SSH without `DISPLAY` never panics in `gtk::rt::init`.

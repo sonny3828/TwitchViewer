@@ -11,6 +11,10 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Compatibilité Linux de l'extraction de tag depuis un nom de fichier Radar** :
+  - Mise à jour de `radar::parser::infer_tag_from_filename` pour gérer indifféremment les séparateurs `/` et `\` sous Linux, macOS et Windows (correction du test unitaire `infers_tag_from_txt_filename` en échec sur `ubuntu-latest`).
+
 ## [1.11.0] - 2026-12-08
 
 ### Ajouts

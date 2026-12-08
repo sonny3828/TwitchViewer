@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Cross-Platform Radar Tag Filename Inference on Linux CI**:
+  - Updated `radar::parser::infer_tag_from_filename` to split on both `/` and `\` separators so Windows-style file paths are parsed identically on Linux and macOS (fixing the `infers_tag_from_txt_filename` unit test failure on `ubuntu-latest`).
+
 ## [1.11.0] - 2026-12-08
 
 ### Added

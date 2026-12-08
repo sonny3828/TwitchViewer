@@ -104,9 +104,13 @@ pub fn is_valid_twitch_login(login: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Infers a clean default tag name from an imported filename (e.g. `C:\lists\SOT.txt` -> `SOT`).
+/// Infers a clean default tag name from an imported filename (e.g. `C:\lists\SOT.txt` or `/lists/SOT.txt` -> `SOT`).
 pub fn infer_tag_from_filename(path_or_name: &str) -> String {
-    let stem = Path::new(path_or_name)
+    let base = path_or_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path_or_name);
+    let stem = Path::new(base)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
@@ -149,6 +153,7 @@ mod tests {
     #[test]
     fn infers_tag_from_txt_filename() {
         assert_eq!(infer_tag_from_filename(r"C:\Users\me\Desktop\SOT.txt"), "SOT");
+        assert_eq!(infer_tag_from_filename("/home/me/lists/SOT.txt"), "SOT");
         assert_eq!(infer_tag_from_filename("sea_of_thieves.txt"), "sea_of_thieves");
     }
 }

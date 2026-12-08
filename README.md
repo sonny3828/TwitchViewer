@@ -174,7 +174,7 @@ Both features are **off by default** and open zero ports unless explicitly enabl
     ./twitch-viewer --set-web-password "MyCustomPassword"
     TWITCHVIEWER_WEB_PASSWORD="MyCustomPassword" ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > On first `--headless` launch, the auto-generated 16-character Web UI password is printed once in the terminal and saved in `~/.local/share/com.twitchviewer.app/config.json`. You can change it at any time via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, or **Settings → Remote Web Interface (`--web-ui`)** directly inside the browser or desktop app (100% identical UI). Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` is accepted as an alias for `--web-host`.)
+    > On first `--headless` launch, the auto-generated 16-character Web UI password is printed once in the terminal and saved in `~/.local/share/com.twitchviewer.app/config.json`. You can change it at any time via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, or **Settings → Remote Web Interface (`--web-ui`)** directly inside the browser or desktop app (100% identical UI, with Windows-only options automatically hidden on Linux). If your shared VPS IP hits `HTTP 429` on the free public Drops catalog fallback, you can add a free `dropsalerts.com` API key in **Settings → 2-Tier Architecture**. Twitch credentials are stored locally with `0600` permissions in `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` is accepted as an alias for `--web-host`.)
 
 ---
 

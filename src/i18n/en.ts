@@ -28,6 +28,7 @@ export const en = {
   "auth.tab.device": "Device Code (Recommended)",
   "auth.tab.manual": "auth-token Cookie / Token",
   "auth.device.desc": "Official login via twitch.tv/activate — no password entered or stored. Your token is encrypted in Windows Credential Manager and supports GQL (Points/Drops), Spade, Hermes, and IRC.",
+  "auth.device.desc_linux": "Official login via twitch.tv/activate — no password entered or stored. Your session token is stored locally with restricted permissions (0600) and supports GQL (Points/Drops), Spade, Hermes, and IRC.",
   "auth.device.advanced": "Advanced option: use a custom Client-ID",
   "auth.device.custom_placeholder": "Leave empty for official Twitch TV Client-ID",
   "auth.device.custom_hint": "Default: official Twitch TV Client-ID compatible with Device Flow, GQL, Drops, and IRC.",
@@ -48,6 +49,7 @@ export const en = {
   "auth.manual.empty": "Paste your auth-token cookie or OAuth token before submitting.",
   "auth.manual.btn_validating": "Validating with Twitch...",
   "auth.manual.btn_submit": "Validate & save to Windows Credential Manager",
+  "auth.manual.btn_submit_linux": "Validate & save session locally",
   "auth.manual.success": "Successfully signed in as {user}!",
 
   // Channels Tab
@@ -277,6 +279,7 @@ export const en = {
 
   // Settings Tab
   "settings.system.title": "Language, System & System Tray",
+  "settings.system.title_linux": "Language & System",
   "settings.language.label": "Language",
   "settings.language.auto": "Auto (System)",
   "settings.language.en": "English",
@@ -312,8 +315,13 @@ export const en = {
   "settings.watching.auto_drops": "Auto-claim Twitch Drops at 100%",
   "settings.watching.auto_raids": "Auto-join Raids",
   "settings.watching.auto_moments": "Auto-claim Moments",
+  "settings.watching.drops_api_key_label": "Drops catalog API key (optional — dropsalerts.com)",
+  "settings.watching.drops_api_key_ph": "Leave empty for free IP quota (1 req / 5 min)",
+  "settings.watching.drops_api_key_hint": "Optional free key from dropsalerts.com/dashboard to bypass shared VPS IP rate limits (HTTP 429) on the public Drops catalog fallback.",
+  "settings.watching.drops_api_key_save": "Save key",
 
   "settings.gw.title": "Giveaway Detection (IRC Chat) & Windows Notifications",
+  "settings.gw.title_linux": "Giveaway Detection (IRC Chat)",
   "settings.gw.enabled": "Enable giveaway detection (sliding window)",
   "settings.gw.auto_send": "Auto-send detected command (global — disabled by default)",
   "settings.gw.win_notifs": "Clickable native Windows notifications (opens twitch.tv/<channel>)",
@@ -335,17 +343,20 @@ export const en = {
   "settings.gw.jitter_min": "Min jitter (ms)",
   "settings.gw.jitter_max": "Max jitter (ms)",
   "settings.gw.sim_title": "Test detection & Windows notification",
+  "settings.gw.sim_title_linux": "Test giveaway detection",
   "settings.gw.sim_desc": "(injects {count} simulated unique users into the real detector, respects blacklist, without sending any real IRC message):",
   "settings.gw.sim_channel": "Channel",
   "settings.gw.sim_command": "Command e.g. !giveaway",
   "settings.gw.sim_busy": "Simulating...",
   "settings.gw.sim_btn": "Simulate detection + Notification",
+  "settings.gw.sim_btn_linux": "Simulate detection",
   "settings.gw.blacklist_title": "Ignored commands blacklist ({count})",
   "settings.gw.blacklist_placeholder": "Add e.g. !songrequest",
   "settings.gw.blacklist_add": "Add",
 
   "settings.json.title": "Configuration Import / Export",
   "settings.json.desc": "Export or import your full configuration (channels, priorities, giveaway settings & blacklist) as JSON. OAuth credentials stored in Windows Credential Manager are never included.",
+  "settings.json.desc_linux": "Export or import your full configuration (channels, priorities, giveaway settings & blacklist) as JSON. OAuth credentials stored in local session storage are never included.",
   "settings.json.export": "Export JSON",
   "settings.json.import": "Import JSON",
 
@@ -480,6 +491,7 @@ export const en = {
   "discord.section.title": "Discord Webhooks (Multi-Channel)",
   "discord.section.desc": "Route each alert type (Giveaways, Drops, Points, Watch Streaks, Raids, Lives, @mentions, System) to separate Discord channels with optional role pings and tag/source filters.",
   "discord.section.empty": "No Discord webhooks configured yet. Add one to receive rich real-time embeds even while minimized in the System Tray.",
+  "discord.section.empty_linux": "No Discord webhooks configured yet. Add one to receive rich real-time embeds in the background.",
   "discord.btn.add": "Add webhook",
   "discord.btn.test": "Test",
   "discord.btn.testing": "Testing…",

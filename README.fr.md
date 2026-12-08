@@ -174,7 +174,7 @@ Ces deux fonctionnalités sont **strictement désactivées par défaut** et n'ou
     ./twitch-viewer --set-web-password "MonMotDePasse"
     TWITCHVIEWER_WEB_PASSWORD="MonMotDePasse" ./twitch-viewer --headless --web-ui --web-host 0.0.0.0 --web-port 8787
     ```
-    > Au tout premier lancement `--headless`, le mot de passe aléatoire de 16 caractères est affiché une fois dans le terminal SSH et enregistré dans `~/.local/share/com.twitchviewer.app/config.json`. Vous pouvez le modifier à tout moment via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, ou directement dans **Paramètres → Interface Web distante (`--web-ui`)** depuis le navigateur ou l'app bureau (interface 100 % identique). La session Twitch est stockée avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` est accepté comme alias de `--web-host`.)
+    > Au tout premier lancement `--headless`, le mot de passe aléatoire de 16 caractères est affiché une fois dans le terminal SSH et enregistré dans `~/.local/share/com.twitchviewer.app/config.json`. Vous pouvez le modifier à tout moment via `--set-web-password`, `TWITCHVIEWER_WEB_PASSWORD`, ou directement dans **Paramètres → Interface Web distante (`--web-ui`)** depuis le navigateur ou l'app bureau (interface 100 % identique, avec masquage automatique des options exclusives Windows sur Linux). Si l'IP partagée de votre VPS rencontre un `HTTP 429` sur le catalogue public gratuit des Drops, vous pouvez ajouter une clé API gratuite `dropsalerts.com` dans **Paramètres → Architecture à 2 niveaux**. La session Twitch est stockée avec les permissions `0600` dans `~/.local/share/com.twitchviewer.app/session.json`. (`--web-bind` est accepté comme alias de `--web-host`.)
 
 ---
 

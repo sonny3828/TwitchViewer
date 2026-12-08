@@ -80,6 +80,7 @@ export interface WatchingConfig {
   auto_claim_moments: boolean;
   offline_points_refresh_secs: number;
   live_status_fallback_poll_secs: number;
+  drops_catalog_api_key?: string | null;
 }
 
 export type GiveawayConfidence =
@@ -514,4 +515,6 @@ export interface AppSnapshot {
   memory: MemoryMetrics;
   webview_reopen_count: number;
   radar_summary: RadarSummary;
+  platform?: string;
+  is_headless?: boolean;
 }

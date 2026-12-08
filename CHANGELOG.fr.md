@@ -11,6 +11,15 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Cooldown `HTTP 429`, cache disque & clé API `dropsalerts.com` optionnelle pour le catalogue Drops sur VPS** :
+  - Ajout d'un cooldown strict respectant `Retry-After` (ou 5 min par défaut) sur `fetch_public_drops_catalog` afin d'éviter toute boucle de requêtes `HTTP 429`, avec des logs bilingues EN/FR explicites au lieu de masquer le `429` derrière l'erreur `ViewerDropsDashboard`.
+  - Persistance sur disque du catalogue public des Drops dans `state_cache.json` (réhydraté au démarrage avec 12 h de grâce en cas de `HTTP 429`) afin que les redémarrages et auto-mises à jour sur VPS réutilisent le catalogue sans encombre.
+  - Ajout d'un champ optionnel **Clé API catalogue Drops (`dropsalerts.com`)** (`X-API-Key`) dans **Paramètres → Architecture à 2 niveaux** pour lever la limite d'IP partagée sur VPS (1 req/5 min → 1 req/min par clé), et suppression des en-têtes Web `Origin`/`Referer` sur le profil GraphQL Android (`gql.rs`).
+- **Interface Linux / Headless épurée sans options ni mentions Windows** :
+  - Exposition de la plateforme hôte backend (`platform` + `is_headless`) dans `AppSnapshot` pour que l'interface Web reflète toujours l'OS réel du serveur (même ouverte depuis un navigateur Windows).
+  - Masquage automatique sur Linux et en `--headless` des cases exclusives à Windows (*Lancer au démarrage de Windows*, *Démarrer minimisé dans le System Tray*, *Croix (X) vers le System Tray*, *Notifications Windows natives cliquables* dans Paramètres et Radar), et adaptation EN/FR des libellés Connexion / JSON / Discord / Simulateur sans mention du Coffre Windows ou du System Tray.
+
 ## [1.12.0] - 2026-12-08
 
 ### Ajouts

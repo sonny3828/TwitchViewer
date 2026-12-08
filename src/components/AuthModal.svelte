@@ -11,6 +11,9 @@
   }
 
   let { onClose }: Props = $props();
+  const isLinuxHost = $derived(
+    (appStore.snapshot?.platform ?? "windows") !== "windows",
+  );
 
   let tab = $state<"device" | "manual">("device");
   let deviceData = $state<DeviceCodeStart | null>(null);
@@ -161,7 +164,9 @@
 
     {#if tab === "device"}
       <div class="body">
-        <p class="desc">{t("auth.device.desc")}</p>
+        <p class="desc">
+          {isLinuxHost ? t("auth.device.desc_linux") : t("auth.device.desc")}
+        </p>
 
         {#if !deviceData}
           <details class="advanced">
@@ -209,7 +214,11 @@
           onkeydown={(e) => e.key === "Enter" && submitManualToken()}
         />
         <button class="primary" disabled={busy} onclick={submitManualToken}>
-          {busy ? t("auth.manual.btn_validating") : t("auth.manual.btn_submit")}
+          {busy
+            ? t("auth.manual.btn_validating")
+            : isLinuxHost
+              ? t("auth.manual.btn_submit_linux")
+              : t("auth.manual.btn_submit")}
         </button>
       </div>
     {/if}

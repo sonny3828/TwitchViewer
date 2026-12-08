@@ -30,6 +30,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.tab.device": "Device Code (Recommandé)",
   "auth.tab.manual": "Cookie auth-token / Token",
   "auth.device.desc": "Connexion officielle sur twitch.tv/activate — aucun mot de passe saisi ni stocké. Le token est chiffré dans le Gestionnaire d'identifiants Windows et compatible GQL (Points/Drops), Spade, Hermes et IRC.",
+  "auth.device.desc_linux": "Connexion officielle sur twitch.tv/activate — aucun mot de passe saisi ni stocké. Le token de session est stocké localement avec permissions restreintes (0600) et compatible GQL (Points/Drops), Spade, Hermes et IRC.",
   "auth.device.advanced": "Option avancée : utiliser un Client-ID personnalisé",
   "auth.device.custom_placeholder": "Laisser vide pour le Client-ID TV officiel Twitch",
   "auth.device.custom_hint": "Par défaut : Client-ID TV Twitch officiel compatible Device Flow + GQL + Drops + IRC.",
@@ -50,6 +51,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.manual.empty": "Colle ton cookie auth-token ou ton token OAuth avant de valider.",
   "auth.manual.btn_validating": "Validation sur Twitch...",
   "auth.manual.btn_submit": "Valider et enregistrer dans le Coffre Windows",
+  "auth.manual.btn_submit_linux": "Valider et enregistrer la session localement",
   "auth.manual.success": "Connecté avec succès en tant que {user} !",
 
   // Channels Tab
@@ -279,6 +281,7 @@ export const fr: Record<TranslationKey, string> = {
 
   // Settings Tab
   "settings.system.title": "Langue, Système & System Tray",
+  "settings.system.title_linux": "Langue & Système",
   "settings.language.label": "Langue / Language",
   "settings.language.auto": "Auto (Système)",
   "settings.language.en": "English",
@@ -314,8 +317,13 @@ export const fr: Record<TranslationKey, string> = {
   "settings.watching.auto_drops": "Auto-claim des Twitch Drops à 100 %",
   "settings.watching.auto_raids": "Participation automatique aux Raids",
   "settings.watching.auto_moments": "Réclamation automatique des Moments",
+  "settings.watching.drops_api_key_label": "Clé API catalogue Drops (optionnelle — dropsalerts.com)",
+  "settings.watching.drops_api_key_ph": "Laisser vide pour le quota IP gratuit (1 req / 5 min)",
+  "settings.watching.drops_api_key_hint": "Clé gratuite optionnelle sur dropsalerts.com/dashboard pour contourner la limite IP partagée (HTTP 429) sur VPS pour le catalogue public des Drops.",
+  "settings.watching.drops_api_key_save": "Enregistrer la clé",
 
   "settings.gw.title": "Détection Giveaways (Chat IRC) & Notifications Windows",
+  "settings.gw.title_linux": "Détection Giveaways (Chat IRC)",
   "settings.gw.enabled": "Activer la détection de giveaways (fenêtre glissante)",
   "settings.gw.auto_send": "Auto-envoyer la commande détectée (global — désactivé par défaut)",
   "settings.gw.win_notifs": "Notifications Windows natives cliquables (ouvre twitch.tv/<chaine>)",
@@ -337,17 +345,20 @@ export const fr: Record<TranslationKey, string> = {
   "settings.gw.jitter_min": "Jitter min (ms)",
   "settings.gw.jitter_max": "Jitter max (ms)",
   "settings.gw.sim_title": "Tester la détection & la notification Windows",
+  "settings.gw.sim_title_linux": "Tester la détection de giveaway",
   "settings.gw.sim_desc": "(injecte {count} utilisateurs uniques simulés dans le détecteur réel, respecte la blacklist, sans envoyer de message IRC) :",
   "settings.gw.sim_channel": "Chaîne",
   "settings.gw.sim_command": "Commande ex: !giveaway",
   "settings.gw.sim_busy": "Simulation...",
   "settings.gw.sim_btn": "Simuler détection + Notification",
+  "settings.gw.sim_btn_linux": "Simuler une détection",
   "settings.gw.blacklist_title": "Blacklist des commandes ignorées ({count})",
   "settings.gw.blacklist_placeholder": "Ajouter ex: !songrequest",
   "settings.gw.blacklist_add": "Ajouter",
 
   "settings.json.title": "Import / Export de la configuration",
   "settings.json.desc": "Exporte ou importe toute la configuration (chaînes, priorités, réglages giveaways & blacklist) au format JSON. Les identifiants OAuth stockés dans le Coffre Windows ne sont jamais inclus dans l'export.",
+  "settings.json.desc_linux": "Exporte ou importe toute la configuration (chaînes, priorités, réglages giveaways & blacklist) au format JSON. Les identifiants OAuth stockés dans la session locale ne sont jamais inclus dans l'export.",
   "settings.json.export": "Exporter en JSON",
   "settings.json.import": "Importer depuis JSON",
 
@@ -482,6 +493,7 @@ export const fr: Record<TranslationKey, string> = {
   "discord.section.title": "Webhooks Discord (Multi-salons)",
   "discord.section.desc": "Route chaque type d'alerte (Giveaways, Drops, Points, Watch Streaks, Raids, Lives, mentions @pseudo, Système) vers un ou plusieurs salons Discord avec pings de rôles et filtres par source/tag.",
   "discord.section.empty": "Aucun webhook Discord configuré. Ajoute-en un pour recevoir des embeds riches en temps réel même fenêtre fermée dans le System Tray.",
+  "discord.section.empty_linux": "Aucun webhook Discord configuré. Ajoute-en un pour recevoir des embeds riches en temps réel en arrière-plan.",
   "discord.btn.add": "Ajouter un webhook",
   "discord.btn.test": "Tester",
   "discord.btn.testing": "Test…",

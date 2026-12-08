@@ -287,6 +287,15 @@ pub struct DashboardFetchOutcome {
     pub diagnostic_trace: String,
 }
 
+/// Error details returned when the optional public Drops catalog fallback fails
+/// (including HTTP 429 `Retry-After` seconds so callers enforce a strict cooldown).
+#[derive(Debug, Clone)]
+pub struct PublicCatalogError {
+    pub status: Option<u16>,
+    pub retry_after_secs: Option<u64>,
+    pub message: String,
+}
+
 /// A verified live Twitch channel candidate eligible for a Drops campaign Auto-Farm slot.
 #[derive(Debug, Clone)]
 pub struct DropsLiveCandidate {
@@ -1379,26 +1388,53 @@ impl TwitchGqlClient {
     /// Client-ID (e.g. Smart TV Device Code Flow returning `dropCampaigns: null` or Web returning
     /// `IntegrityCheckFailed`). Zero Twitch tokens or cookies are ever sent to this endpoint;
     /// Twitch remains 100% authoritative for Inventory progress, watch heartbeats, and claims.
+    /// Detailed failure metadata from the cookie-less public Drops catalog fallback
+    /// (exposes HTTP status & `Retry-After` so callers enforce a strict cooldown on `HTTP 429`).
     pub async fn fetch_public_drops_catalog(
         &self,
-    ) -> AppResult<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>)> {
-        let resp = self
+        api_key: Option<&str>,
+    ) -> Result<(Vec<ActiveDropCampaign>, Vec<DropProgressItem>), PublicCatalogError> {
+        let mut req = self
             .http
             .get(PUBLIC_DROPS_CATALOG_URL)
             .header("Accept", "application/json")
-            .header("User-Agent", "TwitchViewer-DropsCatalog/1.9")
-            .send()
-            .await?;
+            .header("User-Agent", "TwitchViewer-DropsCatalog/1.12");
 
-        if !resp.status().is_success() {
-            return Err(AppError::Twitch(format!(
-                "Public Drops catalog returned HTTP {}",
-                resp.status()
-            )));
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            req = req.header("X-API-Key", key);
         }
 
-        let payload = resp.json::<Value>().await?;
-        parse_public_drops_catalog(&payload, Utc::now())
+        let resp = req.send().await.map_err(|err| PublicCatalogError {
+            status: None,
+            retry_after_secs: None,
+            message: err.to_string(),
+        })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let retry_after_secs = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&s| s > 0);
+            return Err(PublicCatalogError {
+                status: Some(status),
+                retry_after_secs,
+                message: format!("HTTP {status}"),
+            });
+        }
+
+        let payload = resp.json::<Value>().await.map_err(|err| PublicCatalogError {
+            status: None,
+            retry_after_secs: None,
+            message: err.to_string(),
+        })?;
+        parse_public_drops_catalog(&payload, Utc::now()).map_err(|err| PublicCatalogError {
+            status: None,
+            retry_after_secs: None,
+            message: err.to_string(),
+        })
     }
 
     /// Fetches detailed campaign metadata (`timeBasedDrops`, `allow.channels`, `game`,
@@ -3169,16 +3205,12 @@ impl TwitchGqlClient {
     ) -> AppResult<(Value, String)> {
         let max_attempts = 4u32;
         let mut last_err: Option<AppError> = None;
-        let (effective_cid, user_agent, origin_url) = match profile {
-            GqlClientProfile::Android => (
-                CLIENT_ID_ANDROID,
-                ANDROID_USER_AGENT,
-                "https://www.twitch.tv",
-            ),
+        let (effective_cid, user_agent, origin_url): (&str, &str, Option<&str>) = match profile {
+            GqlClientProfile::Android => (CLIENT_ID_ANDROID, ANDROID_USER_AGENT, None),
             GqlClientProfile::Web => (
                 CLIENT_ID_WEB,
                 DEFAULT_USER_AGENT,
-                "https://www.twitch.tv",
+                Some("https://www.twitch.tv"),
             ),
             GqlClientProfile::Session => {
                 let cid = if session.client_id.trim().is_empty() {
@@ -3187,9 +3219,11 @@ impl TwitchGqlClient {
                     session.client_id.trim()
                 };
                 let origin = if cid == CLIENT_ID_DEVICE_TV {
-                    "https://android.tv.twitch.tv"
+                    Some("https://android.tv.twitch.tv")
+                } else if cid == CLIENT_ID_ANDROID {
+                    None
                 } else {
-                    "https://www.twitch.tv"
+                    Some("https://www.twitch.tv")
                 };
                 (cid, DEFAULT_USER_AGENT, origin)
             }
@@ -3198,7 +3232,7 @@ impl TwitchGqlClient {
         let mut retried_empty_data = false;
 
         for attempt in 0..max_attempts {
-            let req = self
+            let mut req = self
                 .http
                 .post(GQL_URL)
                 .header("Accept", "*/*")
@@ -3209,9 +3243,11 @@ impl TwitchGqlClient {
                 .header("Client-Id", effective_cid)
                 .header("Authorization", format!("OAuth {}", session.access_token))
                 .header("Client-Session-Id", &self.client_session_id)
-                .header("X-Device-Id", &self.device_id)
-                .header("Origin", origin_url)
-                .header("Referer", origin_url);
+                .header("X-Device-Id", &self.device_id);
+
+            if let Some(origin) = origin_url {
+                req = req.header("Origin", origin).header("Referer", origin);
+            }
 
             let resp = req.json(body).send().await;
 

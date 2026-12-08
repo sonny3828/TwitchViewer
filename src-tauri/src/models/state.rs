@@ -32,6 +32,13 @@ pub struct StateCache {
     pub schema_version: u32,
     pub channels: HashMap<String, CachedChannelState>,
     pub claimed_drops_history: Vec<ClaimedDropRecord>,
+    /// Disk-persisted public Drops catalog fallback so restarts on VPS never hit HTTP 429 immediately.
+    #[serde(default)]
+    pub cached_public_drops_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub cached_public_drops_campaigns: Vec<ActiveDropCampaign>,
+    #[serde(default)]
+    pub cached_public_drops_items: Vec<DropProgressItem>,
 }
 
 impl Default for StateCache {
@@ -40,6 +47,9 @@ impl Default for StateCache {
             schema_version: CURRENT_SCHEMA_VERSION,
             channels: HashMap::new(),
             claimed_drops_history: Vec::new(),
+            cached_public_drops_at: None,
+            cached_public_drops_campaigns: Vec::new(),
+            cached_public_drops_items: Vec::new(),
         }
     }
 }
@@ -316,6 +326,10 @@ pub struct AppSnapshot {
     pub memory: MemoryMetrics,
     pub webview_reopen_count: u64,
     pub radar_summary: RadarSummary,
+    /// Host operating system reported by the Rust backend (`"windows"`, `"linux"`, `"macos"`).
+    pub platform: String,
+    /// True when running in `--headless` CLI/server mode without a desktop GUI.
+    pub is_headless: bool,
 }
 
 pub struct AppState {
@@ -337,8 +351,10 @@ pub struct AppState {
     /// Cached `DropCampaignDetails` fetched for all active Twitch campaigns (10-minute TTL).
     pub cached_campaign_details: RwLock<(Option<Instant>, Vec<ActiveDropCampaign>, Vec<DropProgressItem>)>,
     /// Cached public Drops catalog fallback (`https://twitch-drops-api.sunkwi.com/v2/drops`,
-    /// 6–10 min TTL to stay well under the free 5-min rate limit).
+    /// 6–10 min TTL to stay well under the free 5-min rate limit, also persisted in `state_cache.json`).
     pub cached_public_catalog: RwLock<(Option<Instant>, Vec<ActiveDropCampaign>, Vec<DropProgressItem>)>,
+    /// Strict backoff deadline after a `429 Too Many Requests` or error from the public Drops catalog.
+    pub public_catalog_backoff_until: RwLock<Option<Instant>>,
     /// Prevents concurrent Auto-Farm channel rotation lookups from racing each other.
     pub auto_farm_rotate_guard: Mutex<()>,
     pub warned_unlinked_campaigns: RwLock<HashSet<String>>,
@@ -438,6 +454,29 @@ impl AppState {
             spade.client_session_id().to_string(),
         );
 
+        // Hydrate in-memory public Drops catalog cache from disk if saved recently (< 12h),
+        // preventing unnecessary HTTP 429 bursts right after restarts or in-app self-updates.
+        let hydrated_public_catalog = if !cache.cached_public_drops_campaigns.is_empty() {
+            let age_secs = cache
+                .cached_public_drops_at
+                .map(|ts| (Utc::now() - ts).num_seconds().max(0) as u64)
+                .unwrap_or(u64::MAX);
+            if age_secs < 12 * 3600 {
+                let approx_instant = Instant::now()
+                    .checked_sub(Duration::from_secs(age_secs))
+                    .unwrap_or_else(Instant::now);
+                (
+                    Some(approx_instant),
+                    cache.cached_public_drops_campaigns.clone(),
+                    cache.cached_public_drops_items.clone(),
+                )
+            } else {
+                (None, Vec::new(), Vec::new())
+            }
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
+
         let (web_events_tx, _) = broadcast::channel(256);
 
         Self {
@@ -456,7 +495,8 @@ impl AppState {
             selected_drops_channel: RwLock::new(None),
             auto_farm: RwLock::new(DropsAutoFarmState::default()),
             cached_campaign_details: RwLock::new((None, Vec::new(), Vec::new())),
-            cached_public_catalog: RwLock::new((None, Vec::new(), Vec::new())),
+            cached_public_catalog: RwLock::new(hydrated_public_catalog),
+            public_catalog_backoff_until: RwLock::new(None),
             auto_farm_rotate_guard: Mutex::new(()),
             warned_unlinked_campaigns: RwLock::new(HashSet::new()),
             warned_no_drops_channels: RwLock::new(HashSet::new()),

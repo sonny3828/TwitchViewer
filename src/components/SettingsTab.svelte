@@ -4,6 +4,7 @@
   import {
     bridgeCopyText,
     bridgeDownloadTextFile,
+    bridgeOpenUrl,
     bridgePickTextFile,
     isTauri,
   } from "../lib/bridge";
@@ -24,6 +25,21 @@
   import type { TranslationKey } from "../i18n/en";
 
   const snapshot = $derived(appStore.snapshot);
+  const isLinuxHost = $derived((snapshot?.platform ?? "windows") !== "windows");
+  const isWindowsDesktop = $derived(
+    (snapshot?.platform ?? "windows") === "windows" && !snapshot?.is_headless,
+  );
+
+  let dropsApiKeyDraft = $state("");
+  let dropsApiKeyDirty = $state(false);
+  let dropsApiKeyShow = $state(false);
+
+  $effect(() => {
+    const savedKey = snapshot?.config.watching.drops_catalog_api_key ?? "";
+    if (!dropsApiKeyDirty) {
+      dropsApiKeyDraft = savedKey;
+    }
+  });
 
   let newBlacklistItem = $state("");
   let newPriorityKw = $state("");
@@ -305,6 +321,16 @@
     }
   }
 
+  async function saveDropsCatalogApiKey() {
+    if (!snapshot) return;
+    const trimmed = dropsApiKeyDraft.trim();
+    await patchWatching({
+      drops_catalog_api_key: trimmed ? trimmed : null,
+    });
+    dropsApiKeyDirty = false;
+    await appStore.refresh();
+  }
+
   async function patchGiveaways(patch: Partial<GiveawayConfig>) {
     if (!snapshot) return;
     try {
@@ -452,7 +478,11 @@
   <section class="settings-tab">
     <!-- 1. Language, System & Tray -->
     <div class="card">
-      <h2>{t("settings.system.title")}</h2>
+      <h2>
+        {isWindowsDesktop
+          ? t("settings.system.title")
+          : t("settings.system.title_linux")}
+      </h2>
 
       <div class="field-row lang-row">
         <label>
@@ -469,32 +499,37 @@
         </label>
       </div>
 
-      <label class="toggle">
-        <input
-          type="checkbox"
-          checked={snapshot.config.system.autostart}
-          onchange={(e) => patchSystem({ autostart: e.currentTarget.checked })}
-        />
-        <span>{t("settings.system.autostart")}</span>
-      </label>
-      <label class="toggle">
-        <input
-          type="checkbox"
-          checked={snapshot.config.system.start_minimized_to_tray}
-          onchange={(e) =>
-            patchSystem({ start_minimized_to_tray: e.currentTarget.checked })}
-        />
-        <span>{t("settings.system.start_min")}</span>
-      </label>
-      <label class="toggle">
-        <input
-          type="checkbox"
-          checked={snapshot.config.system.close_to_tray}
-          onchange={(e) =>
-            patchSystem({ close_to_tray: e.currentTarget.checked })}
-        />
-        <span>{t("settings.system.close_tray")}</span>
-      </label>
+      {#if isWindowsDesktop}
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={snapshot.config.system.autostart}
+            onchange={(e) =>
+              patchSystem({ autostart: e.currentTarget.checked })}
+          />
+          <span>{t("settings.system.autostart")}</span>
+        </label>
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={snapshot.config.system.start_minimized_to_tray}
+            onchange={(e) =>
+              patchSystem({
+                start_minimized_to_tray: e.currentTarget.checked,
+              })}
+          />
+          <span>{t("settings.system.start_min")}</span>
+        </label>
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={snapshot.config.system.close_to_tray}
+            onchange={(e) =>
+              patchSystem({ close_to_tray: e.currentTarget.checked })}
+          />
+          <span>{t("settings.system.close_tray")}</span>
+        </label>
+      {/if}
 
       <div class="debug-toggle-block">
         <label class="toggle">
@@ -678,11 +713,58 @@
           <span>{t("settings.watching.auto_moments")}</span>
         </label>
       </div>
+
+      <div class="debug-toggle-block">
+        <div class="field-row">
+          <label>
+            <span>{t("settings.watching.drops_api_key_label")}</span>
+            <div class="secret-row">
+              <input
+                type={dropsApiKeyShow ? "text" : "password"}
+                placeholder={t("settings.watching.drops_api_key_ph")}
+                value={dropsApiKeyDraft}
+                oninput={(e) => {
+                  dropsApiKeyDraft = e.currentTarget.value;
+                  dropsApiKeyDirty = true;
+                }}
+              />
+              <button
+                type="button"
+                class="small"
+                onclick={() => (dropsApiKeyShow = !dropsApiKeyShow)}
+              >
+                {dropsApiKeyShow
+                  ? t("settings.webui.btn_hide")
+                  : t("settings.webui.btn_show")}
+              </button>
+              <button
+                type="button"
+                class="primary small"
+                onclick={saveDropsCatalogApiKey}
+              >
+                {t("settings.watching.drops_api_key_save")}
+              </button>
+              <button
+                type="button"
+                class="small"
+                onclick={() => bridgeOpenUrl("https://dropsalerts.com/dashboard")}
+              >
+                dropsalerts.com ↗
+              </button>
+            </div>
+          </label>
+        </div>
+        <p class="sub debug-desc">{t("settings.watching.drops_api_key_hint")}</p>
+      </div>
     </div>
 
-    <!-- 3. Giveaways & Windows Notifications -->
+    <!-- 3. Giveaways & Notifications -->
     <div class="card">
-      <h2>{t("settings.gw.title")}</h2>
+      <h2>
+        {isWindowsDesktop
+          ? t("settings.gw.title")
+          : t("settings.gw.title_linux")}
+      </h2>
 
       <div class="toggle-grid">
         <label class="toggle">
@@ -705,17 +787,19 @@
           <span>{t("settings.gw.auto_send")}</span>
         </label>
 
-        <label class="toggle">
-          <input
-            type="checkbox"
-            checked={snapshot.config.giveaways.windows_notifications}
-            onchange={(e) =>
-              patchGiveaways({
-                windows_notifications: e.currentTarget.checked,
-              })}
-          />
-          <span>{t("settings.gw.win_notifs")}</span>
-        </label>
+        {#if isWindowsDesktop}
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={snapshot.config.giveaways.windows_notifications}
+              onchange={(e) =>
+                patchGiveaways({
+                  windows_notifications: e.currentTarget.checked,
+                })}
+            />
+            <span>{t("settings.gw.win_notifs")}</span>
+          </label>
+        {/if}
 
         <label class="toggle">
           <input
@@ -882,7 +966,11 @@
 
       <div class="sim-box">
         <span class="sub">
-          <strong>{t("settings.gw.sim_title")}</strong>
+          <strong>
+            {isWindowsDesktop
+              ? t("settings.gw.sim_title")
+              : t("settings.gw.sim_title_linux")}
+          </strong>
           {t("settings.gw.sim_desc", {
             count: snapshot.config.giveaways.min_unique_users,
           })}
@@ -903,7 +991,11 @@
             disabled={simulating}
             onclick={runGiveawaySimulation}
           >
-            {simulating ? t("settings.gw.sim_busy") : t("settings.gw.sim_btn")}
+            {simulating
+              ? t("settings.gw.sim_busy")
+              : isWindowsDesktop
+                ? t("settings.gw.sim_btn")
+                : t("settings.gw.sim_btn_linux")}
           </button>
         </div>
       </div>
@@ -1365,7 +1457,11 @@
       </div>
 
       {#if snapshot.config.discord_webhooks.length === 0}
-        <p class="sub">{t("discord.section.empty")}</p>
+        <p class="sub">
+          {isWindowsDesktop
+            ? t("discord.section.empty")
+            : t("discord.section.empty_linux")}
+        </p>
       {:else}
         <div class="webhook-list">
           {#each snapshot.config.discord_webhooks as wh (wh.id)}
@@ -1515,7 +1611,9 @@
     <!-- 6. JSON Configuration -->
     <div class="card">
       <h2>{t("settings.json.title")}</h2>
-      <p class="sub">{t("settings.json.desc")}</p>
+      <p class="sub">
+        {isLinuxHost ? t("settings.json.desc_linux") : t("settings.json.desc")}
+      </p>
       <div class="btn-row">
         <button class="primary" onclick={exportConfig}>{t("settings.json.export")}</button>
         <button onclick={importConfig}>{t("settings.json.import")}</button>

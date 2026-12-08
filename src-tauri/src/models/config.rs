@@ -198,6 +198,10 @@ pub struct WatchingConfig {
     pub auto_claim_moments: bool,
     pub offline_points_refresh_secs: u64,
     pub live_status_fallback_poll_secs: u64,
+    /// Optional free `X-API-Key` from `dropsalerts.com` for the public Drops catalog fallback
+    /// (lifts the shared 1 req/5 min IP rate limit to 1 req/min per key — helpful on shared VPS IPs).
+    #[serde(default)]
+    pub drops_catalog_api_key: Option<String>,
 }
 
 impl Default for WatchingConfig {
@@ -218,6 +222,7 @@ impl Default for WatchingConfig {
             auto_claim_moments: false,
             offline_points_refresh_secs: 600,
             live_status_fallback_poll_secs: 120,
+            drops_catalog_api_key: None,
         }
     }
 }

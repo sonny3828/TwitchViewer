@@ -565,13 +565,26 @@ pub async fn select_drops_focus_channel(
 
 pub(crate) async fn update_watching_config_core(
     ctx: &RuntimeContext,
-    watching: WatchingConfig,
+    mut watching: WatchingConfig,
 ) -> AppResult<WatchingConfig> {
     let state = ctx.state();
-    let mut cfg = state.config.write().await;
-    cfg.watching = watching.clone();
-    state.storage.save_config(&cfg)?;
-    drop(cfg);
+    watching.drops_catalog_api_key = watching
+        .drops_catalog_api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+
+    let api_key_changed = {
+        let mut cfg = state.config.write().await;
+        let changed = cfg.watching.drops_catalog_api_key != watching.drops_catalog_api_key;
+        cfg.watching = watching.clone();
+        state.storage.save_config(&cfg)?;
+        changed
+    };
+
+    if api_key_changed {
+        // Clear any previous 429 cooldown immediately when the user adds/changes their Drops Catalog API key.
+        *state.public_catalog_backoff_until.write().await = None;
+    }
 
     crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(watching)

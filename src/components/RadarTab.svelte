@@ -14,6 +14,10 @@
   type SubTab = "alerts" | "categories" | "lists";
 
   const radar = $derived(appStore.radar);
+  const isWindowsDesktop = $derived(
+    (appStore.snapshot?.platform ?? "windows") === "windows" &&
+      !appStore.snapshot?.is_headless,
+  );
 
   let subTab = $state<SubTab>("alerts");
   let showSettings = $state(false);
@@ -469,10 +473,12 @@
         />
       </label>
 
-      <label class="toggle">
-        <input type="checkbox" bind:checked={winNotifsInput} />
-        <span>{t("radar.settings.win_notifs")}</span>
-      </label>
+      {#if isWindowsDesktop}
+        <label class="toggle">
+          <input type="checkbox" bind:checked={winNotifsInput} />
+          <span>{t("radar.settings.win_notifs")}</span>
+        </label>
+      {/if}
 
       <div class="drawer-actions">
         <button class="small" onclick={() => (showSettings = false)}>

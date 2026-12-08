@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Drops Catalog `HTTP 429` Cooldown, Disk Cache & Optional `dropsalerts.com` API Key on VPS**:
+  - Added strict `Retry-After` / 5-minute backoff cooldown (`public_catalog_backoff_until`) on `fetch_public_drops_catalog` so `HTTP 429` responses never loop back-to-back requests, and surfaced clear bilingual EN/FR rate-limit logs instead of masking them behind `ViewerDropsDashboard`.
+  - Persisted the public Drops catalog fallback in `state_cache.json` (hydrated on boot with up to 12 hours of stale grace during `HTTP 429` windows) so restarts and self-updates on VPS reuse the catalog seamlessly.
+  - Added an optional **Drops catalog API key (`dropsalerts.com`)** field (`X-API-Key`) under **Settings → 2-Tier Architecture** to lift shared VPS IP limits (1 req/5 min → 1 req/min per key), and stopped sending Web `Origin`/`Referer` headers on the Android GraphQL profile (`gql.rs`).
+- **Clean Linux / Headless UI Without Windows-Only Options or Labels**:
+  - Exposed backend host `platform` (`windows` / `linux` / `macos`) and `is_headless` in `AppSnapshot` so browsers connecting to a Linux VPS accurately reflect the server OS.
+  - Automatically hid Windows-only checkboxes on Linux and `--headless` (*Launch on Windows startup*, *Start minimized in System Tray*, *Closing (X) to System Tray*, *Clickable Windows notifications* in Settings & Giveaways Radar) and updated Auth / JSON / Discord / Simulator labels to remove Windows Credential Manager / System Tray references on Linux (EN/FR).
+
 ## [1.12.0] - 2026-12-08
 
 ### Added

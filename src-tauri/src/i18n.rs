@@ -857,6 +857,34 @@ pub fn log_drops_public_catalog_fallback(
     }
 }
 
+pub fn log_drops_public_catalog_rate_limited(
+    lang: Lang,
+    wait_secs: u64,
+    has_api_key: bool,
+) -> String {
+    match (lang, has_api_key) {
+        (Lang::En, false) => format!(
+            "[Drops Catalog] Public catalog rate-limited (HTTP 429 — 1 req/5 min per IP). Next retry in {wait_secs}s. Tip: add a free dropsalerts.com API key in Settings -> 2-Tier Architecture to lift shared VPS IP limits."
+        ),
+        (Lang::En, true) => format!(
+            "[Drops Catalog] Public catalog rate-limited (HTTP 429). Next retry automatically in {wait_secs}s."
+        ),
+        (Lang::Fr, false) => format!(
+            "[Drops Catalogue] Catalogue public limité (HTTP 429 — 1 req/5 min par IP). Prochaine tentative dans {wait_secs} s. Astuce : ajoutez une clé API gratuite dropsalerts.com dans Paramètres → Architecture à 2 niveaux pour lever la limite sur IP VPS partagée."
+        ),
+        (Lang::Fr, true) => format!(
+            "[Drops Catalogue] Catalogue public limité (HTTP 429). Prochaine tentative automatique dans {wait_secs} s."
+        ),
+    }
+}
+
+pub fn log_drops_public_catalog_error(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::En => format!("[Drops Catalog] Public catalog fallback unavailable: {err}"),
+        Lang::Fr => format!("[Drops Catalogue] Catalogue public indisponible : {err}"),
+    }
+}
+
 pub fn log_drop_progress_unknown_reload(lang: Lang, drop_id: &str, current: u32, required: u32) -> String {
     match lang {
         Lang::En => format!(

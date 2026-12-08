@@ -64,6 +64,8 @@ pub(crate) async fn get_full_snapshot_core(ctx: &RuntimeContext) -> AppResult<Ap
         memory,
         webview_reopen_count,
         radar_summary,
+        platform: std::env::consts::OS.to_string(),
+        is_headless: matches!(ctx, RuntimeContext::Headless(_)),
     })
 }
 

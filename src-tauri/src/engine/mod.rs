@@ -537,20 +537,50 @@ pub async fn refresh_drops_and_autoclaim_with_force(
 
     // Fallback to the cookie-less, token-free public Drops catalog when Twitch restricts
     // `ViewerDropsDashboard` on the active OAuth Client-ID (e.g. Smart TV Device Code Flow
-    // returning `dropCampaigns: null` or `IntegrityCheckFailed`).
-    // Cached for 6-10 minutes to strictly stay below the free API's 5-minute IP rate limit.
+    // returning `dropCampaigns: null` or Web returning `IntegrityCheckFailed` on VPS IPs).
+    // Persisted in `state_cache.json` and guarded by a strict 429 cooldown so restarts/refreshes
+    // never hammer the free 5-minute IP rate limit.
     let mut used_public_catalog = false;
     if dashboard_campaigns.is_empty() {
-        let fresh_ttl = if force {
+        let catalog_api_key = state
+            .config
+            .read()
+            .await
+            .watching
+            .drops_catalog_api_key
+            .clone()
+            .filter(|k| !k.trim().is_empty());
+        let has_api_key = catalog_api_key.is_some();
+
+        let fresh_ttl = if has_api_key {
+            if force {
+                Duration::from_secs(90)
+            } else {
+                Duration::from_secs(300)
+            }
+        } else if force {
             Duration::from_secs(360)
         } else {
             Duration::from_secs(600)
         };
+
         let cached_opt = {
             let guard = state.cached_public_catalog.read().await;
             guard.0.and_then(|ts| {
                 if !guard.1.is_empty() && ts.elapsed() < fresh_ttl {
                     Some((guard.1.clone(), guard.2.clone()))
+                } else {
+                    None
+                }
+            })
+        };
+
+        let backoff_remaining_secs = {
+            let guard = state.public_catalog_backoff_until.read().await;
+            guard.and_then(|until| {
+                let now = Instant::now();
+                if until > now {
+                    Some((until - now).as_secs().max(1))
                 } else {
                     None
                 }
@@ -574,14 +604,59 @@ pub async fn refresh_drops_and_autoclaim_with_force(
             dashboard_campaigns = cat_camps;
             dashboard_drops = cat_drops;
             used_public_catalog = true;
+        } else if let Some(wait_secs) = backoff_remaining_secs {
+            // Respect active HTTP 429 cooldown: reuse stale cache (up to 12h) or wait silently
+            let stale_grace = {
+                let guard = state.cached_public_catalog.read().await;
+                guard.0.and_then(|ts| {
+                    if !guard.1.is_empty() && ts.elapsed() < Duration::from_secs(12 * 3600) {
+                        Some((guard.1.clone(), guard.2.clone()))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some((cat_camps, cat_drops)) = stale_grace {
+                dashboard_campaigns = cat_camps;
+                dashboard_drops = cat_drops;
+                used_public_catalog = true;
+            } else if force {
+                error_logs.push(LogEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: Utc::now(),
+                    category: LogCategory::Drops,
+                    channel_login: None,
+                    message: i18n::log_drops_public_catalog_rate_limited(
+                        lang,
+                        wait_secs,
+                        has_api_key,
+                    ),
+                    giveaway_command: None,
+                    giveaway_auto_sent: None,
+                    is_debug: false,
+                });
+            }
         } else {
-            match state.gql.fetch_public_drops_catalog().await {
+            match state
+                .gql
+                .fetch_public_drops_catalog(catalog_api_key.as_deref())
+                .await
+            {
                 Ok((cat_camps, cat_drops)) if !cat_camps.is_empty() => {
+                    *state.public_catalog_backoff_until.write().await = None;
                     *state.cached_public_catalog.write().await = (
                         Some(Instant::now()),
                         cat_camps.clone(),
                         cat_drops.clone(),
                     );
+                    // Persist to state_cache.json so restarts/updates reuse the catalog cleanly
+                    {
+                        let mut cache = state.cache.write().await;
+                        cache.cached_public_drops_at = Some(Utc::now());
+                        cache.cached_public_drops_campaigns = cat_camps.clone();
+                        cache.cached_public_drops_items = cat_drops.clone();
+                        let _ = state.storage.save_state_cache(&cache);
+                    }
                     state.warned_empty_dashboard.store(false, Ordering::Relaxed);
                     if state.is_debug_mode() {
                         error_logs.push(LogEntry {
@@ -603,39 +678,10 @@ pub async fn refresh_drops_and_autoclaim_with_force(
                     dashboard_drops = cat_drops;
                     used_public_catalog = true;
                 }
-                Ok(_) | Err(_) => {
-                    // If the free API temporarily rate-limits (HTTP 429) or fails, gracefully reuse
-                    // any cached snapshot younger than 60 minutes before surfacing an error.
-                    let stale_grace = {
-                        let guard = state.cached_public_catalog.read().await;
-                        guard.0.and_then(|ts| {
-                            if !guard.1.is_empty() && ts.elapsed() < Duration::from_secs(3600) {
-                                Some((guard.1.clone(), guard.2.clone()))
-                            } else {
-                                None
-                            }
-                        })
-                    };
-                    if let Some((cat_camps, cat_drops)) = stale_grace {
-                        dashboard_campaigns = cat_camps;
-                        dashboard_drops = cat_drops;
-                        used_public_catalog = true;
-                    } else if let Some(ref err_msg) = dashboard_gql_err {
-                        error_logs.push(LogEntry {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            timestamp: Utc::now(),
-                            category: LogCategory::Error,
-                            channel_login: None,
-                            message: i18n::log_drops_gql_error(
-                                lang,
-                                "ViewerDropsDashboard",
-                                err_msg,
-                            ),
-                            giveaway_command: None,
-                            giveaway_auto_sent: None,
-                            is_debug: false,
-                        });
-                    } else if let Some(ref trace) = dashboard_empty_trace {
+                Ok(_) => {
+                    *state.public_catalog_backoff_until.write().await =
+                        Some(Instant::now() + Duration::from_secs(180));
+                    if let Some(ref trace) = dashboard_empty_trace {
                         let already_warned = state
                             .warned_empty_dashboard
                             .swap(true, Ordering::Relaxed);
@@ -654,6 +700,85 @@ pub async fn refresh_drops_and_autoclaim_with_force(
                                 giveaway_auto_sent: None,
                                 is_debug: false,
                             });
+                        }
+                    }
+                }
+                Err(cat_err) => {
+                    let is_rate_limited = cat_err.status == Some(429);
+                    let cooldown_secs = cat_err.retry_after_secs.unwrap_or_else(|| {
+                        if is_rate_limited {
+                            if has_api_key {
+                                65
+                            } else {
+                                315
+                            }
+                        } else {
+                            120
+                        }
+                    });
+                    *state.public_catalog_backoff_until.write().await =
+                        Some(Instant::now() + Duration::from_secs(cooldown_secs));
+
+                    // If the API temporarily rate-limits (HTTP 429) or fails, gracefully reuse
+                    // any cached snapshot younger than 12 hours before surfacing a message.
+                    let stale_grace = {
+                        let guard = state.cached_public_catalog.read().await;
+                        guard.0.and_then(|ts| {
+                            if !guard.1.is_empty() && ts.elapsed() < Duration::from_secs(12 * 3600)
+                            {
+                                Some((guard.1.clone(), guard.2.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some((cat_camps, cat_drops)) = stale_grace {
+                        dashboard_campaigns = cat_camps;
+                        dashboard_drops = cat_drops;
+                        used_public_catalog = true;
+                    } else if is_rate_limited {
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Drops,
+                            channel_login: None,
+                            message: i18n::log_drops_public_catalog_rate_limited(
+                                lang,
+                                cooldown_secs,
+                                has_api_key,
+                            ),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: false,
+                        });
+                    } else {
+                        error_logs.push(LogEntry {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            timestamp: Utc::now(),
+                            category: LogCategory::Error,
+                            channel_login: None,
+                            message: i18n::log_drops_public_catalog_error(lang, &cat_err.message),
+                            giveaway_command: None,
+                            giveaway_auto_sent: None,
+                            is_debug: false,
+                        });
+                        if state.is_debug_mode() {
+                            if let Some(ref err_msg) = dashboard_gql_err {
+                                error_logs.push(LogEntry {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    timestamp: Utc::now(),
+                                    category: LogCategory::Error,
+                                    channel_login: None,
+                                    message: i18n::log_drops_gql_error(
+                                        lang,
+                                        "ViewerDropsDashboard",
+                                        err_msg,
+                                    ),
+                                    giveaway_command: None,
+                                    giveaway_auto_sent: None,
+                                    is_debug: true,
+                                });
+                            }
                         }
                     }
                 }

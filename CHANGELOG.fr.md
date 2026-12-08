@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-08
+
 ### Corrections
 - **Découverte globale des chaînes live sur tout Twitch pour l'Auto-Farm Drops (`systemFilters: [DROPS_ENABLED]`) & affichage du Slot 1 temporaire** :
   - Correction d'une erreur de typage GraphQL (`$tags: [ID!]` au lieu de `[String!]`) dans `fetch_live_channels_for_drops_campaign` qui faisait échouer la recherche des lives sur tout Twitch et bloquait l'Auto-Farm en *En attente d'un live*.
@@ -229,7 +231,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...v1.9.0

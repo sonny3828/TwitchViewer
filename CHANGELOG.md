@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-08
+
 ### Fixed
 - **Drops Auto-Farm Global Twitch Channel Discovery (`systemFilters: [DROPS_ENABLED]`) & Temporary Slot 1 Visibility**:
   - Fixed a GraphQL variable type mismatch (`$tags: [ID!]` instead of `[String!]`) in `fetch_live_channels_for_drops_campaign` that caused open-category Drops Auto-Farm lookups across Twitch to return 0 live channels and remain stuck on *Waiting for live*.
@@ -229,7 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.8.0...v1.9.0

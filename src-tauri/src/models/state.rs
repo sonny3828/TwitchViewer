@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Mutex, Notify, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify, RwLock};
 
 use super::config::{AppConfig, RadarConfig, CURRENT_SCHEMA_VERSION};
 use crate::discord_webhook::DiscordDispatchEvent;
@@ -268,6 +268,12 @@ pub struct RadarSnapshot {
     pub last_category_scan_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WebUiEvent {
+    pub event: String,
+    pub payload: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DropsAutoFarmState {
     pub campaign_id: Option<String>,
@@ -390,6 +396,7 @@ pub struct AppState {
     pub discord_tx: RwLock<Option<mpsc::Sender<DiscordDispatchEvent>>>,
     pub cli_options: CliOptions,
     pub web_ui_server: RwLock<Option<WebUiServerHandle>>,
+    pub web_events_tx: broadcast::Sender<WebUiEvent>,
     pub engine_notify: Arc<Notify>,
 }
 
@@ -430,6 +437,8 @@ impl AppState {
             spade.device_id().to_string(),
             spade.client_session_id().to_string(),
         );
+
+        let (web_events_tx, _) = broadcast::channel(256);
 
         Self {
             storage: Arc::new(storage),
@@ -492,6 +501,7 @@ impl AppState {
             discord_tx: RwLock::new(None),
             cli_options: CliOptions::default(),
             web_ui_server: RwLock::new(None),
+            web_events_tx,
             engine_notify: Arc::new(Notify::new()),
         }
     }
@@ -499,6 +509,20 @@ impl AppState {
     pub fn with_cli_options(mut self, cli_options: CliOptions) -> Self {
         self.cli_options = cli_options;
         self
+    }
+
+    /// Broadcasts a real-time event to any connected `--web-ui` SSE clients.
+    /// Zero allocation/serialization cost when no web browser is connected.
+    pub fn broadcast_web_event<S: Serialize>(&self, event: &str, payload: &S) {
+        if self.web_events_tx.receiver_count() == 0 {
+            return;
+        }
+        if let Ok(val) = serde_json::to_value(payload) {
+            let _ = self.web_events_tx.send(WebUiEvent {
+                event: event.to_string(),
+                payload: val,
+            });
+        }
     }
 
     pub fn lang(&self) -> Lang {

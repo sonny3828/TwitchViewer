@@ -12,7 +12,7 @@ use crate::models::events::{
 };
 use crate::models::state::{AppState, LogCategory, LogEntry, RadarSnapshot};
 use crate::radar::parser::{infer_tag_from_filename, parse_channel_list_text};
-use crate::system::tray::emit_if_window_open;
+use crate::runtime::RuntimeContext;
 use crate::twitch::gql::TwitchCategorySuggestion;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,8 +29,8 @@ pub struct ReadTextFileResult {
     pub suggested_tag: String,
 }
 
-#[tauri::command]
-pub async fn get_radar_snapshot(state: State<'_, AppState>) -> AppResult<RadarSnapshot> {
+pub(crate) async fn get_radar_snapshot_core(ctx: &RuntimeContext) -> AppResult<RadarSnapshot> {
+    let state = ctx.state();
     let config = state.config.read().await.radar.clone();
     let active_sockets = state.radar_active_sockets.load(Ordering::Relaxed);
     let live_channels = state.radar_live_channels.read().await.clone();
@@ -53,11 +53,15 @@ pub async fn get_radar_snapshot(state: State<'_, AppState>) -> AppResult<RadarSn
 }
 
 #[tauri::command]
-pub async fn set_radar_enabled(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub async fn get_radar_snapshot(app: AppHandle) -> AppResult<RadarSnapshot> {
+    get_radar_snapshot_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn set_radar_enabled_core(
+    ctx: &RuntimeContext,
     enabled: bool,
 ) -> AppResult<bool> {
+    let state = ctx.state();
     {
         let mut cfg = state.config.write().await;
         cfg.radar.enabled = enabled;
@@ -77,19 +81,27 @@ pub async fn set_radar_enabled(
     state.push_log(entry.clone()).await;
     state.radar_notify.notify_one();
 
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(enabled)
 }
 
 #[tauri::command]
-pub async fn update_radar_settings(
+pub async fn set_radar_enabled(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    enabled: bool,
+) -> AppResult<bool> {
+    set_radar_enabled_core(&RuntimeContext::from_app(&app), enabled).await
+}
+
+pub(crate) async fn update_radar_settings_core(
+    ctx: &RuntimeContext,
     max_online_channels: usize,
     windows_notifications: bool,
 ) -> AppResult<()> {
+    let state = ctx.state();
     {
         let mut cfg = state.config.write().await;
         cfg.radar.max_online_channels = max_online_channels.clamp(10, 300);
@@ -97,17 +109,31 @@ pub async fn update_radar_settings(
         state.storage.save_config(&cfg)?;
     }
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn read_radar_text_file(
-    state: State<'_, AppState>,
+pub async fn update_radar_settings(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    max_online_channels: usize,
+    windows_notifications: bool,
+) -> AppResult<()> {
+    update_radar_settings_core(
+        &RuntimeContext::from_app(&app),
+        max_online_channels,
+        windows_notifications,
+    )
+    .await
+}
+
+pub(crate) async fn read_radar_text_file_core(
+    ctx: &RuntimeContext,
     path: String,
 ) -> AppResult<ReadTextFileResult> {
-    let lang = state.lang();
+    let lang = ctx.state().lang();
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidConfig(i18n::err_radar_file_read(lang)));
@@ -122,12 +148,19 @@ pub async fn read_radar_text_file(
 }
 
 #[tauri::command]
-pub async fn import_radar_channels(
+pub async fn read_radar_text_file(
     app: AppHandle,
-    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<ReadTextFileResult> {
+    read_radar_text_file_core(&RuntimeContext::from_app(&app), path).await
+}
+
+pub(crate) async fn import_radar_channels_core(
+    ctx: &RuntimeContext,
     raw_text: String,
     tag: Option<String>,
 ) -> AppResult<RadarImportResult> {
+    let state = ctx.state();
     let parsed = parse_channel_list_text(&raw_text);
     let clean_tag = tag
         .map(|t| t.trim().to_string())
@@ -189,9 +222,9 @@ pub async fn import_radar_channels(
     state.push_log(entry.clone()).await;
     state.radar_notify.notify_one();
 
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
 
     Ok(RadarImportResult {
         added,
@@ -202,12 +235,21 @@ pub async fn import_radar_channels(
 }
 
 #[tauri::command]
-pub async fn toggle_radar_channel(
+pub async fn import_radar_channels(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    raw_text: String,
+    tag: Option<String>,
+) -> AppResult<RadarImportResult> {
+    import_radar_channels_core(&RuntimeContext::from_app(&app), raw_text, tag).await
+}
+
+pub(crate) async fn toggle_radar_channel_core(
+    ctx: &RuntimeContext,
     login: String,
     enabled: bool,
 ) -> AppResult<()> {
+    let state = ctx.state();
     {
         let mut cfg = state.config.write().await;
         if let Some(ch) = cfg
@@ -221,16 +263,25 @@ pub async fn toggle_radar_channel(
         state.storage.save_config(&cfg)?;
     }
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn remove_radar_channel(
+pub async fn toggle_radar_channel(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    login: String,
+    enabled: bool,
+) -> AppResult<()> {
+    toggle_radar_channel_core(&RuntimeContext::from_app(&app), login, enabled).await
+}
+
+pub(crate) async fn remove_radar_channel_core(
+    ctx: &RuntimeContext,
     login: String,
 ) -> AppResult<()> {
+    let state = ctx.state();
     {
         let mut cfg = state.config.write().await;
         cfg.radar
@@ -239,19 +290,27 @@ pub async fn remove_radar_channel(
         state.storage.save_config(&cfg)?;
     }
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn bulk_radar_tag_action(
+pub async fn remove_radar_channel(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    login: String,
+) -> AppResult<()> {
+    remove_radar_channel_core(&RuntimeContext::from_app(&app), login).await
+}
+
+pub(crate) async fn bulk_radar_tag_action_core(
+    ctx: &RuntimeContext,
     tag: String,
     action: String,
     new_tag: Option<String>,
 ) -> AppResult<usize> {
+    let state = ctx.state();
     let target_tag = tag.trim().to_string();
     let is_all = target_tag.is_empty() || target_tag == "__all__";
     let mut affected = 0usize;
@@ -324,9 +383,27 @@ pub async fn bulk_radar_tag_action(
     }
 
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(affected)
+}
+
+#[tauri::command]
+pub async fn bulk_radar_tag_action(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    tag: String,
+    action: String,
+    new_tag: Option<String>,
+) -> AppResult<usize> {
+    bulk_radar_tag_action_core(&RuntimeContext::from_app(&app), tag, action, new_tag).await
+}
+
+pub(crate) async fn search_radar_categories_core(
+    ctx: &RuntimeContext,
+    query: String,
+) -> AppResult<Vec<TwitchCategorySuggestion>> {
+    ctx.state().gql.search_twitch_categories(&query).await
 }
 
 #[tauri::command]
@@ -337,12 +414,11 @@ pub async fn search_radar_categories(
     state.gql.search_twitch_categories(&query).await
 }
 
-#[tauri::command]
-pub async fn upsert_radar_category(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub(crate) async fn upsert_radar_category_core(
+    ctx: &RuntimeContext,
     mut category: RadarCategoryConfig,
 ) -> AppResult<RadarCategoryConfig> {
+    let state = ctx.state();
     let lang = state.lang();
     category.name = category.name.trim().to_string();
     if category.name.is_empty() {
@@ -385,17 +461,25 @@ pub async fn upsert_radar_category(
     }
 
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(category)
 }
 
 #[tauri::command]
-pub async fn remove_radar_category(
+pub async fn upsert_radar_category(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    category: RadarCategoryConfig,
+) -> AppResult<RadarCategoryConfig> {
+    upsert_radar_category_core(&RuntimeContext::from_app(&app), category).await
+}
+
+pub(crate) async fn remove_radar_category_core(
+    ctx: &RuntimeContext,
     category_id: String,
 ) -> AppResult<()> {
+    let state = ctx.state();
     {
         let mut cfg = state.config.write().await;
         cfg.radar.categories.retain(|c| c.id != category_id);
@@ -407,28 +491,37 @@ pub async fn remove_radar_category(
         .await
         .remove(&category_id);
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn clear_radar_alerts(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    state.radar_alerts.write().await.clear();
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-    Ok(())
-}
-
-/// 1-click "Ignore this word" from a Radar alert card: adds the token immediately
-/// to `giveaways.blacklist` (if prefixed) or `giveaways.plain_stopwords` (if plain word)
-/// and saves config.
-#[tauri::command]
-pub async fn ignore_radar_word(
+pub async fn remove_radar_category(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    category_id: String,
+) -> AppResult<()> {
+    remove_radar_category_core(&RuntimeContext::from_app(&app), category_id).await
+}
+
+pub(crate) async fn clear_radar_alerts_core(ctx: &RuntimeContext) -> AppResult<()> {
+    ctx.state().radar_alerts.write().await.clear();
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_radar_alerts(app: AppHandle, _state: State<'_, AppState>) -> AppResult<()> {
+    clear_radar_alerts_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn ignore_radar_word_core(
+    ctx: &RuntimeContext,
     word: String,
 ) -> AppResult<String> {
+    let state = ctx.state();
     let clean = word.trim().to_lowercase();
     if clean.is_empty() {
         return Ok(clean);
@@ -474,10 +567,24 @@ pub async fn ignore_radar_word(
     };
     state.push_log(entry.clone()).await;
 
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-    emit_if_window_open(&app, EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(clean)
+}
+
+#[tauri::command]
+pub async fn ignore_radar_word(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    word: String,
+) -> AppResult<String> {
+    ignore_radar_word_core(&RuntimeContext::from_app(&app), word).await
+}
+
+pub(crate) async fn refresh_radar_now_core(ctx: &RuntimeContext) -> AppResult<()> {
+    ctx.state().radar_notify.notify_one();
+    Ok(())
 }
 
 #[tauri::command]

@@ -12,10 +12,15 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 ## [Unreleased]
 
 ### Ajouts
+- **Interface Bureau complète embarquée dans `--web-ui` (100 % de parité Bureau/Web via `rust-embed`, `/api/invoke` & SSE `/api/events`)** :
+  - Remplacement de la mini page HTML séparée (`web_ui.html`) par l'embarquement direct du frontend Svelte 5 complet compilé (`dist/`) dans l'exécutable unique Rust via `rust-embed` (avec fallback SPA, types MIME/cache des assets et protection anti-traversée de chemin).
+  - Ajout d'une passerelle universelle IPC & navigateur (`src/lib/bridge.ts`) détectant automatiquement `window.__TAURI_INTERNALS__` : les appels natifs Tauri Desktop restent inchangés tandis que les navigateurs PC/smartphone routent automatiquement chaque `invoke(cmd, args)` vers `POST /api/invoke` authentifié, reçoivent tous les événements temps réel `tv://*` via SSE `GET /api/events` (reconnexion et réhydratation automatiques), ouvrent les liens externes dans un nouvel onglet, copient même en HTTP simple et gèrent l'import/export JSON & Radar via sélecteur de fichier navigateur et téléchargement Blob.
+  - Factorisation de l'ensemble des ~60 commandes Rust (`auth`, `channels`, `discord`, `radar`, `system`, `updater`) en fonctions partagées `*_core(&RuntimeContext)` appelées à l'identique par Tauri Desktop et `--headless --web-ui`, offrant en mode serveur VPS un accès à 100 % des fonctionnalités : Chaînes & Slots, catalogue Twitch Drops + Auto-Farm, Giveaways & Radar anonyme, Statistiques persistées sur disque & Logs temps réel, Authentification Twitch distante (Device Code Flow + `auth-token` manuel), Webhooks Discord multi-salons & Éditeur visuel d'embeds, notifications push `ntfy` et tous les Paramètres.
+  - Ajout d'un écran de connexion Web UI bilingue EN/FR + bouton **Verrouiller** dans la barre supérieure (mode navigateur uniquement) et adaptation responsive mobile `@media (max-width: 720px)` (défilement fluide et barre d'onglets scrollable horizontalement).
 - **Gestion complète du mot de passe Web UI en mode serveur (CLI, variable d'environnement, affichage au 1er lancement & modification dans l'interface Web)** :
   - Affichage unique dans le terminal SSH du mot de passe aléatoire de 16 caractères lors de sa première génération en mode `--headless` (avec le chemin vers `config.json`).
   - Ajout des options `--web-password <MDP>` (et variable d'environnement `TWITCHVIEWER_WEB_PASSWORD`) pour définir son propre mot de passe au lancement, ainsi que `--set-web-password <MDP>` pour le modifier directement dans `config.json` et quitter proprement.
-  - Ajout de la route authentifiée `POST /api/auth/password` (vérification en temps constant, mise à jour à chaud sans redémarrer le serveur, révocation des autres sessions) et d'une carte repliable **Mot de passe Web UI** dans l'onglet **Vue** de l'interface Web mobile (EN/FR).
+  - Ajout de la route authentifiée `POST /api/auth/password` (vérification en temps constant, mise à jour à chaud sans redémarrer le serveur, révocation des autres sessions) en complément de l'édition directe du mot de passe dans **Paramètres → Interface Web distante (`--web-ui`)**.
 
 ### Corrections
 - **Vrai mode serveur Linux `--headless` / `--help` / `--version` sans GTK & embarquement des assets GUI Linux (`custom-protocol`)** :

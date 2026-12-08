@@ -1,6 +1,12 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "../lib/api";
+  import {
+    bridgeCopyText,
+    bridgeDownloadTextFile,
+    bridgePickTextFile,
+    isTauri,
+  } from "../lib/bridge";
   import { appStore } from "../lib/store.svelte";
   import { i18n, t } from "../i18n/index.svelte";
   import DiscordWebhookModal from "./DiscordWebhookModal.svelte";
@@ -84,15 +90,18 @@
     const w = snapshot?.config.web_ui;
     if (w && !webUiDirty) {
       webUiDraft = { ...DEFAULT_WEB_UI_CFG, ...w };
-      if (w.web_ui_enabled) {
+      if (w.web_ui_enabled || !isTauri) {
         webUiOpen = true;
       }
     }
   });
 
   const pushAnyEnabled = $derived(pushDraft.ntfy_enabled);
+  const webUiActive = $derived(webUiDraft.web_ui_enabled || !isTauri);
   const webUiUrl = $derived(
-    `http://${webUiDraft.web_ui_bind || "127.0.0.1"}:${webUiDraft.web_ui_port || 8787}`,
+    !isTauri && typeof window !== "undefined"
+      ? window.location.origin
+      : `http://${webUiDraft.web_ui_bind || "127.0.0.1"}:${webUiDraft.web_ui_port || 8787}`,
   );
 
   async function savePushConfig(next: ExternalNotificationsConfig = pushDraft) {
@@ -169,7 +178,7 @@
 
   async function copyToClipboard(text: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await bridgeCopyText(text);
       appStore.notify(t("settings.webui.toast_copied"));
     } catch (e) {
       appStore.setError(e);
@@ -390,13 +399,23 @@
 
   async function exportConfig() {
     try {
-      const path = await save({
-        defaultPath: "twitchviewer-config.json",
-        filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      if (path) {
-        await api.exportConfigJson(path);
-        appStore.notify(t("settings.toast.exported", { path }));
+      if (isTauri) {
+        const path = await save({
+          defaultPath: "twitchviewer-config.json",
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (path) {
+          await api.exportConfigJson(path);
+          appStore.notify(t("settings.toast.exported", { path }));
+        }
+      } else {
+        const rawJson = await api.exportConfigJsonString();
+        bridgeDownloadTextFile(
+          "twitchviewer-config.json",
+          rawJson,
+          "application/json;charset=utf-8",
+        );
+        appStore.notify(t("settings.toast.exported_download"));
       }
     } catch (e) {
       appStore.setError(e);
@@ -405,14 +424,23 @@
 
   async function importConfig() {
     try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      if (typeof path === "string") {
-        await api.importConfigJson(path);
-        await appStore.refresh();
-        appStore.notify(t("settings.toast.imported"));
+      if (isTauri) {
+        const path = await open({
+          multiple: false,
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (typeof path === "string") {
+          await api.importConfigJson(path);
+          await appStore.refresh();
+          appStore.notify(t("settings.toast.imported"));
+        }
+      } else {
+        const picked = await bridgePickTextFile(".json,application/json");
+        if (picked) {
+          await api.importConfigJsonString(picked.content);
+          await appStore.refresh();
+          appStore.notify(t("settings.toast.imported"));
+        }
       }
     } catch (e) {
       appStore.setError(e);
@@ -1163,8 +1191,8 @@
         <div>
           <div class="title-with-pill">
             <h2>{t("settings.webui.title")}</h2>
-            <span class="opt-pill" class:active={webUiDraft.web_ui_enabled}>
-              {webUiDraft.web_ui_enabled
+            <span class="opt-pill" class:active={webUiActive}>
+              {webUiActive
                 ? t("settings.webui.status_on", { url: webUiUrl })
                 : t("settings.webui.status_off")}
             </span>
@@ -1193,7 +1221,7 @@
             <span>{t("settings.webui.enable")}</span>
           </label>
 
-          {#if !webUiDraft.web_ui_enabled}
+          {#if !webUiActive}
             <p class="sub">{t("settings.webui.off_note")}</p>
           {:else}
             <div class="opt-subbox">

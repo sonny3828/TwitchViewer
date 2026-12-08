@@ -12,10 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Full Desktop UI Embedded in `--web-ui` (100% Desktop/Web Parity via `rust-embed`, `/api/invoke` & SSE `/api/events`)**:
+  - Replaced the standalone mini HTML page (`web_ui.html`) by embedding the full compiled Svelte 5 frontend (`dist/`) directly inside the single Rust binary via `rust-embed` (with SPA fallback, static asset MIME/caching, and path-traversal guards).
+  - Added a universal frontend IPC & browser bridge (`src/lib/bridge.ts`) automatically detecting `window.__TAURI_INTERNALS__`: native Tauri Desktop calls remain untouched while external PC/smartphone browsers transparently route every `invoke(cmd, args)` to authenticated `POST /api/invoke`, subscribe to live `tv://*` backend events over SSE `GET /api/events` (with auto-reconnect and state re-hydration), open external links in new tabs, copy text even over plain HTTP, and handle JSON config / Radar file import & export via browser file pickers and Blob downloads.
+  - Refactored all ~60 Rust commands (`auth`, `channels`, `discord`, `radar`, `system`, `updater`) into shared `RuntimeContext`-backed `*_core` functions dispatched identically from Tauri Desktop and `--headless --web-ui`, giving headless VPS servers 100% access to Channels & Slots, Twitch Drops catalog + Auto-Farm, Giveaways & anonymous Radar, disk-persisted Stats & Live Logs, remote Twitch Auth (Device Code Flow + manual `auth-token`), Multi-Channel Discord Webhooks & Visual Embed Editor, `ntfy` mobile push notifications, and all Settings.
+  - Added a bilingual EN/FR Web UI login screen + top-bar **Lock Web UI** button (browser mode only) and `@media (max-width: 720px)` smartphone responsiveness (smooth full-page scroll and horizontal tab strip).
 - **Headless Web UI Password Management (CLI, Env Var, First-Boot Display & In-Web-UI Change)**:
   - Displayed the freshly auto-generated 16-character Web UI password once in the terminal on first `--headless` launch (alongside the `config.json` path).
   - Added `--web-password <PASS>` (and `TWITCHVIEWER_WEB_PASSWORD` environment variable) to set a custom Web UI password at startup, plus `--set-web-password <PASS>` to update `config.json` directly from CLI without starting the server.
-  - Added a protected `POST /api/auth/password` endpoint (constant-time verification, hot password update without restarting the server, revoking other sessions) and a collapsible **Web UI Password** card in the mobile Web UI **Overview** tab (EN/FR).
+  - Added a protected `POST /api/auth/password` endpoint (constant-time verification, hot password update without restarting the server, revoking other sessions) alongside direct password editing in **Settings → Remote Web Interface (`--web-ui`)**.
 
 ### Fixed
 - **True GTK-Free Linux `--headless` / `--help` / `--version` CLI Mode & Embedded Linux GUI Assets (`custom-protocol`)**:

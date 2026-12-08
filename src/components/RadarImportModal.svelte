@@ -1,6 +1,11 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { api } from "../lib/api";
+  import {
+    bridgePickTextFile,
+    inferTagFromFilename,
+    isTauri,
+  } from "../lib/bridge";
   import { appStore } from "../lib/store.svelte";
   import { t } from "../i18n/index.svelte";
 
@@ -19,15 +24,26 @@
   async function pickTxtFile() {
     localError = null;
     try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "Text", extensions: ["txt", "csv", "list"] }],
-      });
-      if (typeof path === "string") {
-        const res = await api.readRadarTextFile(path);
-        rawText = res.content;
-        if (res.suggested_tag) {
-          tag = res.suggested_tag;
+      if (isTauri) {
+        const path = await open({
+          multiple: false,
+          filters: [{ name: "Text", extensions: ["txt", "csv", "list"] }],
+        });
+        if (typeof path === "string") {
+          const res = await api.readRadarTextFile(path);
+          rawText = res.content;
+          if (res.suggested_tag) {
+            tag = res.suggested_tag;
+          }
+        }
+      } else {
+        const picked = await bridgePickTextFile(".txt,.csv,.list,text/plain");
+        if (picked) {
+          rawText = picked.content;
+          const inferred = inferTagFromFilename(picked.name);
+          if (inferred) {
+            tag = inferred;
+          }
         }
       }
     } catch (e) {

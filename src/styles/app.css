@@ -90,3 +90,21 @@ input:focus {
   outline: 1px solid var(--accent);
   border-color: var(--accent);
 }
+
+@media (max-width: 720px) {
+  html,
+  body,
+  #app {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select,
+  textarea {
+    max-width: 100%;
+  }
+}

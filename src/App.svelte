@@ -1,8 +1,15 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { api } from "./lib/api";
+  import {
+    isTauri,
+    setOnWebUnauthorized,
+    webAuthStatus,
+    webLogin,
+    webLogout,
+  } from "./lib/bridge";
   import { appStore } from "./lib/store.svelte";
-  import { t } from "./i18n/index.svelte";
+  import { i18n, t } from "./i18n/index.svelte";
   import AuthModal from "./components/AuthModal.svelte";
   import ChannelsTab from "./components/ChannelsTab.svelte";
   import DropsTab from "./components/DropsTab.svelte";
@@ -17,6 +24,14 @@
 
   let activeTab = $state<TabId>("channels");
   let showAuthModal = $state(false);
+
+  // Remote Web UI authentication gate (always "authenticated" on native Desktop)
+  let webAuthState = $state<"checking" | "login" | "authenticated">(
+    isTauri ? "authenticated" : "checking",
+  );
+  let webPasswordInput = $state("");
+  let webLoginBusy = $state(false);
+  let webLoginError = $state<string | null>(null);
 
   const snapshot = $derived(appStore.snapshot);
   const updateInfo = $derived(appStore.updater?.update_info ?? null);
@@ -53,15 +68,132 @@
     }
   }
 
-  onMount(() => {
-    appStore.init();
+  async function handleWebLogin(e: Event) {
+    e.preventDefault();
+    webLoginError = null;
+    if (!webPasswordInput.trim()) {
+      webLoginError = t("webui.login.err_empty");
+      return;
+    }
+    webLoginBusy = true;
+    try {
+      const res = await webLogin(webPasswordInput.trim());
+      i18n.setLanguage(res.language);
+      webPasswordInput = "";
+      webAuthState = "authenticated";
+      await appStore.init();
+    } catch (err) {
+      const msg = String(err);
+      webLoginError =
+        msg === "Invalid password" ? t("webui.login.err_invalid") : msg;
+    } finally {
+      webLoginBusy = false;
+    }
+  }
+
+  async function handleWebLogout() {
+    appStore.destroy();
+    appStore.snapshot = null;
+    appStore.radar = null;
+    await webLogout();
+    webAuthState = "login";
+  }
+
+  onMount(async () => {
+    if (isTauri) {
+      await appStore.init();
+      return;
+    }
+
+    setOnWebUnauthorized(() => {
+      appStore.destroy();
+      appStore.snapshot = null;
+      webAuthState = "login";
+    });
+
+    try {
+      const status = await webAuthStatus();
+      i18n.setLanguage(status.language);
+      if (status.authenticated) {
+        webAuthState = "authenticated";
+        await appStore.init();
+      } else {
+        webAuthState = "login";
+      }
+    } catch {
+      webAuthState = "login";
+    }
   });
 
   onDestroy(() => {
+    setOnWebUnauthorized(null);
     appStore.destroy();
   });
 </script>
 
+{#if !isTauri && webAuthState === "checking"}
+  <div class="web-gate">
+    <div class="web-gate-card">
+      <div class="web-gate-brand">
+        <span class="engine-dot"></span>
+        <h1>TwitchViewer</h1>
+      </div>
+      <p class="loading">{t("app.loading")}</p>
+    </div>
+  </div>
+{:else if !isTauri && webAuthState === "login"}
+  <div class="web-gate">
+    <form class="web-gate-card" onsubmit={handleWebLogin}>
+      <div class="web-gate-head">
+        <div class="web-gate-brand">
+          <span class="engine-dot"></span>
+          <h1>TwitchViewer</h1>
+        </div>
+        <div class="lang-switch">
+          <button
+            type="button"
+            class="small"
+            class:active-lang={i18n.lang === "en"}
+            onclick={() => i18n.setLanguage("en")}
+          >
+            EN
+          </button>
+          <button
+            type="button"
+            class="small"
+            class:active-lang={i18n.lang === "fr"}
+            onclick={() => i18n.setLanguage("fr")}
+          >
+            FR
+          </button>
+        </div>
+      </div>
+
+      <p class="web-gate-sub">{t("webui.login.subtitle")}</p>
+
+      <label class="web-gate-field">
+        <span>{t("webui.login.password_label")}</span>
+        <input
+          type="password"
+          autocomplete="current-password"
+          placeholder={t("webui.login.password_ph")}
+          bind:value={webPasswordInput}
+          disabled={webLoginBusy}
+        />
+      </label>
+
+      {#if webLoginError}
+        <div class="alert err">{webLoginError}</div>
+      {/if}
+
+      <button type="submit" class="primary web-gate-submit" disabled={webLoginBusy}>
+        {webLoginBusy ? t("webui.login.submitting") : t("webui.login.submit")}
+      </button>
+
+      <p class="web-gate-hint">{t("webui.login.hint")}</p>
+    </form>
+  </div>
+{:else}
 <div class="layout">
   <header class="topbar">
     <div class="brand-area">
@@ -118,6 +250,16 @@
         {:else}
           <button class="primary" onclick={() => (showAuthModal = true)}>
             {t("app.btn.login")}
+          </button>
+        {/if}
+
+        {#if !isTauri}
+          <button
+            class="small web-lock-btn"
+            title={t("webui.tooltip.lock")}
+            onclick={handleWebLogout}
+          >
+            🔒 {t("webui.btn.lock")}
           </button>
         {/if}
       {/if}
@@ -229,6 +371,7 @@
 
 {#if showForcedUpdate && updateInfo}
   <ForcedUpdateModal info={updateInfo} />
+{/if}
 {/if}
 
 <style>
@@ -398,5 +541,131 @@
   .loading {
     color: var(--text-muted);
     padding: 20px;
+  }
+
+  .web-gate {
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: var(--bg);
+  }
+
+  .web-gate-card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  .web-gate-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .web-gate-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .web-gate-brand h1 {
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .lang-switch {
+    display: flex;
+    gap: 4px;
+  }
+
+  .lang-switch button.active-lang {
+    border-color: var(--accent);
+    background: rgba(145, 70, 255, 0.2);
+    color: #fff;
+  }
+
+  .web-gate-sub {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .web-gate-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .web-gate-field input {
+    width: 100%;
+    padding: 9px 11px;
+  }
+
+  .web-gate-submit {
+    width: 100%;
+    padding: 9px 14px;
+  }
+
+  .web-gate-hint {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .web-lock-btn {
+    border-color: var(--border);
+    color: var(--text-muted);
+  }
+
+  .web-lock-btn:hover {
+    color: var(--text);
+  }
+
+  @media (max-width: 720px) {
+    .layout {
+      height: auto;
+      min-height: 100dvh;
+      padding: 10px;
+      gap: 8px;
+    }
+
+    .topbar {
+      padding: 10px;
+    }
+
+    .right-area {
+      width: 100%;
+      justify-content: flex-start;
+    }
+
+    .nav-tabs {
+      overflow-x: auto;
+      flex-wrap: nowrap;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      padding-bottom: 6px;
+    }
+
+    .nav-tabs button {
+      flex-shrink: 0;
+      white-space: nowrap;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+
+    .content {
+      min-height: auto;
+    }
   }
 </style>

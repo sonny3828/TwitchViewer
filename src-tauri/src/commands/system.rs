@@ -18,10 +18,10 @@ use crate::models::state::{AppSnapshot, AppState, LogCategory, LogEntry, MemoryM
 use crate::runtime::RuntimeContext;
 use crate::system::metrics::current_process_memory;
 use crate::system::notifications::{send_clickable_url_toast, send_giveaway_toast};
-use crate::system::tray::{emit_if_window_open, refresh_tray_state, MAIN_WINDOW_LABEL};
+use crate::system::tray::MAIN_WINDOW_LABEL;
 
-#[tauri::command]
-pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnapshot> {
+pub(crate) async fn get_full_snapshot_core(ctx: &RuntimeContext) -> AppResult<AppSnapshot> {
+    let state = ctx.state();
     let config = state.config.read().await.clone();
     let resolved_language = state.lang();
     let auth = state.auth.read().await.clone();
@@ -68,21 +68,33 @@ pub async fn get_full_snapshot(state: State<'_, AppState>) -> AppResult<AppSnaps
 }
 
 #[tauri::command]
+pub async fn get_full_snapshot(app: AppHandle) -> AppResult<AppSnapshot> {
+    get_full_snapshot_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn get_logs_core(ctx: &RuntimeContext) -> AppResult<Vec<LogEntry>> {
+    Ok(ctx.state().logs.read().await.iter().cloned().collect())
+}
+
+#[tauri::command]
 pub async fn get_logs(state: State<'_, AppState>) -> AppResult<Vec<LogEntry>> {
     Ok(state.logs.read().await.iter().cloned().collect())
 }
 
-#[tauri::command]
-pub async fn get_memory_metrics() -> AppResult<MemoryMetrics> {
+pub(crate) async fn get_memory_metrics_core() -> AppResult<MemoryMetrics> {
     Ok(current_process_memory())
 }
 
 #[tauri::command]
-pub async fn set_language(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub async fn get_memory_metrics() -> AppResult<MemoryMetrics> {
+    get_memory_metrics_core().await
+}
+
+pub(crate) async fn set_language_core(
+    ctx: &RuntimeContext,
     language: LanguageSetting,
 ) -> AppResult<Lang> {
+    let state = ctx.state();
     let resolved = Lang::resolve(language);
     state.set_resolved_lang(resolved);
 
@@ -95,23 +107,28 @@ pub async fn set_language(
     let paused = state.paused.load(Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
-    refresh_tray_state(&app, resolved, paused, watching, chats)?;
+    let _ = ctx.refresh_tray_state(resolved, paused, watching, chats);
 
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(resolved)
 }
 
 #[tauri::command]
-pub async fn set_paused(
+pub async fn set_language(
     app: AppHandle,
-    state: State<'_, AppState>,
-    paused: bool,
-) -> AppResult<bool> {
+    _state: State<'_, AppState>,
+    language: LanguageSetting,
+) -> AppResult<Lang> {
+    set_language_core(&RuntimeContext::from_app(&app), language).await
+}
+
+pub(crate) async fn set_paused_core(ctx: &RuntimeContext, paused: bool) -> AppResult<bool> {
+    let state = ctx.state();
     let lang = state.lang();
     state.paused.store(paused, Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
-    refresh_tray_state(&app, lang, paused, watching, chats)?;
+    let _ = ctx.refresh_tray_state(lang, paused, watching, chats);
 
     let entry = LogEntry {
         id: uuid::Uuid::new_v4().to_string(),
@@ -126,28 +143,39 @@ pub async fn set_paused(
     state.push_log(entry.clone()).await;
     state.engine_notify.notify_one();
 
-    emit_if_window_open(&app, EVENT_PAUSED_CHANGED, PausedChangedPayload { paused });
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_PAUSED_CHANGED, PausedChangedPayload { paused });
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(paused)
 }
 
 #[tauri::command]
-pub async fn update_system_config(
+pub async fn set_paused(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    paused: bool,
+) -> AppResult<bool> {
+    set_paused_core(&RuntimeContext::from_app(&app), paused).await
+}
+
+pub(crate) async fn update_system_config_core(
+    ctx: &RuntimeContext,
     system: SystemConfig,
 ) -> AppResult<SystemConfig> {
-    let autostart = app.autolaunch();
-    if system.autostart {
-        autostart
-            .enable()
-            .map_err(|e| AppError::System(format!("Autostart enable failed: {e}")))?;
-    } else if autostart.is_enabled().unwrap_or(false) {
-        autostart
-            .disable()
-            .map_err(|e| AppError::System(format!("Autostart disable failed: {e}")))?;
+    if let RuntimeContext::Desktop(app) = ctx {
+        let autostart = app.autolaunch();
+        if system.autostart {
+            autostart
+                .enable()
+                .map_err(|e| AppError::System(format!("Autostart enable failed: {e}")))?;
+        } else if autostart.is_enabled().unwrap_or(false) {
+            autostart
+                .disable()
+                .map_err(|e| AppError::System(format!("Autostart disable failed: {e}")))?;
+        }
     }
 
+    let state = ctx.state();
     let resolved = Lang::resolve(system.language);
     state.set_resolved_lang(resolved);
 
@@ -176,8 +204,7 @@ pub async fn update_system_config(
             is_debug: false,
         };
         if state.push_log(toggle_entry.clone()).await {
-            emit_if_window_open(
-                &app,
+            ctx.emit_if_window_open(
                 EVENT_LOG_ADDED,
                 LogAddedPayload {
                     entry: toggle_entry,
@@ -186,8 +213,6 @@ pub async fn update_system_config(
         }
 
         if saved_system.debug_mode {
-            // Reset one-shot diagnostic caches so active subsystems immediately emit fresh
-            // diagnostics on their next tick without requiring an app restart.
             state.spade_confirmed_broadcasts.write().await.clear();
             *state.last_drops_sync_diag.write().await = None;
             state.last_drops_session_diag.write().await.clear();
@@ -197,9 +222,9 @@ pub async fn update_system_config(
                 hls_sess.confirmed_logged = false;
             }
             if let Some(sess) = state.session.read().await.clone() {
-                let app_clone = app.clone();
+                let ctx_clone = ctx.clone();
                 tokio::spawn(async move {
-                    crate::commands::auth::log_oauth_validation_diagnostic(&RuntimeContext::from_app(&app_clone), &sess).await;
+                    crate::commands::auth::log_oauth_validation_diagnostic(&ctx_clone, &sess).await;
                 });
             }
         }
@@ -208,16 +233,23 @@ pub async fn update_system_config(
     let paused = state.paused.load(Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
-    refresh_tray_state(&app, resolved, paused, watching, chats)?;
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    let _ = ctx.refresh_tray_state(resolved, paused, watching, chats);
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
 
     Ok(saved_system)
 }
 
 #[tauri::command]
-pub async fn update_external_notifications_config(
+pub async fn update_system_config(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    system: SystemConfig,
+) -> AppResult<SystemConfig> {
+    update_system_config_core(&RuntimeContext::from_app(&app), system).await
+}
+
+pub(crate) async fn update_external_notifications_config_core(
+    ctx: &RuntimeContext,
     mut config: ExternalNotificationsConfig,
 ) -> AppResult<ExternalNotificationsConfig> {
     config.ntfy_server_url = config.ntfy_server_url.trim().to_string();
@@ -230,19 +262,28 @@ pub async fn update_external_notifications_config(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
 
+    let state = ctx.state();
     {
         let mut app_cfg = state.config.write().await;
         app_cfg.external_notifications = config.clone();
         state.storage.save_config(&app_cfg)?;
     }
 
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(config)
 }
 
 #[tauri::command]
-pub async fn test_external_notifications(
-    state: State<'_, AppState>,
+pub async fn update_external_notifications_config(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    config: ExternalNotificationsConfig,
+) -> AppResult<ExternalNotificationsConfig> {
+    update_external_notifications_config_core(&RuntimeContext::from_app(&app), config).await
+}
+
+pub(crate) async fn test_external_notifications_core(
+    ctx: &RuntimeContext,
     mut config: ExternalNotificationsConfig,
 ) -> AppResult<String> {
     config.ntfy_server_url = config.ntfy_server_url.trim().to_string();
@@ -255,6 +296,7 @@ pub async fn test_external_notifications(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
 
+    let state = ctx.state();
     let lang = state.lang();
     crate::push_notify::send_push_to_enabled_targets(
         &state.http,
@@ -266,9 +308,15 @@ pub async fn test_external_notifications(
 }
 
 #[tauri::command]
-pub async fn update_web_ui_config(
+pub async fn test_external_notifications(
     app: AppHandle,
-    state: State<'_, AppState>,
+    config: ExternalNotificationsConfig,
+) -> AppResult<String> {
+    test_external_notifications_core(&RuntimeContext::from_app(&app), config).await
+}
+
+pub(crate) async fn update_web_ui_config_core(
+    ctx: &RuntimeContext,
     mut config: WebUiConfig,
 ) -> AppResult<WebUiConfig> {
     config.web_ui_bind = config.web_ui_bind.trim().to_string();
@@ -283,24 +331,33 @@ pub async fn update_web_ui_config(
         config.web_ui_password = crate::web_ui::generate_web_ui_password();
     }
 
+    let state = ctx.state();
     {
         let mut app_cfg = state.config.write().await;
         app_cfg.web_ui = config.clone();
         state.storage.save_config(&app_cfg)?;
     }
 
-    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
+    crate::web_ui::sync_web_ui_server(ctx).await;
 
     let final_cfg = state.config.read().await.web_ui.clone();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(final_cfg)
 }
 
 #[tauri::command]
-pub async fn regenerate_web_ui_password(
+pub async fn update_web_ui_config(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    config: WebUiConfig,
 ) -> AppResult<WebUiConfig> {
+    update_web_ui_config_core(&RuntimeContext::from_app(&app), config).await
+}
+
+pub(crate) async fn regenerate_web_ui_password_core(
+    ctx: &RuntimeContext,
+) -> AppResult<WebUiConfig> {
+    let state = ctx.state();
     let new_pwd = crate::web_ui::generate_web_ui_password();
     let updated = {
         let mut app_cfg = state.config.write().await;
@@ -309,27 +366,42 @@ pub async fn regenerate_web_ui_password(
         app_cfg.web_ui.clone()
     };
 
-    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    crate::web_ui::sync_web_ui_server(ctx).await;
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn get_autostart_status(app: AppHandle) -> AppResult<bool> {
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|e| AppError::System(e.to_string()))
+pub async fn regenerate_web_ui_password(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+) -> AppResult<WebUiConfig> {
+    regenerate_web_ui_password_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn get_autostart_status_core(ctx: &RuntimeContext) -> AppResult<bool> {
+    match ctx {
+        RuntimeContext::Desktop(app) => app
+            .autolaunch()
+            .is_enabled()
+            .map_err(|e| AppError::System(e.to_string())),
+        RuntimeContext::Headless(_) => Ok(false),
+    }
 }
 
 #[tauri::command]
-pub async fn send_test_giveaway_notification(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub async fn get_autostart_status(app: AppHandle) -> AppResult<bool> {
+    get_autostart_status_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn send_test_giveaway_notification_core(
+    ctx: &RuntimeContext,
     channel_login: String,
     command: String,
     unique_users: usize,
     auto_sent: bool,
 ) -> AppResult<()> {
+    let state = ctx.state();
     let lang = state.lang();
     let clean_channel = channel_login.trim().to_lowercase();
     if clean_channel.is_empty() {
@@ -349,23 +421,38 @@ pub async fn send_test_giveaway_notification(
         is_debug: false,
     };
     state.push_log(entry.clone()).await;
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
     Ok(())
 }
 
-/// Runs a full dry-run simulation through the real `GiveawayDetector` sliding window
-/// (respecting current threshold, prefix, and blacklist), adds a Giveaway log entry,
-/// and triggers the clickable Windows Toast notification without sending any IRC PRIVMSG.
 #[tauri::command]
-pub async fn simulate_giveaway_detection(
+pub async fn send_test_giveaway_notification(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    channel_login: String,
+    command: String,
+    unique_users: usize,
+    auto_sent: bool,
+) -> AppResult<()> {
+    send_test_giveaway_notification_core(
+        &RuntimeContext::from_app(&app),
+        channel_login,
+        command,
+        unique_users,
+        auto_sent,
+    )
+    .await
+}
+
+pub(crate) async fn simulate_giveaway_detection_core(
+    ctx: &RuntimeContext,
     channel_login: String,
     command: String,
 ) -> AppResult<String> {
     use std::time::{Duration, Instant};
     use crate::engine::giveaway::GiveawayDetector;
 
+    let state = ctx.state();
     let lang = state.lang();
     let clean_channel = channel_login.trim().to_lowercase();
     if clean_channel.is_empty() {
@@ -397,13 +484,13 @@ pub async fn simulate_giveaway_detection(
     };
 
     if g_cfg.windows_notifications {
-        send_giveaway_toast(
+        let _ = send_giveaway_toast(
             lang,
             &trig.channel_login,
             &trig.command,
             trig.unique_users,
             g_cfg.auto_send_global,
-        )?;
+        );
     }
 
     let entry = LogEntry {
@@ -422,7 +509,7 @@ pub async fn simulate_giveaway_detection(
         is_debug: false,
     };
     state.push_log(entry.clone()).await;
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
 
     Ok(i18n::sim_triggered_ok(
         lang,
@@ -433,13 +520,22 @@ pub async fn simulate_giveaway_detection(
 }
 
 #[tauri::command]
-pub async fn send_test_info_notification(
-    state: State<'_, AppState>,
+pub async fn simulate_giveaway_detection(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    channel_login: String,
+    command: String,
+) -> AppResult<String> {
+    simulate_giveaway_detection_core(&RuntimeContext::from_app(&app), channel_login, command).await
+}
+
+pub(crate) async fn send_test_info_notification_core(
+    ctx: &RuntimeContext,
     title: String,
     body: String,
     url: Option<String>,
 ) -> AppResult<()> {
-    let lang = state.lang();
+    let lang = ctx.state().lang();
     send_clickable_url_toast(
         &title,
         &body,
@@ -449,20 +545,33 @@ pub async fn send_test_info_notification(
 }
 
 #[tauri::command]
-pub async fn close_to_tray_now(app: AppHandle) -> AppResult<()> {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window
-            .close()
-            .map_err(|e| AppError::System(e.to_string()))?;
+pub async fn send_test_info_notification(
+    app: AppHandle,
+    title: String,
+    body: String,
+    url: Option<String>,
+) -> AppResult<()> {
+    send_test_info_notification_core(&RuntimeContext::from_app(&app), title, body, url).await
+}
+
+pub(crate) async fn close_to_tray_now_core(ctx: &RuntimeContext) -> AppResult<()> {
+    if let RuntimeContext::Desktop(app) = ctx {
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+            window
+                .close()
+                .map_err(|e| AppError::System(e.to_string()))?;
+        }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn export_config_json(
-    state: State<'_, AppState>,
-    path: String,
-) -> AppResult<()> {
+pub async fn close_to_tray_now(app: AppHandle) -> AppResult<()> {
+    close_to_tray_now_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn export_config_json_core(ctx: &RuntimeContext, path: String) -> AppResult<()> {
+    let state = ctx.state();
     let config = state.config.read().await.clone();
     state
         .storage
@@ -470,25 +579,34 @@ pub async fn export_config_json(
 }
 
 #[tauri::command]
-pub async fn import_config_json(
+pub async fn export_config_json(
     app: AppHandle,
-    state: State<'_, AppState>,
     path: String,
-) -> AppResult<AppConfig> {
-    let mut imported = state
-        .storage
-        .import_config_from_path(&PathBuf::from(path))?;
+) -> AppResult<()> {
+    export_config_json_core(&RuntimeContext::from_app(&app), path).await
+}
+
+/// Returns the pretty-printed `config.json` text (browser Web UI download export).
+pub(crate) async fn export_config_json_string_core(ctx: &RuntimeContext) -> AppResult<String> {
+    let config = ctx.state().config.read().await.clone();
+    Ok(serde_json::to_string_pretty(&config)?)
+}
+
+async fn apply_imported_config(ctx: &RuntimeContext, mut imported: AppConfig) -> AppResult<AppConfig> {
     for ch in &mut imported.channels {
         ch.normalize_legacy();
     }
 
-    let autostart = app.autolaunch();
-    if imported.system.autostart {
-        let _ = autostart.enable();
-    } else if autostart.is_enabled().unwrap_or(false) {
-        let _ = autostart.disable();
+    if let RuntimeContext::Desktop(app) = ctx {
+        let autostart = app.autolaunch();
+        if imported.system.autostart {
+            let _ = autostart.enable();
+        } else if autostart.is_enabled().unwrap_or(false) {
+            let _ = autostart.disable();
+        }
     }
 
+    let state = ctx.state();
     let resolved = Lang::resolve(imported.system.language);
     state.set_resolved_lang(resolved);
     state.set_debug_mode(imported.system.debug_mode);
@@ -502,11 +620,40 @@ pub async fn import_config_json(
     let paused = state.paused.load(Ordering::Relaxed);
     let watching = if paused { 0 } else { state.watching_count().await };
     let chats = if paused { 0 } else { state.irc_joined_count().await };
-    let _ = refresh_tray_state(&app, resolved, paused, watching, chats);
-    crate::web_ui::sync_web_ui_server(&RuntimeContext::from_app(&app)).await;
+    let _ = ctx.refresh_tray_state(resolved, paused, watching, chats);
+    crate::web_ui::sync_web_ui_server(ctx).await;
     state.engine_notify.notify_one();
     state.radar_notify.notify_one();
-    emit_if_window_open(&app, crate::models::events::EVENT_RADAR_UPDATED, ());
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(crate::models::events::EVENT_RADAR_UPDATED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(imported)
+}
+
+pub(crate) async fn import_config_json_core(
+    ctx: &RuntimeContext,
+    path: String,
+) -> AppResult<AppConfig> {
+    let imported = ctx
+        .state()
+        .storage
+        .import_config_from_path(&PathBuf::from(path))?;
+    apply_imported_config(ctx, imported).await
+}
+
+/// Imports a JSON configuration directly from raw text (browser Web UI file upload import).
+pub(crate) async fn import_config_json_string_core(
+    ctx: &RuntimeContext,
+    raw_json: String,
+) -> AppResult<AppConfig> {
+    let imported: AppConfig = serde_json::from_str(&raw_json)?;
+    apply_imported_config(ctx, imported).await
+}
+
+#[tauri::command]
+pub async fn import_config_json(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    path: String,
+) -> AppResult<AppConfig> {
+    import_config_json_core(&RuntimeContext::from_app(&app), path).await
 }

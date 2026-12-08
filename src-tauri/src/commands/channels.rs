@@ -8,17 +8,15 @@ use crate::models::config::{
 };
 use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
 use crate::models::state::{
-    AppState, CachedChannelState, ChannelRuntimeState, LogCategory, LogEntry,
+    AppState, CachedChannelState, ChannelRuntimeState, DropsAutoFarmState, LogCategory, LogEntry,
 };
 use crate::runtime::RuntimeContext;
-use crate::system::tray::emit_if_window_open;
 
-#[tauri::command]
-pub async fn add_channel(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub(crate) async fn add_channel_core(
+    ctx: &RuntimeContext,
     login: String,
 ) -> AppResult<ChannelConfig> {
+    let state = ctx.state();
     let lang = state.lang();
     let clean = login.trim().trim_start_matches('@').to_lowercase();
     if clean.is_empty() {
@@ -71,7 +69,6 @@ pub async fn add_channel(
         ch
     };
 
-    // Fetch initial live status + points balance immediately (even if offline!)
     let snapshots = state
         .gql
         .fetch_channels_batch(&session, &[new_channel.login.clone()])
@@ -137,17 +134,25 @@ pub async fn add_channel(
     state.push_log(entry.clone()).await;
     state.engine_notify.notify_one();
 
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(new_channel)
 }
 
 #[tauri::command]
-pub async fn remove_channel(
+pub async fn add_channel(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    login: String,
+) -> AppResult<ChannelConfig> {
+    add_channel_core(&RuntimeContext::from_app(&app), login).await
+}
+
+pub(crate) async fn remove_channel_core(
+    ctx: &RuntimeContext,
     channel_id: String,
 ) -> AppResult<()> {
+    let state = ctx.state();
     let removed_login = {
         let mut cfg = state.config.write().await;
         let login = cfg
@@ -203,19 +208,27 @@ pub async fn remove_channel(
             is_debug: false,
         };
         state.push_log(entry.clone()).await;
-        emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
     }
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn reorder_channels(
+pub async fn remove_channel(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    channel_id: String,
+) -> AppResult<()> {
+    remove_channel_core(&RuntimeContext::from_app(&app), channel_id).await
+}
+
+pub(crate) async fn reorder_channels_core(
+    ctx: &RuntimeContext,
     ordered_channel_ids: Vec<String>,
 ) -> AppResult<Vec<ChannelConfig>> {
+    let state = ctx.state();
     let updated = {
         let mut cfg = state.config.write().await;
         let mut reordered = Vec::with_capacity(cfg.channels.len());
@@ -224,7 +237,6 @@ pub async fn reorder_channels(
                 reordered.push(cfg.channels.remove(pos));
             }
         }
-        // Keep any remaining channels that weren't in the list at the end
         reordered.append(&mut cfg.channels);
         for (idx, ch) in reordered.iter_mut().enumerate() {
             ch.priority = idx;
@@ -234,14 +246,22 @@ pub async fn reorder_channels(
         reordered
     };
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn update_channel_settings(
+pub async fn reorder_channels(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    ordered_channel_ids: Vec<String>,
+) -> AppResult<Vec<ChannelConfig>> {
+    reorder_channels_core(&RuntimeContext::from_app(&app), ordered_channel_ids).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_channel_settings_core(
+    ctx: &RuntimeContext,
     channel_id: String,
     enabled: Option<bool>,
     giveaway_monitor: Option<bool>,
@@ -249,6 +269,7 @@ pub async fn update_channel_settings(
     watch_goal: Option<Option<WatchGoalConfig>>,
     reset_watch_goal_progress: Option<bool>,
 ) -> AppResult<ChannelConfig> {
+    let state = ctx.state();
     let lang = state.lang();
     let updated = {
         let mut cfg = state.config.write().await;
@@ -310,16 +331,38 @@ pub async fn update_channel_settings(
         let _ = state.storage.save_state_cache(&cache);
     }
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn set_slot_selection_mode(
+pub async fn update_channel_settings(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    channel_id: String,
+    enabled: Option<bool>,
+    giveaway_monitor: Option<bool>,
+    giveaway_auto_send: Option<Option<bool>>,
+    watch_goal: Option<Option<WatchGoalConfig>>,
+    reset_watch_goal_progress: Option<bool>,
+) -> AppResult<ChannelConfig> {
+    update_channel_settings_core(
+        &RuntimeContext::from_app(&app),
+        channel_id,
+        enabled,
+        giveaway_monitor,
+        giveaway_auto_send,
+        watch_goal,
+        reset_watch_goal_progress,
+    )
+    .await
+}
+
+pub(crate) async fn set_slot_selection_mode_core(
+    ctx: &RuntimeContext,
     mode: SlotSelectionMode,
 ) -> AppResult<WatchingConfig> {
+    let state = ctx.state();
     let cur_s1 = state.slot_1.read().await.clone();
     let cur_s2 = state.slot_2.read().await.clone();
 
@@ -328,7 +371,6 @@ pub async fn set_slot_selection_mode(
         if mode == SlotSelectionMode::Manual
             && cfg.watching.slot_selection_mode != SlotSelectionMode::Manual
         {
-            // Snapshot current active slots into manual slots so locking doesn't abruptly drop them
             if cfg.watching.manual_slot_1.is_none() {
                 cfg.watching.manual_slot_1 = cur_s1;
             }
@@ -341,17 +383,25 @@ pub async fn set_slot_selection_mode(
         cfg.watching.clone()
     };
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn assign_watching_slot(
+pub async fn set_slot_selection_mode(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    mode: SlotSelectionMode,
+) -> AppResult<WatchingConfig> {
+    set_slot_selection_mode_core(&RuntimeContext::from_app(&app), mode).await
+}
+
+pub(crate) async fn assign_watching_slot_core(
+    ctx: &RuntimeContext,
     slot: u8,
     channel_login: Option<String>,
 ) -> AppResult<WatchingConfig> {
+    let state = ctx.state();
     let lang = state.lang();
     if slot != 1 && slot != 2 {
         return Err(AppError::InvalidConfig(i18n::err_invalid_slot(lang)));
@@ -367,7 +417,6 @@ pub async fn assign_watching_slot(
     let updated = {
         let mut cfg = state.config.write().await;
 
-        // If switching from Auto into an explicit slot action, preserve the other active slot
         if cfg.watching.slot_selection_mode == SlotSelectionMode::Auto {
             cfg.watching.slot_selection_mode = SlotSelectionMode::Manual;
             cfg.watching.manual_slot_1 = cur_s1;
@@ -382,14 +431,12 @@ pub async fn assign_watching_slot(
             else {
                 return Err(AppError::InvalidConfig(i18n::err_channel_not_found(lang)));
             };
-            // Ensure the chosen channel is active (`enabled = true`)
             if !ch.is_enabled() {
                 ch.enabled = true;
                 ch.legacy_mode = None;
             }
             let exact = ch.login.to_lowercase();
 
-            // Prevent the same channel from occupying both slots simultaneously
             if slot == 1 {
                 if cfg
                     .watching
@@ -423,26 +470,31 @@ pub async fn assign_watching_slot(
         cfg.watching.clone()
     };
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     if let Some(session) = state.session.read().await.clone() {
-        let app_clone = app.clone();
+        let ctx_clone = ctx.clone();
         tokio::spawn(async move {
-            crate::engine::refresh_drops_and_autoclaim(&RuntimeContext::from_app(&app_clone), &session).await;
+            crate::engine::refresh_drops_and_autoclaim(&ctx_clone, &session).await;
         });
     }
     Ok(updated)
 }
 
-/// Resolves a dual-slot Drops conflict (or switches Drops priority between Slot 1 and Slot 2).
-/// Sets `selected_drops_channel` to the chosen channel (`hidden=false`), keeps the other slot
-/// earning 100% channel points in the background (`hidden=true`), and fires an immediate Spade
-/// heartbeat on both active slots.
 #[tauri::command]
-pub async fn select_drops_focus_channel(
+pub async fn assign_watching_slot(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    slot: u8,
+    channel_login: Option<String>,
+) -> AppResult<WatchingConfig> {
+    assign_watching_slot_core(&RuntimeContext::from_app(&app), slot, channel_login).await
+}
+
+pub(crate) async fn select_drops_focus_channel_core(
+    ctx: &RuntimeContext,
     channel_login: String,
 ) -> AppResult<String> {
+    let state = ctx.state();
     let lang = state.lang();
     let wanted = channel_login.trim().to_lowercase();
     let s1 = state.slot_1.read().await.clone();
@@ -486,63 +538,80 @@ pub async fn select_drops_focus_channel(
         is_debug: false,
     };
     state.push_log(entry.clone()).await;
-    emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_LOG_ADDED, LogAddedPayload { entry });
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
 
-    // Immediately switch the single Usher HLS video stream to the newly chosen Drops channel
-    // and re-send Spade beacons on both active slots so `hidden=false`/`hidden=true` apply right now
     let mut active_logins = vec![exact.clone()];
     if let Some(other_login) = other {
         active_logins.push(other_login);
     }
-    let app_clone = app.clone();
+    let ctx_clone = ctx.clone();
     tokio::spawn(async move {
-        let ctx = RuntimeContext::from_app(&app_clone);
-        crate::engine::run_hls_heartbeat_tick(&ctx).await;
-        crate::engine::send_immediate_spade_for_logins(&ctx, active_logins).await;
+        crate::engine::run_hls_heartbeat_tick(&ctx_clone).await;
+        crate::engine::send_immediate_spade_for_logins(&ctx_clone, active_logins).await;
     });
 
     Ok(exact)
 }
 
 #[tauri::command]
-pub async fn update_watching_config(
+pub async fn select_drops_focus_channel(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    channel_login: String,
+) -> AppResult<String> {
+    select_drops_focus_channel_core(&RuntimeContext::from_app(&app), channel_login).await
+}
+
+pub(crate) async fn update_watching_config_core(
+    ctx: &RuntimeContext,
     watching: WatchingConfig,
 ) -> AppResult<WatchingConfig> {
+    let state = ctx.state();
     let mut cfg = state.config.write().await;
     cfg.watching = watching.clone();
     state.storage.save_config(&cfg)?;
     drop(cfg);
 
-    crate::engine::sync_all_sockets_and_slots(&RuntimeContext::from_app(&app)).await;
+    crate::engine::sync_all_sockets_and_slots(ctx).await;
     Ok(watching)
 }
 
 #[tauri::command]
-pub async fn update_giveaway_config(
+pub async fn update_watching_config(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+    watching: WatchingConfig,
+) -> AppResult<WatchingConfig> {
+    update_watching_config_core(&RuntimeContext::from_app(&app), watching).await
+}
+
+pub(crate) async fn update_giveaway_config_core(
+    ctx: &RuntimeContext,
     giveaways: GiveawayConfig,
 ) -> AppResult<GiveawayConfig> {
+    let state = ctx.state();
     let mut cfg = state.config.write().await;
     cfg.giveaways = giveaways.clone();
     state.storage.save_config(&cfg)?;
     drop(cfg);
 
     state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(giveaways)
 }
 
-/// Immediately refreshes live status and channel points balances for ALL channels
-/// (including offline channels) in batched GraphQL requests.
 #[tauri::command]
-pub async fn refresh_all_channels_now(
+pub async fn update_giveaway_config(
     app: AppHandle,
-    state: State<'_, AppState>,
-) -> AppResult<usize> {
+    _state: State<'_, AppState>,
+    giveaways: GiveawayConfig,
+) -> AppResult<GiveawayConfig> {
+    update_giveaway_config_core(&RuntimeContext::from_app(&app), giveaways).await
+}
+
+pub(crate) async fn refresh_all_channels_now_core(ctx: &RuntimeContext) -> AppResult<usize> {
+    let state = ctx.state();
     let lang = state.lang();
     let session = state
         .session
@@ -621,15 +690,20 @@ pub async fn refresh_all_channels_now(
     }
 
     state.engine_notify.notify_one();
-    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+    ctx.emit_if_window_open(EVENT_STATE_CHANGED, ());
     Ok(count)
 }
 
 #[tauri::command]
-pub async fn refresh_drops_now(
+pub async fn refresh_all_channels_now(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
 ) -> AppResult<usize> {
+    refresh_all_channels_now_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn refresh_drops_now_core(ctx: &RuntimeContext) -> AppResult<usize> {
+    let state = ctx.state();
     let lang = state.lang();
     let session = state
         .session
@@ -638,16 +712,23 @@ pub async fn refresh_drops_now(
         .clone()
         .ok_or_else(|| AppError::Auth(i18n::err_not_signed_in(lang)))?;
 
-    let count = crate::engine::refresh_drops_and_autoclaim_forced(&RuntimeContext::from_app(&app), &session).await;
+    let count = crate::engine::refresh_drops_and_autoclaim_forced(ctx, &session).await;
     Ok(count)
 }
 
 #[tauri::command]
-pub async fn claim_drop_now(
+pub async fn refresh_drops_now(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
+) -> AppResult<usize> {
+    refresh_drops_now_core(&RuntimeContext::from_app(&app)).await
+}
+
+pub(crate) async fn claim_drop_now_core(
+    ctx: &RuntimeContext,
     drop_instance_id: String,
 ) -> AppResult<bool> {
+    let state = ctx.state();
     let lang = state.lang();
     let session = state
         .session
@@ -662,20 +743,40 @@ pub async fn claim_drop_now(
         .await?;
 
     if claimed {
-        let _ = crate::engine::refresh_drops_and_autoclaim(&RuntimeContext::from_app(&app), &session).await;
+        let _ = crate::engine::refresh_drops_and_autoclaim(ctx, &session).await;
     }
     Ok(claimed)
+}
+
+#[tauri::command]
+pub async fn claim_drop_now(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    drop_instance_id: String,
+) -> AppResult<bool> {
+    claim_drop_now_core(&RuntimeContext::from_app(&app), drop_instance_id).await
+}
+
+pub(crate) async fn start_campaign_auto_farm_core(
+    ctx: &RuntimeContext,
+    campaign_id: String,
+) -> AppResult<DropsAutoFarmState> {
+    crate::engine::start_campaign_auto_farm_internal(ctx, &campaign_id).await
 }
 
 #[tauri::command]
 pub async fn start_campaign_auto_farm(
     app: AppHandle,
     campaign_id: String,
-) -> AppResult<crate::models::state::DropsAutoFarmState> {
-    crate::engine::start_campaign_auto_farm_internal(&RuntimeContext::from_app(&app), &campaign_id).await
+) -> AppResult<DropsAutoFarmState> {
+    start_campaign_auto_farm_core(&RuntimeContext::from_app(&app), campaign_id).await
+}
+
+pub(crate) async fn stop_campaign_auto_farm_core(ctx: &RuntimeContext) -> AppResult<()> {
+    crate::engine::stop_campaign_auto_farm_internal(ctx, false).await
 }
 
 #[tauri::command]
 pub async fn stop_campaign_auto_farm(app: AppHandle) -> AppResult<()> {
-    crate::engine::stop_campaign_auto_farm_internal(&RuntimeContext::from_app(&app), false).await
+    stop_campaign_auto_farm_core(&RuntimeContext::from_app(&app)).await
 }

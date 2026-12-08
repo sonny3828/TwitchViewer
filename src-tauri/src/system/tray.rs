@@ -183,12 +183,16 @@ pub fn ensure_main_window(app: &AppHandle) -> AppResult<()> {
     Ok(())
 }
 
-/// Emits a Tauri event ONLY if the main WebView window is currently alive.
+/// Emits a Tauri event ONLY if the main WebView window is currently alive,
+/// and simultaneously broadcasts it to any connected `--web-ui` SSE clients.
 pub fn emit_if_window_open<S: serde::Serialize + Clone>(
     app: &AppHandle,
     event: &str,
     payload: S,
 ) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.broadcast_web_event(event, &payload);
+    }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.emit(event, payload);
     }

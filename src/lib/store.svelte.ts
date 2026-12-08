@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { bridgeListen as listen, type UnlistenFn } from "./bridge";
 import { api } from "./api";
 import { i18n } from "../i18n/index.svelte";
 import type {
@@ -137,6 +137,10 @@ class AppStore {
   }
 
   async init() {
+    this.destroy();
+    if (!this.snapshot) {
+      this.loading = true;
+    }
     await this.refresh();
     await Promise.all([
       this.refreshLogs(),

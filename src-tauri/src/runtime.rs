@@ -44,8 +44,14 @@ impl RuntimeContext {
     }
 
     pub fn emit_if_window_open<S: Serialize + Clone>(&self, event: &str, payload: S) {
-        if let Self::Desktop(app) = self {
-            crate::system::tray::emit_if_window_open(app, event, payload);
+        match self {
+            Self::Desktop(app) => {
+                // `tray::emit_if_window_open` also broadcasts to connected Web UI SSE clients.
+                crate::system::tray::emit_if_window_open(app, event, payload);
+            }
+            Self::Headless(state) => {
+                state.broadcast_web_event(event, &payload);
+            }
         }
     }
 

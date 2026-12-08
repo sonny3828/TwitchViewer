@@ -583,7 +583,7 @@ export const fr: Record<TranslationKey, string> = {
 
   // Interface Web intégrée optionnelle (--web-ui)
   "settings.webui.title": "Interface Web distante (--web-ui)",
-  "settings.webui.desc": "Tableau de bord web léger et responsive pour piloter TwitchViewer depuis un smartphone (fonctionne en parallèle de l'app bureau ou en mode --headless). Désactivé par défaut.",
+  "settings.webui.desc": "Serveur HTTP intégré optionnel servant l'interface complète de TwitchViewer (100 % de parité bureau, compatible mobile) depuis n'importe quel navigateur (en parallèle du bureau ou en mode --headless). Désactivé par défaut.",
   "settings.webui.status_off": "Désactivée (aucun port ouvert)",
   "settings.webui.status_on": "Active sur {url}",
   "settings.webui.enable": "Activer l'interface Web intégrée",
@@ -603,4 +603,17 @@ export const fr: Record<TranslationKey, string> = {
   "settings.webui.toast_saved": "Paramètres de l'interface Web appliqués.",
   "settings.webui.toast_copied": "Copié dans le presse-papiers.",
   "settings.webui.toast_regen": "Nouveau mot de passe généré et appliqué.",
+  "settings.toast.exported_download": "Configuration téléchargée sous twitchviewer-config.json.",
+
+  // Écran de connexion Interface Web distante (navigateur)
+  "webui.login.subtitle": "Interface Web distante — Connectez-vous pour piloter votre instance TwitchViewer.",
+  "webui.login.password_label": "Mot de passe Web UI",
+  "webui.login.password_ph": "Saisir le mot de passe…",
+  "webui.login.submit": "Déverrouiller le panneau",
+  "webui.login.submitting": "Connexion…",
+  "webui.login.hint": "Retrouvez ou modifiez le mot de passe dans config.json (web_ui.web_ui_password) ou via --set-web-password.",
+  "webui.login.err_empty": "Veuillez saisir le mot de passe Web UI.",
+  "webui.login.err_invalid": "Mot de passe incorrect.",
+  "webui.btn.lock": "Verrouiller",
+  "webui.tooltip.lock": "Fermer la session de l'interface Web distante",
 };

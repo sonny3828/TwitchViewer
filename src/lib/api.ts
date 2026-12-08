@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { bridgeInvoke as invoke } from "./bridge";
 import type {
   AppConfig,
   AppSnapshot,
@@ -72,8 +72,11 @@ export const api = {
   closeToTrayNow: () => invoke<void>("close_to_tray_now"),
   exportConfigJson: (path: string) =>
     invoke<void>("export_config_json", { path }),
+  exportConfigJsonString: () => invoke<string>("export_config_json_string"),
   importConfigJson: (path: string) =>
     invoke<AppConfig>("import_config_json", { path }),
+  importConfigJsonString: (rawJson: string) =>
+    invoke<AppConfig>("import_config_json_string", { rawJson }),
 
   // Twitch Auth
   startTwitchDeviceFlow: (customClientId?: string) =>

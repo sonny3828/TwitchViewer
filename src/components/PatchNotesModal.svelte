@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { bridgeOpenUrl as openUrl } from "../lib/bridge";
   import { appStore } from "../lib/store.svelte";
   import { parseSimpleMarkdown } from "../lib/markdown";
   import { i18n, t } from "../i18n/index.svelte";

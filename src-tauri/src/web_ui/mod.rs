@@ -1,9 +1,12 @@
+pub mod invoke;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rand::Rng;
+use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,14 +14,18 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, RwLock};
 
 use crate::i18n;
-use crate::models::config::{ChannelConfig, SlotSelectionMode, WebUiConfig};
-use crate::models::events::{LogAddedPayload, PausedChangedPayload, EVENT_LOG_ADDED, EVENT_PAUSED_CHANGED, EVENT_STATE_CHANGED};
-use crate::models::state::{ChannelRuntimeState, LogCategory, LogEntry};
-use crate::runtime::{emit_if_window_open, refresh_tray_state, RuntimeContext};
-use crate::system::metrics::current_process_memory;
+use crate::models::config::WebUiConfig;
+use crate::models::events::{LogAddedPayload, EVENT_LOG_ADDED, EVENT_STATE_CHANGED};
+use crate::models::state::{LogCategory, LogEntry};
+use crate::runtime::{emit_if_window_open, RuntimeContext};
 
-const WEB_UI_HTML: &str = include_str!("web_ui.html");
-const MAX_HTTP_REQ_BYTES: usize = 65_536;
+/// Full compiled Svelte 5 frontend (`../dist` produced by `npm run build`), embedded directly
+/// inside the single binary so `--web-ui` delivers 100% desktop feature parity with zero external files.
+#[derive(RustEmbed)]
+#[folder = "../dist"]
+struct FrontendAssets;
+
+const MAX_HTTP_REQ_BYTES: usize = 2 * 1024 * 1024;
 const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 const SESSION_COOKIE_NAME: &str = "tv_session";
 
@@ -161,17 +168,14 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 /// Resolves effective `(enabled, bind_ip, port, password)` combining persisted config & CLI overrides.
 pub fn resolve_effective_web_ui(cfg: &WebUiConfig, cli: &CliOptions) -> (bool, String, u16, String) {
     let enabled = cfg.web_ui_enabled || cli.web_ui;
-    let bind = cli
-        .web_bind
-        .clone()
-        .unwrap_or_else(|| {
-            let trimmed = cfg.web_ui_bind.trim();
-            if trimmed.is_empty() {
-                "127.0.0.1".to_string()
-            } else {
-                trimmed.to_string()
-            }
-        });
+    let bind = cli.web_bind.clone().unwrap_or_else(|| {
+        let trimmed = cfg.web_ui_bind.trim();
+        if trimmed.is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    });
     let port = cli
         .web_port
         .unwrap_or(if cfg.web_ui_port == 0 { 8787 } else { cfg.web_ui_port });
@@ -193,7 +197,10 @@ pub async fn stop_web_ui_server(app: &RuntimeContext) {
 
 /// Starts, restarts, or stops the optional HTTP Web UI server based on current config + CLI flags.
 /// Strictly guarantees **no port is bound** while disabled.
-pub async fn sync_web_ui_server(app: &RuntimeContext) {
+pub fn sync_web_ui_server<'a>(
+    app: &'a RuntimeContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
     let state = app.state();
     let cli = state.cli_options.clone();
     let mut web_cfg = state.config.read().await.web_ui.clone();
@@ -221,8 +228,6 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
         return;
     }
 
-    // If `--web-password` / `TWITCHVIEWER_WEB_PASSWORD` was supplied, persist it if different;
-    // otherwise auto-generate a random 16-character password on first enable if empty.
     let config_path = state
         .storage
         .base_dir()
@@ -248,14 +253,12 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
                 if ct_eq(cur_pw.as_str(), &password) {
                     return;
                 }
-                // Update password in-place without dropping the listener
                 *cur_pw = password.clone();
                 return;
             }
         }
     }
 
-    // Stop any previous listener before rebinding
     if let Some(prev) = state.web_ui_server.write().await.take() {
         let _ = prev.shutdown_tx.send(true);
         tokio::time::sleep(Duration::from_millis(80)).await;
@@ -301,7 +304,7 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
         tracing::info!("{gen_msg}");
     }
     tracing::info!(
-        "[Web UI] Listening on {display_url} (password-protected; password stored in {})",
+        "[Web UI] Full dashboard listening on {display_url} (password-protected; password stored in {})",
         config_path.display()
     );
     let entry = LogEntry {
@@ -335,8 +338,9 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
                             let app_req = app_clone.clone();
                             let sess_req = sessions.clone();
                             let pw_req = password_arc.clone();
+                            let shut_req = shutdown_rx.clone();
                             tokio::spawn(async move {
-                                let _ = handle_connection(stream, app_req, sess_req, pw_req).await;
+                                let _ = handle_connection(stream, app_req, sess_req, pw_req, shut_req).await;
                             });
                         }
                         Err(err) => {
@@ -348,6 +352,7 @@ pub async fn sync_web_ui_server(app: &RuntimeContext) {
             }
         }
     });
+    })
 }
 
 #[derive(Debug)]
@@ -366,11 +371,7 @@ fn parse_http_request(raw: &[u8]) -> Option<ParsedHttpRequest> {
     let mut parts = req_line.split_whitespace();
     let method = parts.next()?.to_ascii_uppercase();
     let full_target = parts.next()?;
-    let path = full_target
-        .split('?')
-        .next()
-        .unwrap_or("/")
-        .to_string();
+    let path = full_target.split('?').next().unwrap_or("/").to_string();
 
     let mut headers = HashMap::new();
     for line in lines {
@@ -422,13 +423,38 @@ async fn is_authenticated(
     let Some(token) = extract_session_token(headers) else {
         return false;
     };
-    let mut map = sessions.write().await;
-    map.retain(|_, created| created.elapsed() < SESSION_TTL);
-    if let Some(ts) = map.get_mut(&token) {
-        *ts = Instant::now();
-        true
+    let guard = sessions.read().await;
+    guard
+        .iter()
+        .any(|(k, created)| ct_eq(k, &token) && created.elapsed() < SESSION_TTL)
+}
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
     } else {
-        false
+        "application/octet-stream"
     }
 }
 
@@ -440,7 +466,7 @@ async fn write_response(
     body: &[u8],
 ) -> std::io::Result<()> {
     let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n",
         body.len()
     );
     for (k, v) in extra_headers {
@@ -458,15 +484,120 @@ async fn write_json(
     extra_headers: &[(&str, String)],
     val: &Value,
 ) -> std::io::Result<()> {
+    let mut headers: Vec<(&str, String)> = vec![("Cache-Control", "no-store".to_string())];
+    headers.extend(extra_headers.iter().cloned());
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
+    write_response(stream, status, "application/json; charset=utf-8", &headers, &bytes).await
+}
+
+async fn serve_embedded_asset(stream: &mut TcpStream, req_path: &str) -> std::io::Result<()> {
+    let clean = req_path.trim_start_matches('/');
+    // Guard against path traversal
+    if clean.contains("..") {
+        return write_response(
+            stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            &[],
+            b"Invalid path",
+        )
+        .await;
+    }
+
+    let lookup = if clean.is_empty() { "index.html" } else { clean };
+    if let Some(asset) = FrontendAssets::get(lookup) {
+        let ct = content_type_for_path(lookup);
+        let cache = if lookup.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return write_response(
+            stream,
+            "200 OK",
+            ct,
+            &[("Cache-Control", cache.to_string())],
+            asset.data.as_ref(),
+        )
+        .await;
+    }
+
+    // SPA fallback to index.html for client-side routes (non-/api, non-asset paths)
+    if !clean.starts_with("api/") && !clean.contains('.') {
+        if let Some(index) = FrontendAssets::get("index.html") {
+            return write_response(
+                stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-cache".to_string())],
+                index.data.as_ref(),
+            )
+            .await;
+        }
+    }
+
     write_response(
         stream,
-        status,
-        "application/json; charset=utf-8",
-        extra_headers,
-        &bytes,
+        "404 Not Found",
+        "text/plain; charset=utf-8",
+        &[],
+        b"Not Found",
     )
     .await
+}
+
+async fn serve_sse_events(
+    mut stream: TcpStream,
+    app: RuntimeContext,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n: connected\n\n";
+    stream.write_all(head.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut rx = app.state().web_events_tx.subscribe();
+    let mut ping = tokio::time::interval(Duration::from_secs(20));
+    ping.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = ping.tick() => {
+                if stream.write_all(b": ping\n\n").await.is_err() || stream.flush().await.is_err() {
+                    break;
+                }
+            }
+            ev_res = rx.recv() => {
+                match ev_res {
+                    Ok(ev) => {
+                        if let Ok(json_line) = serde_json::to_string(&ev) {
+                            let frame = format!("data: {json_line}\n\n");
+                            if stream.write_all(frame.as_bytes()).await.is_err()
+                                || stream.flush().await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Ask client to refresh snapshot after any burst lag
+                        let frame = "data: {\"event\":\"tv://state-changed\",\"payload\":null}\n\n";
+                        if stream.write_all(frame.as_bytes()).await.is_err()
+                            || stream.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn handle_connection(
@@ -474,29 +605,30 @@ async fn handle_connection(
     app: RuntimeContext,
     sessions: Arc<RwLock<HashMap<String, Instant>>>,
     expected_password: Arc<RwLock<String>>,
+    shutdown_rx: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 2048];
+    let mut tmp = [0u8; 4096];
     let mut expected_total: Option<usize> = None;
 
-    let read_res = tokio::time::timeout(Duration::from_secs(5), async {
+    let read_res = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let n = stream.read(&mut chunk).await?;
+            let n = stream.read(&mut tmp).await?;
             if n == 0 {
                 break;
             }
-            buf.extend_from_slice(&chunk[..n]);
+            buf.extend_from_slice(&tmp[..n]);
             if buf.len() > MAX_HTTP_REQ_BYTES {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "request too large",
+                    "Request too large",
                 ));
             }
             if expected_total.is_none() {
                 if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = std::str::from_utf8(&buf[..pos]).unwrap_or("");
+                    let head = std::str::from_utf8(&buf[..pos]).unwrap_or_default();
                     let content_len = head
-                        .split("\r\n")
+                        .lines()
                         .find_map(|l| {
                             let (k, v) = l.split_once(':')?;
                             if k.trim().eq_ignore_ascii_case("content-length") {
@@ -539,16 +671,9 @@ async fn handle_connection(
         .await;
     };
 
-    // 1. Public routes: HTML shell, auth status, login, logout
-    if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
-        return write_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            &[],
-            WEB_UI_HTML.as_bytes(),
-        )
-        .await;
+    // 1. Static embedded Svelte 5 frontend assets (all non-/api/* GET requests)
+    if req.method == "GET" && !req.path.starts_with("/api/") {
+        return serve_embedded_asset(&mut stream, &req.path).await;
     }
 
     let state = app.state();
@@ -557,6 +682,7 @@ async fn handle_connection(
         crate::i18n::Lang::En => "en",
     };
 
+    // 2. Public Web UI Auth endpoints
     if req.method == "GET" && req.path == "/api/auth/status" {
         let authed = is_authenticated(&req.headers, &sessions).await;
         return write_json(
@@ -627,7 +753,7 @@ async fn handle_connection(
         .await;
     }
 
-    // 2. All remaining /api/* endpoints require valid session authentication
+    // 3. All remaining /api/* endpoints strictly require valid session authentication
     if !is_authenticated(&req.headers, &sessions).await {
         return write_json(
             &mut stream,
@@ -638,591 +764,121 @@ async fn handle_connection(
         .await;
     }
 
-    match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/auth/password") => {
-            #[derive(Deserialize)]
-            struct ChangePwBody {
-                current_password: String,
-                new_password: String,
-            }
-            let Ok(body) = serde_json::from_slice::<ChangePwBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Invalid password payload" }),
-                )
-                .await;
-            };
-            let lang = state.lang();
-            let current_expected = expected_password.read().await.clone();
-            if !ct_eq(body.current_password.trim(), current_expected.as_str()) {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_web_password_wrong_current(lang) }),
-                )
-                .await;
-            }
-            let new_pw = body.new_password.trim().to_string();
-            if new_pw.chars().count() < 4 {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_web_password_too_short(lang) }),
-                )
-                .await;
-            }
-            {
-                let mut cfg = state.config.write().await;
-                cfg.web_ui.web_ui_password = new_pw.clone();
-                if let Err(err) = state.storage.save_config(&cfg) {
-                    return write_json(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        &[],
-                        &json!({ "error": err.to_string() }),
-                    )
-                    .await;
-                }
-            }
-            *expected_password.write().await = new_pw;
-            if let Some(caller_tok) = extract_session_token(&req.headers) {
-                let mut map = sessions.write().await;
-                map.retain(|k, _| ct_eq(k, &caller_tok));
-            }
-            let entry = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::System,
-                channel_login: None,
-                message: i18n::log_web_ui_password_changed(lang),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-                is_debug: false,
-            };
-            if state.push_log(entry.clone()).await {
-                emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-            }
-            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
-        }
-        ("GET", "/api/overview") => {
-            let auth = state.auth.read().await.clone();
-            let paused = state.paused.load(std::sync::atomic::Ordering::Relaxed);
-            let hermes = state
-                .hermes_connected
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let irc = state
-                .irc_connected
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let slot_1 = state.slot_1.read().await.clone();
-            let slot_2 = state.slot_2.read().await.clone();
-            let selected_drops_channel = state.selected_drops_channel.read().await.clone();
-            let drops_auto_farm = state.auto_farm.read().await.clone();
-            let stats = state.stats.read().await.clone();
-            let memory = current_process_memory();
-            write_json(
-                &mut stream,
-                "200 OK",
-                &[],
-                &json!({
-                    "auth": auth,
-                    "paused": paused,
-                    "resolved_language": lang_str,
-                    "hermes_connected": hermes,
-                    "irc_connected": irc,
-                    "slot_1": slot_1,
-                    "slot_2": slot_2,
-                    "selected_drops_channel": selected_drops_channel,
-                    "drops_auto_farm": drops_auto_farm,
-                    "stats": stats,
-                    "memory": memory,
-                    "debug_mode": state.is_debug_mode()
-                }),
-            )
-            .await
-        }
-        ("POST", "/api/pause") => {
-            #[derive(Deserialize)]
-            struct PauseBody {
-                paused: bool,
-            }
-            let Ok(body) = serde_json::from_slice::<PauseBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Invalid payload" }),
-                )
-                .await;
-            };
-            let lang = state.lang();
-            state
-                .paused
-                .store(body.paused, std::sync::atomic::Ordering::Relaxed);
-            let watching = if body.paused {
-                0
-            } else {
-                state.watching_count().await
-            };
-            let chats = if body.paused {
-                0
-            } else {
-                state.irc_joined_count().await
-            };
-            let _ = refresh_tray_state(&app, lang, body.paused, watching, chats);
-            let entry = LogEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp: Utc::now(),
-                category: LogCategory::System,
-                channel_login: None,
-                message: i18n::log_paused_from_ui(lang, body.paused),
-                giveaway_command: None,
-                giveaway_auto_sent: None,
-                is_debug: false,
-            };
-            state.push_log(entry.clone()).await;
-            state.engine_notify.notify_one();
-            emit_if_window_open(
-                &app,
-                EVENT_PAUSED_CHANGED,
-                PausedChangedPayload {
-                    paused: body.paused,
-                },
-            );
-            emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
-            write_json(&mut stream, "200 OK", &[], &json!({ "paused": body.paused })).await
-        }
-        ("GET", "/api/drops") => {
-            let drops = state.drops.read().await.clone();
-            let active_campaigns = state.active_campaigns.read().await.clone();
-            let drops_auto_farm = state.auto_farm.read().await.clone();
-            let slot_1 = state.slot_1.read().await.clone();
-            let slot_2 = state.slot_2.read().await.clone();
-            write_json(
-                &mut stream,
-                "200 OK",
-                &[],
-                &json!({
-                    "drops": drops,
-                    "active_campaigns": active_campaigns,
-                    "drops_auto_farm": drops_auto_farm,
-                    "slot_1": slot_1,
-                    "slot_2": slot_2
-                }),
-            )
-            .await
-        }
-        ("POST", "/api/drops/farm") => {
-            #[derive(Deserialize)]
-            struct FarmBody {
-                campaign_id: String,
-            }
-            let Ok(body) = serde_json::from_slice::<FarmBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Missing campaign_id" }),
-                )
-                .await;
-            };
-            match crate::engine::start_campaign_auto_farm_internal(&app, &body.campaign_id).await {
-                Ok(af) => write_json(&mut stream, "200 OK", &[], &json!(af)).await,
-                Err(err) => {
-                    write_json(
-                        &mut stream,
-                        "400 Bad Request",
-                        &[],
-                        &json!({ "error": err.to_string() }),
-                    )
-                    .await
-                }
-            }
-        }
-        ("POST", "/api/drops/stop") => {
-            let _ = crate::engine::stop_campaign_auto_farm_internal(&app, false).await;
-            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
-        }
-        ("POST", "/api/drops/refresh") => {
-            let Some(session) = state.session.read().await.clone() else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_not_signed_in(state.lang()) }),
-                )
-                .await;
-            };
-            let n = crate::engine::refresh_drops_and_autoclaim_with_force(&app, &session, true).await;
-            write_json(&mut stream, "200 OK", &[], &json!({ "count": n })).await
-        }
-        ("GET", "/api/channels") => {
-            let (channels, watching) = {
-                let cfg = state.config.read().await;
-                (cfg.channels.clone(), cfg.watching.clone())
-            };
-            let channels_runtime = state.channels_runtime.read().await.clone();
-            let slot_1 = state.slot_1.read().await.clone();
-            let slot_2 = state.slot_2.read().await.clone();
-            let selected_drops_channel = state.selected_drops_channel.read().await.clone();
-            let drops_auto_farm = state.auto_farm.read().await.clone();
-            let recent_giveaways = state.stats.read().await.recent_giveaways.clone();
-            write_json(
-                &mut stream,
-                "200 OK",
-                &[],
-                &json!({
-                    "channels": channels,
-                    "channels_runtime": channels_runtime,
-                    "slot_1": slot_1,
-                    "slot_2": slot_2,
-                    "slot_selection_mode": watching.slot_selection_mode,
-                    "max_active_watching_slots": watching.max_active_watching_slots,
-                    "manual_slot_1": watching.manual_slot_1,
-                    "manual_slot_2": watching.manual_slot_2,
-                    "selected_drops_channel": selected_drops_channel,
-                    "drops_auto_farm": drops_auto_farm,
-                    "recent_giveaways": recent_giveaways
-                }),
-            )
-            .await
-        }
-        ("POST", "/api/slots/mode") => {
-            #[derive(Deserialize)]
-            struct ModeBody {
-                mode: SlotSelectionMode,
-            }
-            let Ok(body) = serde_json::from_slice::<ModeBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Invalid slot mode" }),
-                )
-                .await;
-            };
-            let cur_s1 = state.slot_1.read().await.clone();
-            let cur_s2 = state.slot_2.read().await.clone();
-            {
-                let mut cfg = state.config.write().await;
-                if body.mode == SlotSelectionMode::Manual
-                    && cfg.watching.slot_selection_mode != SlotSelectionMode::Manual
-                {
-                    if cfg.watching.manual_slot_1.is_none() {
-                        cfg.watching.manual_slot_1 = cur_s1;
-                    }
-                    if cfg.watching.manual_slot_2.is_none() {
-                        cfg.watching.manual_slot_2 = cur_s2;
-                    }
-                }
-                cfg.watching.slot_selection_mode = body.mode;
-                let _ = state.storage.save_config(&cfg);
-            }
-            crate::engine::sync_all_sockets_and_slots(&app).await;
-            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-            write_json(&mut stream, "200 OK", &[], &json!({ "mode": body.mode })).await
-        }
-        ("POST", "/api/slots/assign") => {
-            #[derive(Deserialize)]
-            struct AssignSlotBody {
-                slot: u8,
-                channel_login: Option<String>,
-            }
-            let Ok(body) = serde_json::from_slice::<AssignSlotBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Missing slot" }),
-                )
-                .await;
-            };
-            let lang = state.lang();
-            if body.slot != 1 && body.slot != 2 {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_invalid_slot(lang) }),
-                )
-                .await;
-            }
-            let normalized = body
-                .channel_login
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty());
-            let cur_s1 = state.slot_1.read().await.clone();
-            let cur_s2 = state.slot_2.read().await.clone();
-            let err_msg: Option<String> = {
-                let mut cfg = state.config.write().await;
-                if cfg.watching.slot_selection_mode == SlotSelectionMode::Auto {
-                    cfg.watching.slot_selection_mode = SlotSelectionMode::Manual;
-                    cfg.watching.manual_slot_1 = cur_s1;
-                    cfg.watching.manual_slot_2 = cur_s2;
-                }
-                if let Some(ref target_login) = normalized {
-                    if let Some(ch) = cfg
-                        .channels
-                        .iter_mut()
-                        .find(|c| c.login.eq_ignore_ascii_case(target_login))
-                    {
-                        if !ch.is_enabled() {
-                            ch.enabled = true;
-                            ch.legacy_mode = None;
-                        }
-                        let exact = ch.login.to_lowercase();
-                        if body.slot == 1 {
-                            if cfg
-                                .watching
-                                .manual_slot_2
-                                .as_deref()
-                                .map(|s| s.eq_ignore_ascii_case(&exact))
-                                .unwrap_or(false)
-                            {
-                                cfg.watching.manual_slot_2 = None;
-                            }
-                            cfg.watching.manual_slot_1 = Some(exact);
-                        } else {
-                            if cfg
-                                .watching
-                                .manual_slot_1
-                                .as_deref()
-                                .map(|s| s.eq_ignore_ascii_case(&exact))
-                                .unwrap_or(false)
-                            {
-                                cfg.watching.manual_slot_1 = None;
-                            }
-                            cfg.watching.manual_slot_2 = Some(exact);
-                        }
-                        let _ = state.storage.save_config(&cfg);
-                        None
-                    } else {
-                        Some(i18n::err_channel_not_found(lang))
-                    }
-                } else {
-                    if body.slot == 1 {
-                        cfg.watching.manual_slot_1 = None;
-                    } else {
-                        cfg.watching.manual_slot_2 = None;
-                    }
-                    let _ = state.storage.save_config(&cfg);
-                    None
-                }
-            };
-            if let Some(err) = err_msg {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": err }),
-                )
-                .await;
-            }
-            crate::engine::sync_all_sockets_and_slots(&app).await;
-            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
-        }
-        ("POST", "/api/channels/add") => {
-            #[derive(Deserialize)]
-            struct AddChBody {
-                login: String,
-            }
-            let Ok(body) = serde_json::from_slice::<AddChBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Missing login" }),
-                )
-                .await;
-            };
-            let lang = state.lang();
-            let clean = body.login.trim().trim_start_matches('@').to_lowercase();
-            let Some(session) = state.session.read().await.clone() else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_not_signed_in(lang) }),
-                )
-                .await;
-            };
-            match state.gql.fetch_user_by_login(&session, &clean).await {
-                Ok(profile) => {
-                    let mut cfg = state.config.write().await;
-                    if cfg
-                        .channels
-                        .iter()
-                        .any(|c| c.channel_id == profile.id || c.login.eq_ignore_ascii_case(&profile.login))
-                    {
-                        return write_json(
-                            &mut stream,
-                            "400 Bad Request",
-                            &[],
-                            &json!({ "error": i18n::err_channel_already_exists(lang, &profile.display_name) }),
-                        )
-                        .await;
-                    }
-                    let next_prio = cfg.channels.len();
-                    let ch = ChannelConfig {
-                        login: profile.login.clone(),
-                        channel_id: profile.id.clone(),
-                        display_name: profile.display_name.clone(),
-                        avatar_url: profile.avatar_url.clone(),
-                        priority: next_prio,
-                        enabled: true,
-                        legacy_mode: None,
-                        giveaway_monitor: true,
-                        giveaway_auto_send: None,
-                        watch_goal: None,
-                    };
-                    cfg.channels.push(ch.clone());
-                    let _ = state.storage.save_config(&cfg);
-                    drop(cfg);
-
-                    state.channels_runtime.write().await.insert(
-                        profile.id.clone(),
-                        ChannelRuntimeState {
-                            channel_id: profile.id.clone(),
-                            login: profile.login.clone(),
-                            ..Default::default()
-                        },
-                    );
-                    let app_sync = app.clone();
-                    let sess_sync = session.clone();
-                    let login_sync = profile.login.clone();
-                    tokio::spawn(async move {
-                        let st = app_sync.state();
-                        if let Ok(snaps) = st
-                            .gql
-                            .fetch_channels_batch(&sess_sync, &[login_sync])
-                            .await
-                        {
-                            if let Some(snap) = snaps.into_iter().next() {
-                                let now = Utc::now();
-                                st.channels_runtime.write().await.insert(
-                                    snap.channel_id.clone(),
-                                    ChannelRuntimeState {
-                                        channel_id: snap.channel_id.clone(),
-                                        login: snap.login.clone(),
-                                        is_live: snap.is_live,
-                                        broadcast_id: snap.broadcast_id,
-                                        game_id: snap.game_id,
-                                        game_name: snap.game_name,
-                                        title: snap.title,
-                                        viewer_count: snap.viewer_count,
-                                        has_drops_tag: snap.has_drops_tag,
-                                        has_active_drops: false,
-                                        points_balance: snap.points_balance,
-                                        points_updated_at: snap.points_balance.map(|_| now),
-                                        available_claim_id: snap.available_claim_id,
-                                        ..Default::default()
-                                    },
-                                );
-                            }
-                        }
-                        crate::engine::sync_all_sockets_and_slots(&app_sync).await;
-                    });
-                    emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-                    write_json(&mut stream, "200 OK", &[], &json!(ch)).await
-                }
-                Err(err) => {
-                    write_json(
-                        &mut stream,
-                        "400 Bad Request",
-                        &[],
-                        &json!({ "error": err.to_string() }),
-                    )
-                    .await
-                }
-            }
-        }
-        ("POST", "/api/channels/remove") => {
-            #[derive(Deserialize)]
-            struct RmChBody {
-                channel_id: String,
-            }
-            let Ok(body) = serde_json::from_slice::<RmChBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Missing channel_id" }),
-                )
-                .await;
-            };
-            {
-                let mut cfg = state.config.write().await;
-                cfg.channels.retain(|c| c.channel_id != body.channel_id);
-                for (i, ch) in cfg.channels.iter_mut().enumerate() {
-                    ch.priority = i;
-                }
-                let _ = state.storage.save_config(&cfg);
-            }
-            state.channels_runtime.write().await.remove(&body.channel_id);
-            crate::engine::sync_all_sockets_and_slots(&app).await;
-            write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await
-        }
-        ("POST", "/api/channels/drops-focus") => {
-            #[derive(Deserialize)]
-            struct FocusBody {
-                channel_login: String,
-            }
-            let Ok(body) = serde_json::from_slice::<FocusBody>(&req.body) else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": "Missing channel_login" }),
-                )
-                .await;
-            };
-            let wanted = body.channel_login.trim().to_lowercase();
-            let s1 = state.slot_1.read().await.clone();
-            let s2 = state.slot_2.read().await.clone();
-            let in_slot = s1.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&wanted))
-                || s2.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&wanted));
-            if !in_slot {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &[],
-                    &json!({ "error": i18n::err_drops_channel_not_in_slot(state.lang(), &wanted) }),
-                )
-                .await;
-            }
-            *state.selected_drops_channel.write().await = Some(wanted.clone());
-            *state.drops_conflict.write().await = false;
-            emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
-            write_json(&mut stream, "200 OK", &[], &json!({ "selected": wanted })).await
-        }
-        ("GET", "/api/logs") => {
-            let logs: Vec<LogEntry> = state.logs.read().await.iter().cloned().collect();
-            write_json(
-                &mut stream,
-                "200 OK",
-                &[],
-                &json!({
-                    "logs": logs,
-                    "debug_mode": state.is_debug_mode()
-                }),
-            )
-            .await
-        }
-        _ => {
-            write_json(
-                &mut stream,
-                "404 Not Found",
-                &[],
-                &json!({ "error": "Not found" }),
-            )
-            .await
-        }
+    // 4. Real-time Server-Sent Events stream (replaces Tauri `listen(...)` in browsers)
+    if req.method == "GET" && req.path == "/api/events" {
+        return serve_sse_events(stream, app, shutdown_rx).await;
     }
+
+    // 5. Hot Web UI password update (`POST /api/auth/password`)
+    if req.method == "POST" && req.path == "/api/auth/password" {
+        #[derive(Deserialize)]
+        struct ChangePwBody {
+            current_password: String,
+            new_password: String,
+        }
+        let Ok(body) = serde_json::from_slice::<ChangePwBody>(&req.body) else {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                &[],
+                &json!({ "error": "Invalid password payload" }),
+            )
+            .await;
+        };
+        let lang = state.lang();
+        let current_expected = expected_password.read().await.clone();
+        if !ct_eq(body.current_password.trim(), current_expected.as_str()) {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                &[],
+                &json!({ "error": i18n::err_web_password_wrong_current(lang) }),
+            )
+            .await;
+        }
+        let new_pw = body.new_password.trim().to_string();
+        if new_pw.chars().count() < 4 {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                &[],
+                &json!({ "error": i18n::err_web_password_too_short(lang) }),
+            )
+            .await;
+        }
+        {
+            let mut cfg = state.config.write().await;
+            cfg.web_ui.web_ui_password = new_pw.clone();
+            if let Err(err) = state.storage.save_config(&cfg) {
+                return write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &[],
+                    &json!({ "error": err.to_string() }),
+                )
+                .await;
+            }
+        }
+        *expected_password.write().await = new_pw;
+        if let Some(caller_tok) = extract_session_token(&req.headers) {
+            let mut map = sessions.write().await;
+            map.retain(|k, _| ct_eq(k, &caller_tok));
+        }
+        let entry = LogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: LogCategory::System,
+            channel_login: None,
+            message: i18n::log_web_ui_password_changed(lang),
+            giveaway_command: None,
+            giveaway_auto_sent: None,
+            is_debug: false,
+        };
+        if state.push_log(entry.clone()).await {
+            emit_if_window_open(&app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+        }
+        emit_if_window_open(&app, EVENT_STATE_CHANGED, ());
+        return write_json(&mut stream, "200 OK", &[], &json!({ "ok": true })).await;
+    }
+
+    // 6. Universal IPC bridge (`POST /api/invoke`)
+    if req.method == "POST" && req.path == "/api/invoke" {
+        #[derive(Deserialize)]
+        struct InvokeBody {
+            cmd: String,
+            #[serde(default)]
+            args: Value,
+        }
+        let Ok(body) = serde_json::from_slice::<InvokeBody>(&req.body) else {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                &[],
+                &json!({ "error": "Invalid invoke payload" }),
+            )
+            .await;
+        };
+        return match invoke::dispatch_invoke(&app, &body.cmd, body.args).await {
+            Ok(data) => write_json(&mut stream, "200 OK", &[], &json!({ "ok": true, "data": data })).await,
+            Err(err) => {
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &[],
+                    &json!({ "error": err.to_string() }),
+                )
+                .await
+            }
+        };
+    }
+
+    write_json(
+        &mut stream,
+        "404 Not Found",
+        &[],
+        &json!({ "error": "Not found" }),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1307,5 +963,13 @@ mod tests {
             "other=1; tv_session=tok999; foo=bar".to_string(),
         );
         assert_eq!(extract_session_token(&h2).as_deref(), Some("tok999"));
+    }
+
+    #[test]
+    fn embedded_frontend_contains_index_html() {
+        assert!(
+            FrontendAssets::get("index.html").is_some(),
+            "dist/index.html must be embedded via rust-embed"
+        );
     }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { bridgeOpenUrl as openUrl } from "../lib/bridge";
   import { api } from "../lib/api";
   import { appStore } from "../lib/store.svelte";
   import { t } from "../i18n/index.svelte";

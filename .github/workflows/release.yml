@@ -51,10 +51,11 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
-      - name: Install frontend dependencies & type-check
+      - name: Install frontend dependencies, type-check & build dist
         run: |
           npm ci
           npm run check
+          npm run build
 
       - name: Verify Rust backend (cargo check & cargo test)
         run: |
@@ -392,6 +393,7 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --version
 
           TEST_HOME="$(mktemp -d)"
+          HOME="${TEST_HOME}" env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --set-web-password "SmokeTestPass99"
           HOME="${TEST_HOME}" env -u DISPLAY -u WAYLAND_DISPLAY "${BIN}" --headless --web-ui --web-host 127.0.0.1 --web-port 18787 &
           PID=$!
           READY=0
@@ -409,6 +411,13 @@ jobs:
           fi
           curl -fsS http://127.0.0.1:18787/api/auth/status
           echo ""
+          curl -fsS http://127.0.0.1:18787/ | grep -q '<div id="app">'
+          COOKIE_JAR="$(mktemp)"
+          curl -fsS -c "${COOKIE_JAR}" -X POST -H "Content-Type: application/json" \
+            -d '{"password":"SmokeTestPass99"}' http://127.0.0.1:18787/api/login | grep -q '"ok":true'
+          curl -fsS -b "${COOKIE_JAR}" -X POST -H "Content-Type: application/json" \
+            -d '{"cmd":"get_full_snapshot","args":{}}' http://127.0.0.1:18787/api/invoke | grep -q '"discord_webhooks"'
+          rm -f "${COOKIE_JAR}"
           kill -TERM "${PID}"
           wait "${PID}" || true
           rm -rf "${TEST_HOME}"

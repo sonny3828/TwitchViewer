@@ -581,7 +581,7 @@ export const en = {
 
   // Built-in Opt-In Web Interface (--web-ui)
   "settings.webui.title": "Remote Web Interface (--web-ui)",
-  "settings.webui.desc": "Optional lightweight mobile-friendly web dashboard to monitor and control TwitchViewer from your phone (works alongside desktop UI or in --headless mode). Strictly off by default.",
+  "settings.webui.desc": "Optional built-in HTTP server serving the full TwitchViewer interface (100% desktop parity, mobile-friendly) from any browser (works alongside desktop UI or in --headless mode). Strictly off by default.",
   "settings.webui.status_off": "Off (no port open)",
   "settings.webui.status_on": "Listening on {url}",
   "settings.webui.enable": "Enable built-in Web Interface",
@@ -601,6 +601,19 @@ export const en = {
   "settings.webui.toast_saved": "Web Interface settings applied.",
   "settings.webui.toast_copied": "Copied to clipboard.",
   "settings.webui.toast_regen": "New Web Interface password generated and applied.",
+  "settings.toast.exported_download": "Configuration downloaded as twitchviewer-config.json.",
+
+  // Remote Web UI Login Gate (browser mode)
+  "webui.login.subtitle": "Remote Web Interface — Sign in to manage your TwitchViewer instance.",
+  "webui.login.password_label": "Web UI password",
+  "webui.login.password_ph": "Enter password…",
+  "webui.login.submit": "Unlock dashboard",
+  "webui.login.submitting": "Signing in…",
+  "webui.login.hint": "Find or change your password in config.json (web_ui.web_ui_password) or via --set-web-password.",
+  "webui.login.err_empty": "Please enter the Web UI password.",
+  "webui.login.err_invalid": "Invalid password.",
+  "webui.btn.lock": "Lock Web UI",
+  "webui.tooltip.lock": "Log out of the remote Web UI session",
 } as const;
 
 export type TranslationKey = keyof typeof en;

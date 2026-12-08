@@ -49,6 +49,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 rand = { version = "0.8", default-features = false, features = ["std", "std_rng", "small_rng"] }
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
+rust-embed = "8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

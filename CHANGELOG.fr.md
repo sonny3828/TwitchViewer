@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-08
+
 ### Corrections
 - **Compatibilité Linux de l'extraction de tag depuis un nom de fichier Radar** :
   - Mise à jour de `radar::parser::infer_tag_from_filename` pour gérer indifféremment les séparateurs `/` et `\` sous Linux, macOS et Windows (correction du test unitaire `infers_tag_from_txt_filename` en échec sur `ubuntu-latest`).
@@ -249,7 +251,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...v1.10.0

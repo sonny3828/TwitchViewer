@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-08
+
 ### Fixed
 - **Cross-Platform Radar Tag Filename Inference on Linux CI**:
   - Updated `radar::parser::infer_tag_from_filename` to split on both `/` and `\` separators so Windows-style file paths are parsed identically on Linux and macOS (fixing the `infers_tag_from_txt_filename` unit test failure on `ubuntu-latest`).
@@ -249,7 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...v1.10.0

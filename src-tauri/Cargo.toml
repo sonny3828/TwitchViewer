@@ -1,6 +1,6 @@
 [package]
 name = "twitch-viewer"
-version = "1.11.0"
+version = "1.11.1"
 description = "TwitchViewer - Twitch Drops, Channel Points & Chat Monitor"
 authors = ["NKMSonny"]
 license-file = "../LICENSE"

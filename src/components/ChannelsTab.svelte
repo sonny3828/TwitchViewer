@@ -59,11 +59,56 @@
   function findChannelByLogin(login: string | null): {
     channel: ChannelConfig;
     runtime: ChannelRuntimeState | undefined;
+    isTemporaryAutoFarm: boolean;
   } | null {
     if (!login) return null;
     const ch = channels.find((c) => c.login.toLowerCase() === login);
-    if (!ch) return null;
-    return { channel: ch, runtime: runtimeMap[ch.channel_id] };
+    if (ch) {
+      return {
+        channel: ch,
+        runtime: runtimeMap[ch.channel_id],
+        isTemporaryAutoFarm: false,
+      };
+    }
+    const af = snapshot?.drops_auto_farm;
+    if (
+      af?.campaign_id &&
+      af.channel_login &&
+      af.channel_id &&
+      af.channel_login.toLowerCase() === login
+    ) {
+      const tempChannel: ChannelConfig = {
+        login: af.channel_login,
+        channel_id: af.channel_id,
+        display_name: af.channel_display_name ?? af.channel_login,
+        avatar_url: null,
+        priority: 0,
+        enabled: true,
+        giveaway_monitor: false,
+        giveaway_auto_send: false,
+        watch_goal: null,
+      };
+      return {
+        channel: tempChannel,
+        runtime: runtimeMap[af.channel_id],
+        isTemporaryAutoFarm: true,
+      };
+    }
+    return null;
+  }
+
+  async function stopTemporaryAutoFarm() {
+    if (slotBusy) return;
+    slotBusy = true;
+    try {
+      await api.stopCampaignAutoFarm();
+      await appStore.refresh();
+      appStore.notify(t("drops.autofarm.toast_stopped"));
+    } catch (err) {
+      appStore.setError(err);
+    } finally {
+      slotBusy = false;
+    }
   }
 
   const slot1Info = $derived(findChannelByLogin(slot1Login));
@@ -286,6 +331,11 @@
                 <span class="slot-pill" class:slot2={slot === 2}>
                   {slot === 1 ? t("slots.card.slot1") : t("slots.card.slot2")}
                 </span>
+                {#if info?.isTemporaryAutoFarm}
+                  <span class="slot-autofarm-pill">
+                    {t("slots.badge.autofarm_temp")}
+                  </span>
+                {/if}
                 {#if info && isDropsFocused}
                   <span
                     class="slot-drops-pill active"
@@ -314,7 +364,16 @@
                     {t("drops.slot.switch_here")}
                   </button>
                 {/if}
-                {#if info}
+                {#if info?.isTemporaryAutoFarm}
+                  <button
+                    class="slot-release-btn"
+                    disabled={slotBusy}
+                    title={t("drops.autofarm.btn_stop_tip")}
+                    onclick={stopTemporaryAutoFarm}
+                  >
+                    ■ {t("drops.autofarm.btn_stop")}
+                  </button>
+                {:else if info}
                   <button
                     class="slot-release-btn"
                     disabled={slotBusy}
@@ -372,7 +431,15 @@
 
               <!-- Direct quick selector dropdown inside every slot card -->
               <div class="slot-picker">
-                {#if liveActiveChannels.length === 0}
+                {#if info?.isTemporaryAutoFarm}
+                  <span class="picker-none">
+                    {t("slots.autofarm.picker_hint", {
+                      campaign:
+                        snapshot?.drops_auto_farm.campaign_name ??
+                        dropsCampaignLabel,
+                    })}
+                  </span>
+                {:else if liveActiveChannels.length === 0}
                   <span class="picker-none">{t("slots.card.no_live")}</span>
                 {:else}
                   <select
@@ -622,6 +689,18 @@
     border-radius: 4px;
     letter-spacing: 0.3px;
     text-transform: uppercase;
+  }
+
+  .slot-autofarm-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+    background: rgba(145, 70, 255, 0.22);
+    color: #e9d5ff;
+    border: 1px solid rgba(145, 70, 255, 0.55);
   }
 
   .slot-drops-pill.active {

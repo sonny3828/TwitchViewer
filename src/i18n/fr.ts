@@ -90,6 +90,8 @@ export const fr: Record<TranslationKey, string> = {
   "slots.toast.mode_manual": "Sélection des slots passée en mode Manuel (Verrouillé).",
   "slots.toast.assigned": "{name} assigné au Slot {slot}.",
   "slots.toast.released": "Slot {slot} libéré.",
+  "slots.badge.autofarm_temp": "Auto-Farm",
+  "slots.autofarm.picker_hint": "Géré par l'Auto-Farm Drops ({campaign}) — bascule auto si hors ligne",
 
   // Channel Row
   "channel.prio.up": "Monter en priorité",

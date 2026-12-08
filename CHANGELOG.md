@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Drops Auto-Farm Global Twitch Channel Discovery (`systemFilters: [DROPS_ENABLED]`) & Temporary Slot 1 Visibility**:
+  - Fixed a GraphQL variable type mismatch (`$tags: [ID!]` instead of `[String!]`) in `fetch_live_channels_for_drops_campaign` that caused open-category Drops Auto-Farm lookups across Twitch to return 0 live channels and remain stuck on *Waiting for live*.
+  - Switched global Twitch category discovery to Twitch's live `systemFilters: [DROPS_ENABLED]` filter (querying both `game(name)` and `game(id)` with automatic unfiltered and authenticated fallbacks, plus global `streams` fallback for game-less Twitch badge events) and added single-retry handling for transient `{"data":{}}` public GQL glitches.
+  - Displayed temporary Auto-Farm channels directly inside **Slot 1** of the **Channels** tab (with an `Auto-Farm` badge, live status, `DROPS ACTIVE` pill, and one-click **Stop** button) without permanently cluttering the user's saved favorite channels list.
+
 ## [1.10.0] - 2026-12-08
 
 ### Added

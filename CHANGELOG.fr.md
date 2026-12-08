@@ -11,6 +11,12 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+### Corrections
+- **Découverte globale des chaînes live sur tout Twitch pour l'Auto-Farm Drops (`systemFilters: [DROPS_ENABLED]`) & affichage du Slot 1 temporaire** :
+  - Correction d'une erreur de typage GraphQL (`$tags: [ID!]` au lieu de `[String!]`) dans `fetch_live_channels_for_drops_campaign` qui faisait échouer la recherche des lives sur tout Twitch et bloquait l'Auto-Farm en *En attente d'un live*.
+  - Passage de la recherche globale par catégorie sur le vrai filtre Twitch `systemFilters: [DROPS_ENABLED]` (via `game(name)` puis `game(id)`, avec repli automatique sans filtre, repli authentifié et recherche globale `streams` pour les campagnes sans jeu), avec réessai automatique sur les réponses vides transitoires `{"data":{}}`.
+  - Affichage direct de la chaîne temporaire choisie par l'Auto-Farm dans le **Slot 1** de l'onglet **Mes Chaînes** (avec badge `Auto-Farm`, statut live, pastille `DROPS ACTIFS` et bouton **Stop**) sans polluer durablement la liste de chaînes favorites.
+
 ## [1.10.0] - 2026-12-08
 
 ### Ajouts

@@ -1798,14 +1798,14 @@ impl TwitchGqlClient {
             return Ok(candidates);
         }
 
-        // 2. Open category campaign -> query live streams in the game category with DropsEnabled tag
-        const DROPS_ENABLED_TAG_ID: &str = "c2542d6d-cd10-4532-919b-3d19f30a768b";
-
-        let game_query_by_name = r#"query DirectoryPage_Game($name: String!, $tags: [ID!]) {
+        // 2. Open category campaign -> search ALL live Twitch streams in the game category
+        //    using Twitch's real `systemFilters: [DROPS_ENABLED]` filter first, then falling
+        //    back to unfiltered category streams (and global streams if `game` is null).
+        let game_query_by_name_drops = r#"query($name: String!) {
             game(name: $name) {
                 id
                 displayName
-                streams(first: 30, options: { sort: VIEWER_COUNT, tags: $tags }) {
+                streams(first: 30, options: { sort: VIEWER_COUNT, systemFilters: [DROPS_ENABLED] }) {
                     edges {
                         node {
                             id
@@ -1829,11 +1829,11 @@ impl TwitchGqlClient {
             }
         }"#;
 
-        let game_query_by_id = r#"query DirectoryPage_GameById($id: ID!, $tags: [ID!]) {
+        let game_query_by_id_drops = r#"query($id: ID!) {
             game(id: $id) {
                 id
                 displayName
-                streams(first: 30, options: { sort: VIEWER_COUNT, tags: $tags }) {
+                streams(first: 30, options: { sort: VIEWER_COUNT, systemFilters: [DROPS_ENABLED] }) {
                     edges {
                         node {
                             id
@@ -1857,47 +1857,153 @@ impl TwitchGqlClient {
             }
         }"#;
 
-        let mut candidates: Vec<DropsLiveCandidate> = Vec::new();
-        for use_tag_filter in [true, false] {
-            let tags_val = if use_tag_filter {
-                json!([DROPS_ENABLED_TAG_ID])
-            } else {
-                Value::Null
-            };
-
-            let payload_opt = if let Some(gname) = game_name.filter(|s| !s.trim().is_empty()) {
-                Some(json!({
-                    "query": game_query_by_name,
-                    "variables": { "name": gname, "tags": tags_val }
-                }))
-            } else if let Some(gid) = game_id.filter(|s| !s.trim().is_empty()) {
-                Some(json!({
-                    "query": game_query_by_id,
-                    "variables": { "id": gid, "tags": tags_val }
-                }))
-            } else {
-                None
-            };
-
-            let Some(payload) = payload_opt else {
-                break;
-            };
-
-            if let Ok(data) = self.send_public_with_backoff(&payload).await {
-                let mut found = parse_directory_drops_candidates(&data, &excluded, use_tag_filter);
-                if found.is_empty() && game_name.is_some() && game_id.is_some() {
-                    let by_id_payload = json!({
-                        "query": game_query_by_id,
-                        "variables": { "id": game_id.unwrap(), "tags": tags_val }
-                    });
-                    if let Ok(id_data) = self.send_public_with_backoff(&by_id_payload).await {
-                        found =
-                            parse_directory_drops_candidates(&id_data, &excluded, use_tag_filter);
+        let game_query_by_name_all = r#"query($name: String!) {
+            game(name: $name) {
+                id
+                displayName
+                streams(first: 30, options: { sort: VIEWER_COUNT }) {
+                    edges {
+                        node {
+                            id
+                            title
+                            viewersCount
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                            }
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
                     }
                 }
-                if !found.is_empty() {
-                    candidates = found;
-                    break;
+            }
+        }"#;
+
+        let game_query_by_id_all = r#"query($id: ID!) {
+            game(id: $id) {
+                id
+                displayName
+                streams(first: 30, options: { sort: VIEWER_COUNT }) {
+                    edges {
+                        node {
+                            id
+                            title
+                            viewersCount
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                            }
+                            game {
+                                id
+                                displayName
+                            }
+                            freeformTags {
+                                name
+                            }
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let clean_name = game_name.map(str::trim).filter(|s| !s.is_empty());
+        let clean_id = game_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0");
+
+        let mut candidates: Vec<DropsLiveCandidate> = Vec::new();
+
+        if clean_name.is_some() || clean_id.is_some() {
+            for drops_only in [true, false] {
+                let (q_name, q_id) = if drops_only {
+                    (game_query_by_name_drops, game_query_by_id_drops)
+                } else {
+                    (game_query_by_name_all, game_query_by_id_all)
+                };
+
+                if let Some(gname) = clean_name {
+                    let payload = json!({
+                        "query": q_name,
+                        "variables": { "name": gname }
+                    });
+                    if let Ok(data) = self.post_directory_query(session, &payload).await {
+                        let found =
+                            parse_directory_drops_candidates(&data, &excluded, drops_only);
+                        if !found.is_empty() {
+                            candidates = found;
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(gid) = clean_id {
+                    let payload = json!({
+                        "query": q_id,
+                        "variables": { "id": gid }
+                    });
+                    if let Ok(data) = self.post_directory_query(session, &payload).await {
+                        let found =
+                            parse_directory_drops_candidates(&data, &excluded, drops_only);
+                        if !found.is_empty() {
+                            candidates = found;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Global Twitch campaign without a specific game (e.g. Twitch global badge event)
+            let global_queries = [
+                (
+                    true,
+                    r#"query {
+                        streams(first: 30, options: { sort: VIEWER_COUNT, systemFilters: [DROPS_ENABLED] }) {
+                            edges {
+                                node {
+                                    id
+                                    title
+                                    viewersCount
+                                    broadcaster { id login displayName }
+                                    game { id displayName }
+                                    freeformTags { name }
+                                }
+                            }
+                        }
+                    }"#,
+                ),
+                (
+                    false,
+                    r#"query {
+                        streams(first: 30, options: { sort: VIEWER_COUNT }) {
+                            edges {
+                                node {
+                                    id
+                                    title
+                                    viewersCount
+                                    broadcaster { id login displayName }
+                                    game { id displayName }
+                                    freeformTags { name }
+                                }
+                            }
+                        }
+                    }"#,
+                ),
+            ];
+            for (drops_only, q) in global_queries {
+                let payload = json!({ "query": q });
+                if let Ok(data) = self.post_directory_query(session, &payload).await {
+                    let found = parse_directory_drops_candidates(&data, &excluded, drops_only);
+                    if !found.is_empty() {
+                        candidates = found;
+                        break;
+                    }
                 }
             }
         }
@@ -1908,6 +2014,19 @@ impl TwitchGqlClient {
                 .then_with(|| b.viewer_count.cmp(&a.viewer_count))
         });
         Ok(candidates)
+    }
+
+    /// Executes a public directory GraphQL query with automatic fallback to an authenticated
+    /// session request if public edge returns an empty `{"data":{}}` glitch or fails.
+    async fn post_directory_query(
+        &self,
+        session: &StoredSession,
+        payload: &Value,
+    ) -> AppResult<Value> {
+        match self.send_public_with_backoff(payload).await {
+            Ok(val) if !is_empty_data_glitch(&val) => Ok(val),
+            _ => self.post_single(session, payload).await,
+        }
     }
 
     /// Queries `DropsHighlightService_AvailableDrops` (`channel(id: $channelID).viewerDropCampaigns`)
@@ -2810,6 +2929,11 @@ impl TwitchGqlClient {
             match resp {
                 Ok(r) if r.status().is_success() => {
                     let val = r.json::<Value>().await?;
+                    if attempt == 0 && is_empty_data_glitch(&val) {
+                        let delay = compute_backoff_ms(attempt, None).min(900);
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        continue;
+                    }
                     self.report_http200_errors(body, &val).await;
                     return Ok(val);
                 }
@@ -3606,6 +3730,7 @@ fn parse_directory_drops_candidates(
 ) -> Vec<DropsLiveCandidate> {
     let edges = data
         .pointer("/data/game/streams/edges")
+        .or_else(|| data.pointer("/data/streams/edges"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();

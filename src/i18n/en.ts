@@ -88,6 +88,8 @@ export const en = {
   "slots.toast.mode_manual": "Slot selection switched to Manual (Locked).",
   "slots.toast.assigned": "{name} assigned to Slot {slot}.",
   "slots.toast.released": "Slot {slot} released.",
+  "slots.badge.autofarm_temp": "Auto-Farm",
+  "slots.autofarm.picker_hint": "Managed by Drops Auto-Farm ({campaign}) — auto-switches if offline",
 
   // Channel Row
   "channel.prio.up": "Move priority up",

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-08
+
 ### Added
 - **Opt-In Mobile Push Notifications (`ntfy`) & New Giveaway Events in Multi-Channel Discord Webhooks**:
   - Added a discreet, collapsible **Mobile Push Notifications (ntfy)** section in **Settings** (`ntfy_enabled: false` by default, hiding all inputs while disabled) with per-event toggles (`Giveaway detected`, `Giveaway participated`, `Giveaway won`, `Twitch Drop claimed`) and a **Test notification** button with inline feedback.
@@ -243,7 +245,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.9.0...v1.9.1

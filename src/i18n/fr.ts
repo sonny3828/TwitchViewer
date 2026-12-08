@@ -508,7 +508,9 @@ export const fr: Record<TranslationKey, string> = {
   "discord.source.all": "Toutes les sources",
   "discord.source.main": "Chaînes principales uniquement",
   "discord.source.radar": "Radar uniquement",
-  "discord.ev.giveaway_detected": "Giveaways (Principal + Radar)",
+  "discord.ev.giveaway_detected": "Giveaways détectés (Principal + Radar)",
+  "discord.ev.giveaway_joined": "Giveaways participés (envoi auto)",
+  "discord.ev.giveaway_won": "Giveaways gagnés (mention de victoire)",
   "discord.ev.drop_claimed": "Drops Twitch réclamés",
   "discord.ev.bonus_chest_claimed": "Coffres bonus (+50 pts)",
   "discord.ev.watch_streak": "Watch Streaks (+300–450 pts)",
@@ -556,9 +558,9 @@ export const fr: Record<TranslationKey, string> = {
   "discord.editor.send_test": "Envoyer un test sur Discord",
   "discord.editor.no_events": "Active au moins un événement dans Général & Événements pour personnaliser son message.",
 
-  // Notifications externes Push mobiles (ntfy & Webhook Discord)
-  "settings.push.title": "Notifications externes (Push mobile)",
-  "settings.push.desc": "Alertes push mobiles optionnelles via ntfy (iOS / Android) ou un Webhook Discord simple. Désactivé par défaut.",
+  // Notifications externes Push mobiles (ntfy)
+  "settings.push.title": "Notifications Push Mobiles (ntfy)",
+  "settings.push.desc": "Alertes push mobiles optionnelles via ntfy (iOS / Android) pour les Giveaways et Drops réclamés. Désactivé par défaut (utilise Webhooks Discord ci-dessous pour Discord).",
   "settings.push.status_off": "Désactivé",
   "settings.push.status_on": "Actif",
   "settings.push.expand": "Configurer",
@@ -569,9 +571,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.push.ntfy_topic_ph": "ex. twitchviewer-mon-topic-prive",
   "settings.push.ntfy_token": "Jeton d'accès (optionnel, serveur protégé)",
   "settings.push.ntfy_token_ph": "tk_... (laisser vide si topic public)",
-  "settings.push.discord_enable": "Activer le Webhook Discord rapide",
-  "settings.push.discord_url": "URL du Webhook Discord",
-  "settings.push.discord_url_ph": "https://discord.com/api/webhooks/...",
   "settings.push.events_title": "Événements à notifier",
   "settings.push.ev_gw_detected": "Giveaway détecté",
   "settings.push.ev_gw_joined": "Giveaway participé (envoi auto)",

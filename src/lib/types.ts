@@ -224,6 +224,8 @@ export interface ChannelConfig {
 
 export type WebhookEventType =
   | "giveaway_detected"
+  | "giveaway_joined"
+  | "giveaway_won"
   | "drop_claimed"
   | "bonus_chest_claimed"
   | "watch_streak"
@@ -289,8 +291,6 @@ export interface ExternalNotificationsConfig {
   ntfy_server_url: string;
   ntfy_topic: string;
   ntfy_token: string | null;
-  discord_webhook_enabled: boolean;
-  discord_webhook_url: string;
   notify_giveaway_detected: boolean;
   notify_giveaway_joined: boolean;
   notify_giveaway_won: boolean;

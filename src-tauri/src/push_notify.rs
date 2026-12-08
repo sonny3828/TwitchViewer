@@ -1,6 +1,5 @@
 use base64::Engine;
 use reqwest::Client;
-use serde_json::json;
 use tauri::{AppHandle, Manager};
 
 use crate::discord_webhook::detect_chat_mention;
@@ -9,7 +8,7 @@ use crate::i18n::{self, Lang};
 use crate::models::config::ExternalNotificationsConfig;
 use crate::models::state::AppState;
 
-/// Mobile push notification events sent via opt-in ntfy and/or simple Discord Webhook.
+/// Mobile push notification events sent via opt-in ntfy.
 #[derive(Debug, Clone)]
 pub enum PushNotificationEvent {
     GiveawayDetected {
@@ -66,7 +65,7 @@ pub fn detect_giveaway_win_message(text: &str, own_login: &str, sender: &str) ->
     WIN_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-/// Returns whether `event` is permitted by the user's event filter checkboxes.
+/// Returns whether `event` is permitted by the user's ntfy event filter checkboxes.
 pub fn event_matches_filters(
     cfg: &ExternalNotificationsConfig,
     event: &PushNotificationEvent,
@@ -106,27 +105,12 @@ pub fn build_ntfy_endpoint(server_url: &str, topic: &str) -> Option<String> {
     Some(format!("{base}/{clean_topic}"))
 }
 
-/// Validates a simple Discord webhook URL (`https://discord.com/api/webhooks/...`).
-pub fn is_valid_simple_discord_webhook(url: &str) -> bool {
-    let trimmed = url.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    (lower.starts_with("https://discord.com/api/webhooks/")
-        || lower.starts_with("https://discordapp.com/api/webhooks/")
-        || lower.starts_with("https://ptb.discord.com/api/webhooks/")
-        || lower.starts_with("https://canary.discord.com/api/webhooks/"))
-        && trimmed.len() > 45
-}
-
 struct RenderedPush {
     title: String,
     body: String,
     click_url: String,
     priority: &'static str,
     tags: &'static str,
-    embed_color: u32,
-    field_label: String,
-    field_value: String,
-    channel_label: Option<String>,
 }
 
 fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
@@ -141,10 +125,6 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
             click_url: format!("https://www.twitch.tv/{channel}"),
             priority: "3",
             tags: "gift,sparkles",
-            embed_color: 0x9146FF,
-            field_label: i18n::push_field_command(lang).to_string(),
-            field_value: format!("`{command}`"),
-            channel_label: Some(channel.clone()),
         },
         PushNotificationEvent::GiveawayJoined { channel, command } => RenderedPush {
             title: i18n::push_giveaway_joined_title(lang, channel),
@@ -152,10 +132,6 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
             click_url: format!("https://www.twitch.tv/{channel}"),
             priority: "3",
             tags: "white_check_mark,gift",
-            embed_color: 0x22C55E,
-            field_label: i18n::push_field_command(lang).to_string(),
-            field_value: format!("`{command}`"),
-            channel_label: Some(channel.clone()),
         },
         PushNotificationEvent::GiveawayWon {
             channel,
@@ -169,10 +145,6 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
                 click_url: format!("https://www.twitch.tv/{channel}"),
                 priority: "4",
                 tags: "trophy,tada",
-                embed_color: 0xF59E0B,
-                field_label: i18n::push_field_message(lang).to_string(),
-                field_value: format!("**{sender}**: {trimmed}"),
-                channel_label: Some(channel.clone()),
             }
         }
         PushNotificationEvent::DropClaimed {
@@ -191,10 +163,6 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
                 click_url,
                 priority: "3",
                 tags: "package,purple_heart",
-                embed_color: 0x10B981,
-                field_label: i18n::push_field_reward(lang).to_string(),
-                field_value: format!("{benefit_name} ({game_name})"),
-                channel_label: channel.clone(),
             }
         }
         PushNotificationEvent::Test => RenderedPush {
@@ -203,22 +171,18 @@ fn render_event(lang: Lang, event: &PushNotificationEvent) -> RenderedPush {
             click_url: "https://www.twitch.tv".to_string(),
             priority: "3",
             tags: "bell,white_check_mark",
-            embed_color: 0x9146FF,
-            field_label: i18n::push_field_status(lang).to_string(),
-            field_value: "OK".to_string(),
-            channel_label: None,
         },
     }
 }
 
-/// Non-blocking fire-and-forget mobile push dispatcher.
-/// Returns immediately with zero I/O when both `ntfy_enabled` and `discord_webhook_enabled` are false.
+/// Non-blocking fire-and-forget mobile push dispatcher for ntfy.
+/// Returns immediately with zero I/O when `ntfy_enabled` is false.
 pub fn dispatch_push_notification(app: &AppHandle, event: PushNotificationEvent) {
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app_clone.state::<AppState>();
         let cfg = state.config.read().await.external_notifications.clone();
-        if !cfg.ntfy_enabled && !cfg.discord_webhook_enabled {
+        if !cfg.ntfy_enabled {
             return;
         }
         if !event_matches_filters(&cfg, &event) {
@@ -232,49 +196,23 @@ pub fn dispatch_push_notification(app: &AppHandle, event: PushNotificationEvent)
     });
 }
 
-/// Sends a push notification to all enabled targets (`ntfy` and/or simple Discord Webhook)
-/// and returns a localized EN/FR delivery summary (used by the Settings "Test notification" button).
+/// Sends a push notification to ntfy and returns a localized EN/FR confirmation
+/// (used by the Settings "Test notification" button).
 pub async fn send_push_to_enabled_targets(
     http: &Client,
     cfg: &ExternalNotificationsConfig,
     lang: Lang,
     event: &PushNotificationEvent,
 ) -> AppResult<String> {
-    if !cfg.ntfy_enabled && !cfg.discord_webhook_enabled {
+    if !cfg.ntfy_enabled {
         return Err(AppError::InvalidConfig(
             i18n::err_push_none_enabled(lang).to_string(),
         ));
     }
 
     let rendered = render_event(lang, event);
-    let mut delivered: Vec<&'static str> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-
-    if cfg.ntfy_enabled {
-        match send_ntfy(http, cfg, &rendered).await {
-            Ok(()) => delivered.push("ntfy"),
-            Err(err) => errors.push(format!("ntfy: {err}")),
-        }
-    }
-
-    if cfg.discord_webhook_enabled {
-        match send_simple_discord(http, cfg, lang, &rendered).await {
-            Ok(()) => delivered.push("Discord"),
-            Err(err) => errors.push(format!("Discord: {err}")),
-        }
-    }
-
-    if errors.is_empty() {
-        Ok(i18n::push_test_success(lang, &delivered.join(" + ")))
-    } else if delivered.is_empty() {
-        Err(AppError::InvalidConfig(errors.join(" | ")))
-    } else {
-        Ok(i18n::push_test_partial(
-            lang,
-            &delivered.join(" + "),
-            &errors.join(" | "),
-        ))
-    }
+    send_ntfy(http, cfg, &rendered).await?;
+    Ok(i18n::push_test_success(lang, "ntfy"))
 }
 
 async fn send_ntfy(
@@ -314,58 +252,6 @@ async fn send_ntfy(
     Ok(())
 }
 
-async fn send_simple_discord(
-    http: &Client,
-    cfg: &ExternalNotificationsConfig,
-    lang: Lang,
-    rendered: &RenderedPush,
-) -> AppResult<()> {
-    let url = cfg.discord_webhook_url.trim();
-    if !is_valid_simple_discord_webhook(url) {
-        return Err(AppError::InvalidConfig(
-            i18n::err_discord_invalid_url(lang),
-        ));
-    }
-
-    let mut fields = Vec::new();
-    if let Some(ref ch) = rendered.channel_label {
-        fields.push(json!({
-            "name": i18n::push_field_channel(lang),
-            "value": format!("[{ch}](https://www.twitch.tv/{ch})"),
-            "inline": true
-        }));
-    }
-    fields.push(json!({
-        "name": rendered.field_label,
-        "value": rendered.field_value,
-        "inline": true
-    }));
-
-    let payload = json!({
-        "username": "TwitchViewer",
-        "embeds": [{
-            "title": rendered.title,
-            "description": rendered.body,
-            "url": rendered.click_url,
-            "color": rendered.embed_color,
-            "fields": fields,
-            "footer": { "text": "TwitchViewer" },
-            "timestamp": chrono::Utc::now().to_rfc3339()
-        }]
-    });
-
-    let resp = http.post(url).json(&payload).send().await?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(AppError::Twitch(format!(
-            "HTTP {status}: {}",
-            text.chars().take(160).collect::<String>()
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,17 +266,13 @@ mod tests {
     }
 
     #[test]
-    fn validates_ntfy_endpoint_and_simple_discord_url() {
+    fn validates_ntfy_endpoint_cleanly() {
         assert_eq!(
             build_ntfy_endpoint("https://ntfy.sh/", "/my-topic"),
             Some("https://ntfy.sh/my-topic".to_string())
         );
         assert_eq!(build_ntfy_endpoint("https://ntfy.sh", ""), None);
         assert_eq!(build_ntfy_endpoint("ftp://ntfy.sh", "topic"), None);
-        assert!(is_valid_simple_discord_webhook(
-            "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456"
-        ));
-        assert!(!is_valid_simple_discord_webhook("https://example.com/hook"));
     }
 
     #[test]
@@ -421,7 +303,6 @@ mod tests {
     fn external_notifications_default_disabled() {
         let cfg = ExternalNotificationsConfig::default();
         assert!(!cfg.ntfy_enabled);
-        assert!(!cfg.discord_webhook_enabled);
         assert_eq!(cfg.ntfy_server_url, "https://ntfy.sh");
         assert!(cfg.ntfy_token.is_none());
     }

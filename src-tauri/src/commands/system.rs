@@ -228,7 +228,6 @@ pub async fn update_external_notifications_config(
         .ntfy_token
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    config.discord_webhook_url = config.discord_webhook_url.trim().to_string();
 
     {
         let mut app_cfg = state.config.write().await;
@@ -254,7 +253,6 @@ pub async fn test_external_notifications(
         .ntfy_token
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    config.discord_webhook_url = config.discord_webhook_url.trim().to_string();
 
     let lang = state.lang();
     crate::push_notify::send_push_to_enabled_targets(

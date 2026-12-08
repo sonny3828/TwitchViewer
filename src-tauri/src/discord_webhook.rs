@@ -151,6 +151,74 @@ pub fn default_event_template(event_type: WebhookEventType, lang: Lang) -> Webho
             ],
         },
 
+        // 1b. Giveaway Joined (auto-sent)
+        (WebhookEventType::GiveawayJoined, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} Entered giveaway on **{channel}** with `{keyword}`!".into(),
+            use_embed: true,
+            embed_title: "Giveaway Entered — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Command", "`{keyword}`", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::GiveawayJoined, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} Participation au giveaway sur **{channel}** avec `{keyword}` !".into(),
+            use_embed: true,
+            embed_title: "Participation au giveaway — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: String::new(),
+            embed_color: HEX_REWARD_GREEN.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Commande", "`{keyword}`", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
+        // 1c. Giveaway Won (chat win mention)
+        (WebhookEventType::GiveawayWon, Lang::En) => WebhookEventTemplate {
+            content_template: "{mention} Giveaway win detected on **{channel}**!".into(),
+            use_embed: true,
+            embed_title: "Giveaway Won — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_MENTION_AMBER.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Announced by", "{author}", true),
+                f("Time", "{timestamp}", true),
+            ],
+        },
+        (WebhookEventType::GiveawayWon, Lang::Fr) => WebhookEventTemplate {
+            content_template: "{mention} Gain de giveaway détecté sur **{channel}** !".into(),
+            use_embed: true,
+            embed_title: "Giveaway gagné — {channel}".into(),
+            embed_url_enabled: true,
+            embed_description: "{message}".into(),
+            embed_color: HEX_MENTION_AMBER.into(),
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}".into(),
+            embed_timestamp: true,
+            embed_fields: vec![
+                f("Annoncé par", "{author}", true),
+                f("Heure", "{timestamp}", true),
+            ],
+        },
+
         // 2. Drop Claimed
         (WebhookEventType::DropClaimed, Lang::En) => WebhookEventTemplate {
             content_template: "{mention} Drop claimed: **{drop_name}**!".into(),
@@ -994,14 +1062,15 @@ pub fn build_discord_payload(
     if tpl.use_embed {
         let default_color = match ev.event_type {
             WebhookEventType::GiveawayDetected => 0x9146FF,
-            WebhookEventType::DropClaimed
+            WebhookEventType::GiveawayJoined
+            | WebhookEventType::DropClaimed
             | WebhookEventType::BonusChestClaimed
             | WebhookEventType::WatchStreak
             | WebhookEventType::RaidJoined
             | WebhookEventType::MomentClaimed => 0x10B981,
             WebhookEventType::ChannelOnline => 0x3B82F6,
             WebhookEventType::ChannelOffline => 0x64748B,
-            WebhookEventType::ChatMention => 0xF59E0B,
+            WebhookEventType::GiveawayWon | WebhookEventType::ChatMention => 0xF59E0B,
             WebhookEventType::SystemAlert => 0xEF4444,
         };
         let color = parse_hex_color(&tpl.embed_color, default_color);
@@ -1143,6 +1212,13 @@ pub fn build_sample_test_event(
             ev.unique_users = Some(14);
             ev.mention_sender = Some("Nightbot".to_string());
             ev.mention_message = Some("Type !giveaway in chat to enter the raffle!".to_string());
+        }
+        WebhookEventType::GiveawayJoined => {
+            ev.command = Some("!giveaway".to_string());
+        }
+        WebhookEventType::GiveawayWon => {
+            ev.mention_sender = Some("StreamElements".to_string());
+            ev.mention_message = Some("Congrats @YourUsername, you won the giveaway!".to_string());
         }
         WebhookEventType::DropClaimed => {
             ev.amount_label = Some("Obsidian Capstan".to_string());

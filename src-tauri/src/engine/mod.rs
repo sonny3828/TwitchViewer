@@ -3622,6 +3622,15 @@ async fn handle_irc_event(
                         &own_login,
                         &username,
                     ) {
+                        let mut win_ev = DiscordDispatchEvent::new(
+                            WebhookEventType::GiveawayWon,
+                            DiscordEventSource::MainChannel,
+                        );
+                        win_ev.channel_login = Some(channel.clone());
+                        win_ev.mention_sender = Some(username.clone());
+                        win_ev.mention_message = Some(text.clone());
+                        state.dispatch_discord(win_ev);
+
                         crate::push_notify::dispatch_push_notification(
                             app,
                             crate::push_notify::PushNotificationEvent::GiveawayWon {
@@ -3870,6 +3879,14 @@ async fn handle_irc_event(
             };
             state.push_log(entry.clone()).await;
             emit_if_window_open(app, EVENT_LOG_ADDED, LogAddedPayload { entry });
+            let mut join_ev = DiscordDispatchEvent::new(
+                WebhookEventType::GiveawayJoined,
+                DiscordEventSource::MainChannel,
+            );
+            join_ev.channel_login = Some(channel.clone());
+            join_ev.command = Some(message.clone());
+            state.dispatch_discord(join_ev);
+
             crate::push_notify::dispatch_push_notification(
                 app,
                 crate::push_notify::PushNotificationEvent::GiveawayJoined {

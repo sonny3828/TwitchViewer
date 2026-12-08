@@ -37,14 +37,12 @@
     {},
   );
 
-  // External Mobile Push Notifications (ntfy & Discord) UI state
+  // External Mobile Push Notifications (ntfy) UI state
   const DEFAULT_PUSH_CFG: ExternalNotificationsConfig = {
     ntfy_enabled: false,
     ntfy_server_url: "https://ntfy.sh",
     ntfy_topic: "",
     ntfy_token: null,
-    discord_webhook_enabled: false,
-    discord_webhook_url: "",
     notify_giveaway_detected: true,
     notify_giveaway_joined: true,
     notify_giveaway_won: true,
@@ -54,7 +52,6 @@
   let pushDirty = $state(false);
   let pushDraft = $state<ExternalNotificationsConfig>({ ...DEFAULT_PUSH_CFG });
   let pushShowToken = $state(false);
-  let pushShowDiscordUrl = $state(false);
   let pushSaving = $state(false);
   let pushTesting = $state(false);
   let pushFeedback = $state<{ ok: boolean; msg: string } | null>(null);
@@ -77,7 +74,7 @@
     const ext = snapshot?.config.external_notifications;
     if (ext && !pushDirty) {
       pushDraft = { ...DEFAULT_PUSH_CFG, ...ext };
-      if (ext.ntfy_enabled || ext.discord_webhook_enabled) {
+      if (ext.ntfy_enabled) {
         pushOpen = true;
       }
     }
@@ -93,9 +90,7 @@
     }
   });
 
-  const pushAnyEnabled = $derived(
-    pushDraft.ntfy_enabled || pushDraft.discord_webhook_enabled,
-  );
+  const pushAnyEnabled = $derived(pushDraft.ntfy_enabled);
   const webUiUrl = $derived(
     `http://${webUiDraft.web_ui_bind || "127.0.0.1"}:${webUiDraft.web_ui_port || 8787}`,
   );
@@ -1068,59 +1063,7 @@
                   </div>
                 </label>
               </div>
-            </div>
-          {/if}
 
-          <label class="toggle">
-            <input
-              type="checkbox"
-              checked={pushDraft.discord_webhook_enabled}
-              onchange={(e) => {
-                pushDraft = {
-                  ...pushDraft,
-                  discord_webhook_enabled: e.currentTarget.checked,
-                };
-                savePushConfig(pushDraft);
-              }}
-            />
-            <span>{t("settings.push.discord_enable")}</span>
-          </label>
-
-          {#if pushDraft.discord_webhook_enabled}
-            <div class="opt-subbox">
-              <div class="field-row">
-                <label>
-                  <span>{t("settings.push.discord_url")}</span>
-                  <div class="secret-row">
-                    <input
-                      type={pushShowDiscordUrl ? "text" : "password"}
-                      placeholder={t("settings.push.discord_url_ph")}
-                      value={pushDraft.discord_webhook_url}
-                      oninput={(e) => {
-                        pushDraft = {
-                          ...pushDraft,
-                          discord_webhook_url: e.currentTarget.value,
-                        };
-                        pushDirty = true;
-                      }}
-                    />
-                    <button
-                      type="button"
-                      class="small"
-                      onclick={() => (pushShowDiscordUrl = !pushShowDiscordUrl)}
-                    >
-                      {pushShowDiscordUrl
-                        ? t("settings.webui.btn_hide")
-                        : t("settings.webui.btn_show")}
-                    </button>
-                  </div>
-                </label>
-              </div>
-            </div>
-          {/if}
-
-          {#if pushAnyEnabled}
-            <div class="opt-subbox">
               <span class="sub"><strong>{t("settings.push.events_title")}</strong></span>
               <div class="toggle-grid">
                 <label class="toggle">

@@ -76,6 +76,80 @@ export function defaultEventTemplate(
             ],
           };
 
+    case "giveaway_joined":
+      return isFr
+        ? {
+            content_template:
+              "{mention} Participation au giveaway sur **{channel}** avec `{keyword}` !",
+            use_embed: true,
+            embed_title: "Participation au giveaway — {channel}",
+            embed_url_enabled: true,
+            embed_description: "",
+            embed_color: "#10B981",
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}",
+            embed_timestamp: true,
+            embed_fields: [
+              f("Commande", "`{keyword}`"),
+              f("Heure", "{timestamp}"),
+            ],
+          }
+        : {
+            content_template:
+              "{mention} Entered giveaway on **{channel}** with `{keyword}`!",
+            use_embed: true,
+            embed_title: "Giveaway Entered — {channel}",
+            embed_url_enabled: true,
+            embed_description: "",
+            embed_color: "#10B981",
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}",
+            embed_timestamp: true,
+            embed_fields: [
+              f("Command", "`{keyword}`"),
+              f("Time", "{timestamp}"),
+            ],
+          };
+
+    case "giveaway_won":
+      return isFr
+        ? {
+            content_template:
+              "{mention} Gain de giveaway détecté sur **{channel}** !",
+            use_embed: true,
+            embed_title: "Giveaway gagné — {channel}",
+            embed_url_enabled: true,
+            embed_description: "{message}",
+            embed_color: "#F59E0B",
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}",
+            embed_timestamp: true,
+            embed_fields: [
+              f("Annoncé par", "{author}"),
+              f("Heure", "{timestamp}"),
+            ],
+          }
+        : {
+            content_template:
+              "{mention} Giveaway win detected on **{channel}**!",
+            use_embed: true,
+            embed_title: "Giveaway Won — {channel}",
+            embed_url_enabled: true,
+            embed_description: "{message}",
+            embed_color: "#F59E0B",
+            embed_show_author: true,
+            embed_show_thumbnail: false,
+            embed_footer: "TwitchViewer • {source}",
+            embed_timestamp: true,
+            embed_fields: [
+              f("Announced by", "{author}"),
+              f("Time", "{timestamp}"),
+            ],
+          };
+
     case "drop_claimed":
       return isFr
         ? {
@@ -407,6 +481,10 @@ export function getEventSpecificVariables(eventType: WebhookEventType): string[]
   switch (eventType) {
     case "giveaway_detected":
       return ["{keyword}", "{confidence}", "{author}", "{message}"];
+    case "giveaway_joined":
+      return ["{keyword}"];
+    case "giveaway_won":
+      return ["{author}", "{message}"];
     case "drop_claimed":
       return ["{drop_name}", "{campaign_name}"];
     case "bonus_chest_claimed":
@@ -470,7 +548,10 @@ export function buildPreviewVariables(
     "{timestamp}": isFr ? "à l'instant" : "just now",
     "{keyword}": "!giveaway",
     "{confidence}": isFr ? "Annonce Mod/Bot" : "Mod/Bot announcement",
-    "{author}": eventType === "chat_mention" ? "StreamElements" : "Nightbot",
+    "{author}":
+      eventType === "chat_mention" || eventType === "giveaway_won"
+        ? "StreamElements"
+        : "Nightbot",
     "{message}":
       eventType === "system_alert"
         ? isFr

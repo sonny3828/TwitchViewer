@@ -1518,6 +1518,8 @@ pub fn discord_source_main(lang: Lang) -> &'static str {
 pub fn discord_event_label(lang: Lang, event_type: WebhookEventType) -> &'static str {
     match (lang, event_type) {
         (Lang::En, WebhookEventType::GiveawayDetected) => "Giveaway",
+        (Lang::En, WebhookEventType::GiveawayJoined) => "Giveaway Entered",
+        (Lang::En, WebhookEventType::GiveawayWon) => "Giveaway Won",
         (Lang::En, WebhookEventType::DropClaimed) => "Twitch Drop",
         (Lang::En, WebhookEventType::BonusChestClaimed) => "Bonus Chest",
         (Lang::En, WebhookEventType::WatchStreak) => "Watch Streak",
@@ -1528,6 +1530,8 @@ pub fn discord_event_label(lang: Lang, event_type: WebhookEventType) -> &'static
         (Lang::En, WebhookEventType::ChatMention) => "Chat Mention",
         (Lang::En, WebhookEventType::SystemAlert) => "System Alert",
         (Lang::Fr, WebhookEventType::GiveawayDetected) => "Giveaway",
+        (Lang::Fr, WebhookEventType::GiveawayJoined) => "Giveaway participé",
+        (Lang::Fr, WebhookEventType::GiveawayWon) => "Giveaway gagné",
         (Lang::Fr, WebhookEventType::DropClaimed) => "Drop Twitch",
         (Lang::Fr, WebhookEventType::BonusChestClaimed) => "Coffre bonus",
         (Lang::Fr, WebhookEventType::WatchStreak) => "Watch Streak",
@@ -1806,45 +1810,10 @@ pub fn push_test_body(lang: Lang) -> &'static str {
     }
 }
 
-pub fn push_field_channel(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Channel",
-        Lang::Fr => "Chaîne",
-    }
-}
-
-pub fn push_field_command(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Keyword",
-        Lang::Fr => "Mot-clé",
-    }
-}
-
-pub fn push_field_reward(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Reward",
-        Lang::Fr => "Récompense",
-    }
-}
-
-pub fn push_field_message(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Message",
-        Lang::Fr => "Message",
-    }
-}
-
-pub fn push_field_status(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Status",
-        Lang::Fr => "Statut",
-    }
-}
-
 pub fn err_push_none_enabled(lang: Lang) -> &'static str {
     match lang {
-        Lang::En => "Enable ntfy or Discord Webhook first before sending a test notification.",
-        Lang::Fr => "Active d'abord ntfy ou le Webhook Discord avant d'envoyer une notification test.",
+        Lang::En => "Enable ntfy push notifications first before sending a test notification.",
+        Lang::Fr => "Active d'abord les notifications push ntfy avant d'envoyer une notification test.",
     }
 }
 
@@ -1852,13 +1821,6 @@ pub fn push_test_success(lang: Lang, targets: &str) -> String {
     match lang {
         Lang::En => format!("Test notification sent via {targets}."),
         Lang::Fr => format!("Notification test envoyée via {targets}."),
-    }
-}
-
-pub fn push_test_partial(lang: Lang, ok_targets: &str, errors: &str) -> String {
-    match lang {
-        Lang::En => format!("Sent via {ok_targets}, failed for: {errors}"),
-        Lang::Fr => format!("Envoyée via {ok_targets}, échec pour : {errors}"),
     }
 }
 

@@ -30,6 +30,8 @@
 
   const ALL_EVENTS: { type: WebhookEventType; labelKey: TranslationKey }[] = [
     { type: "giveaway_detected", labelKey: "discord.ev.giveaway_detected" },
+    { type: "giveaway_joined", labelKey: "discord.ev.giveaway_joined" },
+    { type: "giveaway_won", labelKey: "discord.ev.giveaway_won" },
     { type: "drop_claimed", labelKey: "discord.ev.drop_claimed" },
     { type: "bonus_chest_claimed", labelKey: "discord.ev.bonus_chest_claimed" },
     { type: "watch_streak", labelKey: "discord.ev.watch_streak" },

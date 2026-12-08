@@ -506,7 +506,9 @@ export const en = {
   "discord.source.all": "All sources",
   "discord.source.main": "Main channels only",
   "discord.source.radar": "Radar only",
-  "discord.ev.giveaway_detected": "Giveaways (Main + Radar)",
+  "discord.ev.giveaway_detected": "Giveaways detected (Main + Radar)",
+  "discord.ev.giveaway_joined": "Giveaways participated (auto-sent)",
+  "discord.ev.giveaway_won": "Giveaways won (chat win mention)",
   "discord.ev.drop_claimed": "Twitch Drops claimed",
   "discord.ev.bonus_chest_claimed": "Bonus chests (+50 pts)",
   "discord.ev.watch_streak": "Watch Streaks (+300–450 pts)",
@@ -554,9 +556,9 @@ export const en = {
   "discord.editor.send_test": "Send Test to Discord",
   "discord.editor.no_events": "Enable at least one event in General & Events to customize its message.",
 
-  // External Mobile Push Notifications (ntfy & Discord Webhook)
-  "settings.push.title": "External Notifications (Mobile Push)",
-  "settings.push.desc": "Optional mobile push alerts via ntfy (iOS / Android) or a simple Discord Webhook. Disabled by default.",
+  // External Mobile Push Notifications (ntfy)
+  "settings.push.title": "Mobile Push Notifications (ntfy)",
+  "settings.push.desc": "Optional mobile push alerts via ntfy (iOS / Android) for Giveaways and claimed Drops. Disabled by default (use Discord Webhooks below for Discord alerts).",
   "settings.push.status_off": "Disabled",
   "settings.push.status_on": "Active",
   "settings.push.expand": "Configure",
@@ -567,9 +569,6 @@ export const en = {
   "settings.push.ntfy_topic_ph": "e.g. twitchviewer-my-secret-topic",
   "settings.push.ntfy_token": "Access token (optional, for protected servers)",
   "settings.push.ntfy_token_ph": "tk_... (leave empty if public topic)",
-  "settings.push.discord_enable": "Enable quick Discord Webhook push",
-  "settings.push.discord_url": "Discord Webhook URL",
-  "settings.push.discord_url_ph": "https://discord.com/api/webhooks/...",
   "settings.push.events_title": "Events to push",
   "settings.push.ev_gw_detected": "Giveaway detected",
   "settings.push.ev_gw_joined": "Giveaway participated (auto-sent)",

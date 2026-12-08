@@ -12,7 +12,7 @@ pub struct AppConfig {
     pub channels: Vec<ChannelConfig>,
     pub radar: RadarConfig,
     pub discord_webhooks: Vec<DiscordWebhookConfig>,
-    /// Opt-in mobile push notifications via ntfy and/or simple Discord Webhook (all disabled by default).
+    /// Opt-in mobile push notifications via ntfy (disabled by default).
     pub external_notifications: ExternalNotificationsConfig,
     /// Opt-in built-in lightweight HTTP Web dashboard for remote phone/browser control (disabled by default).
     pub web_ui: WebUiConfig,
@@ -34,8 +34,8 @@ impl Default for AppConfig {
     }
 }
 
-/// Opt-in external mobile push notifications (ntfy & Discord Webhook).
-/// Strictly disabled by default (`ntfy_enabled = false`, `discord_webhook_enabled = false`).
+/// Opt-in external mobile push notifications via ntfy (iOS / Android).
+/// Strictly disabled by default (`ntfy_enabled = false`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalNotificationsConfig {
@@ -43,8 +43,6 @@ pub struct ExternalNotificationsConfig {
     pub ntfy_server_url: String,
     pub ntfy_topic: String,
     pub ntfy_token: Option<String>,
-    pub discord_webhook_enabled: bool,
-    pub discord_webhook_url: String,
     pub notify_giveaway_detected: bool,
     pub notify_giveaway_joined: bool,
     pub notify_giveaway_won: bool,
@@ -58,8 +56,6 @@ impl Default for ExternalNotificationsConfig {
             ntfy_server_url: "https://ntfy.sh".to_string(),
             ntfy_topic: String::new(),
             ntfy_token: None,
-            discord_webhook_enabled: false,
-            discord_webhook_url: String::new(),
             notify_giveaway_detected: true,
             notify_giveaway_joined: true,
             notify_giveaway_won: true,
@@ -474,6 +470,8 @@ fn default_true() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum WebhookEventType {
     GiveawayDetected,
+    GiveawayJoined,
+    GiveawayWon,
     DropClaimed,
     BonusChestClaimed,
     WatchStreak,

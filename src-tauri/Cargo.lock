@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "twitch-viewer"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-08
+
 ### Fixed
 - **Drops Catalog `HTTP 429` Cooldown, Disk Cache & Optional `dropsalerts.com` API Key on VPS**:
   - Added strict `Retry-After` / 5-minute backoff cooldown (`public_catalog_backoff_until`) on `fetch_public_drops_catalog` so `HTTP 429` responses never loop back-to-back requests, and surfaced clear bilingual EN/FR rate-limit logs instead of masking them behind `ViewerDropsDashboard`.
@@ -283,7 +285,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Low-footprint **System Tray** integration: closing the window (`X`) destroys WebView2 to release GPU RAM while keeping the Rust engine running in the background, with Windows autostart and JSON config Import/Export.
 - Automated Windows build and release pipeline on **GitHub Actions** with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.1...HEAD
+[1.12.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0

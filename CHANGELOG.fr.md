@@ -11,6 +11,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-08
+
 ### Corrections
 - **Cooldown `HTTP 429`, cache disque & clé API `dropsalerts.com` optionnelle pour le catalogue Drops sur VPS** :
   - Ajout d'un cooldown strict respectant `Retry-After` (ou 5 min par défaut) sur `fetch_public_drops_catalog` afin d'éviter toute boucle de requêtes `HTTP 429`, avec des logs bilingues EN/FR explicites au lieu de masquer le `429` derrière l'erreur `ViewerDropsDashboard`.
@@ -283,7 +285,8 @@ et ce projet respecte le [Versionnage Sémantique (SemVer)](https://semver.org/l
 - Intégration **System Tray** basse consommation : fermer la fenêtre (`X`) détruit WebView2 pour libérer la RAM graphique tout en laissant le moteur Rust actif en arrière-plan, avec autostart Windows et Import/Export JSON de la configuration.
 - Pipeline automatisé de compilation et publication Windows sur **GitHub Actions** avec empreintes `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.1...HEAD
+[1.12.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/sonny3828/TwitchViewer/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/sonny3828/TwitchViewer/compare/v1.10.1...v1.11.0
